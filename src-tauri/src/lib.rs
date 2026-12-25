@@ -1,5 +1,6 @@
 pub mod domain;
 pub mod paths;
+pub mod providers;
 pub mod storage;
 
 pub fn run() {
