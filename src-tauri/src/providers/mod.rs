@@ -1,19 +1,27 @@
-//! 翻译服务商抽象与工厂。
+//! 翻译与语音识别服务商抽象与工厂。
 
+pub mod asr_openai;
+pub mod asr_whisper;
 pub mod translate_deepl;
 pub mod translate_google;
 pub mod translate_libretranslate;
 pub mod translate_llm;
 pub mod translate_microsoft;
+pub mod whisper_models;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 
 use crate::domain::error::{AppError, AppResult};
-use crate::domain::settings::{TranslationProviderKind, TranslationSettings};
+use crate::domain::settings::{
+    AsrProviderKind, AsrSettings, TranslationProviderKind, TranslationSettings,
+};
 
+use self::asr_openai::OpenAiAsr;
+use self::asr_whisper::WhisperLocalAsr;
 use self::translate_deepl::DeepLTranslator;
 use self::translate_google::GoogleTranslator;
 use self::translate_libretranslate::LibreTranslateTranslator;
@@ -37,6 +45,56 @@ pub struct TranslateOutput {
 pub trait TranslateProvider: Send + Sync {
     fn name(&self) -> &'static str;
     async fn translate(&self, req: TranslateRequest) -> AppResult<TranslateOutput>;
+}
+
+#[derive(Clone, Debug)]
+pub struct AsrInput {
+    pub wav: Vec<u8>,
+    pub language: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AsrOutput {
+    pub text: String,
+    pub detected_language: Option<String>,
+}
+
+#[async_trait]
+pub trait AsrProvider: Send + Sync {
+    fn name(&self) -> &'static str;
+    async fn transcribe(&self, input: AsrInput) -> AppResult<AsrOutput>;
+}
+
+/// 测试用内置英文语音样本（16kHz 单声道 WAV）。
+pub const TEST_SPEECH_WAV: &[u8] = include_bytes!("../../assets/test_speech.wav");
+
+/// 把以 `~` 开头的路径展开为当前用户主目录。
+pub fn expand_tilde(path: &str) -> PathBuf {
+    if path == "~" {
+        if let Some(home) = dirs::home_dir() {
+            return home;
+        }
+    }
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(path)
+}
+
+pub fn build_asr_provider(cfg: &AsrSettings, client: reqwest::Client) -> Arc<dyn AsrProvider> {
+    match cfg.provider {
+        AsrProviderKind::WhisperLocal => {
+            Arc::new(WhisperLocalAsr::new(expand_tilde(&cfg.local.model_path)))
+        }
+        AsrProviderKind::OpenAi => Arc::new(OpenAiAsr::new(
+            client,
+            cfg.openai.base_url.clone(),
+            cfg.openai.api_key.clone(),
+            cfg.openai.model.clone(),
+        )),
+    }
 }
 
 pub fn http_client() -> reqwest::Client {
@@ -123,7 +181,37 @@ pub(crate) async fn read_json_response(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::settings::{TranslationProviderKind, TranslationSettings};
+    use crate::domain::settings::{
+        AsrProviderKind, AsrSettings, TranslationProviderKind, TranslationSettings,
+    };
+
+    #[test]
+    fn asr_factory_builds_by_kind() {
+        let client = http_client();
+        for (kind, expected) in [
+            (AsrProviderKind::WhisperLocal, "whisper_local"),
+            (AsrProviderKind::OpenAi, "openai"),
+        ] {
+            let s = AsrSettings {
+                provider: kind,
+                ..Default::default()
+            };
+            assert_eq!(build_asr_provider(&s, client.clone()).name(), expected);
+        }
+    }
+
+    #[test]
+    fn expand_tilde_resolves_home_directory() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(
+            expand_tilde("~/.shio/models/ggml-base.bin"),
+            home.join(".shio/models/ggml-base.bin")
+        );
+        assert_eq!(
+            expand_tilde("Z:/models/ggml-base.bin"),
+            std::path::PathBuf::from("Z:/models/ggml-base.bin")
+        );
+    }
 
     #[test]
     fn factory_builds_provider_by_kind() {
