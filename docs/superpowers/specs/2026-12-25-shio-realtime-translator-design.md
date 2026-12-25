@@ -34,6 +34,7 @@
 - 技术栈照 cc-switch 等成熟 Rust 桌面项目：
   - 后端：Tauri 2 + Rust（tokio、serde、reqwest、rusqlite bundled、wasapi 0.28、whisper-rs 0.16、tray-icon、thiserror、anyhow、dirs、crossbeam-channel、hound）。
   - 前端：React 18 + TypeScript（strict）+ Vite + TailwindCSS 3.4 + Radix 原语 + class-variance-authority + tailwind-merge + lucide-react + sonner + framer-motion + @tanstack/react-query + vitest + @testing-library/react。
+- Tauri 插件：`tauri-plugin-dialog`（导出保存对话框）、`tauri-plugin-single-instance`；不引入多余插件。
 - 仅 Windows 实现真实音频采集（WASAPI 回环与麦克风），用 `#[cfg(windows)]` 隔离。
 - 数据目录 `~/.shio/`：`settings.json`、`shio.db`、`models/`；测试可注入临时目录。
 - Rust 1.100 / MSVC；本地构建 whisper-rs 需要 cmake（VS BuildTools 自带，构建时加入 PATH）。
@@ -139,16 +140,30 @@ pub trait AudioSource: Send {
 5. 任何一步失败：发 `pipeline-error`（带阶段：识别/翻译）并继续监听，不中断会话；连续失败不做无限重试。
 6. 停止：结束会话（写 `ended_at`），发 `pipeline-state`。
 
+并发与背压（裁定）：单一消费任务串行处理分段（保证字幕顺序与语音顺序一致）；采集到处理之间用容量 4 的有界队列，队列满时丢弃最旧的未处理段（实时性优先，旧段已过时）。识别或翻译失败时：发 `pipeline-error`；若识别成功而翻译失败，仍以 `translated: None` 发出并入库该条字幕（界面显示原文 + 「翻译失败」徽标），不伪造译文。停止时：先停采集，给正在处理的分段最多 2 秒宽限完成并落库/发事件，再写 `ended_at` 并发 `pipeline-state`；退出应用同样给 2 秒宽限后结束进程。
+
+运行中修改设置（裁定）：管线在会话开始时对设置做快照；会话进行中保存设置，悬浮窗外观（透明度/字号/行数/显示原文/锁定/点击穿透）立即生效，其余影响管线的设置（音频来源/设备、识别、翻译、语言、分段参数）从下一次会话开始生效，保存时界面提示「下次开始会话生效」。
+
+`test_asr`（裁定）：用内置的 16k 单声道 WAV 语音样本（`assets/test_speech.wav`，由 Windows SAPI 生成并提交）走当前配置的识别后端，验证配置/模型可用；不临时录音。
+
+`test_translation`（裁定）：把一段固定测试文本（可被前端传入）走当前翻译后端，返回译文或错误。
+
+Markdown 导出（裁定）：后端命令 `export_session_markdown(id)` 用 `tauri-plugin-dialog` 打开系统保存对话框并写文件，返回保存路径（用户取消返回 `None`）；另提供 `session_markdown(id) -> String` 供测试与复制。
+
+悬浮窗联动（裁定）：`start_session` 时若悬浮窗隐藏则自动显示；`stop_session` 不隐藏悬浮窗，保留最后字幕，由用户通过悬浮窗按钮/托盘隐藏。
+
 ### 5.5 服务商实现要点
 
 - **ASR — OpenAI 兼容**：`POST {base_url}/audio/transcriptions`，multipart：`file`(wav, filename=audio.wav)、`model`、可选 `language`、`response_format=json`；Bearer Key。解析 `{ "text": ... }`。默认 base `https://api.openai.com/v1`，模型 `whisper-1`。兼容 Groq（`https://api.groq.com/openai/v1`，`whisper-large-v3-turbo`）、SiliconFlow 等。
 - **ASR — 本地 Whisper**：whisper-rs 0.16；模型路径默认 `~/.shio/models/ggml-base.bin`；首次使用按路径加载并缓存（`OnceLock`/Mutex 存 context）；`FullParams` 设置语言、`no_context`；收集段文本拼接。模型不存在时返回明确错误「请先在设置中下载或选择模型」。提供模型下载命令（ggml-tiny/base/small 从 HuggingFace 下载到 `~/.shio/models/`，发进度事件）。
+- **内置测试语音**：`assets/test_speech.wav`（16k mono 16-bit，SAPI 合成的一句英文），`include_bytes!` 进二进制，供 `test_asr` 使用。
 - **翻译 — Google（默认）**：`GET https://translate.googleapis.com/translate_a/single?client=gtx&sl={src}&tl={target}&dt=t&q={text}`；解析嵌套数组，拼接 `[0][i][0]`；`detected_source` 取 `[2]`。无需 Key。
 - **翻译 — DeepL**：`POST https://api-free.deepl.com/v2/translate`（Key 以 `:fx` 结尾）或 `https://api.deepl.com/v2/translate`；Header `Authorization: DeepL-Auth-Key {key}`；JSON `{text:[...], target_lang, source_lang?}`；解析 `translations[0].text`。语言码映射（如 zh-CN→ZH，en→EN，ja→JA）。
 - **翻译 — Microsoft**：`POST https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to={target}`（可选 `from`）；Header `Ocp-Apim-Subscription-Key`、可选 `Ocp-Apim-Subscription-Region`；JSON `[{"Text": ...}]`；解析 `[0].translations[0].text`。
 - **翻译 — LLM（OpenAI 兼容，含 Ollama）**：`POST {base_url}/chat/completions`，`model`，messages：system「你是翻译引擎，只输出译文，不要解释」+ user 文本；解析 `choices[0].message.content`。默认 base `http://localhost:11434/v1`（Ollama）、模型 `qwen3:4b-instruct-2507-q4_K_M` 仅作占位默认值，可改。
 - **翻译 — LibreTranslate**：`POST {base_url}/translate`，JSON `{q, source, target, format:"text", api_key?}`；解析 `translatedText`。
 - 所有 provider 用 `reqwest::Client`（超时 30s，rustls），错误统一映射为 `AppError::Provider { provider, message }`，不吞错。
+- `tauri-plugin-dialog` 用于导出保存对话框；不引入 fs 插件（写文件在 Rust 命令内完成）。
 
 ### 5.6 设置模型（默认值）
 
@@ -177,15 +192,15 @@ Settings {
 - `settings.json`：临时文件 + rename 原子写；加载失败/不存在时返回默认值（损坏文件备份为 `.bak` 并回到默认）。
 - `shio.db`（SQLite，WAL，`rusqlite` bundled）：
   - `sessions(id INTEGER PK AUTOINCREMENT, started_at TEXT, ended_at TEXT, source_lang TEXT, target_lang TEXT, title TEXT)`
-  - `segments(id INTEGER PK AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, ts_ms INTEGER, original TEXT, translated TEXT, detected_lang TEXT, duration_ms INTEGER, latency_ms INTEGER)`
+  - `segments(id INTEGER PK AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, ts_ms INTEGER, original TEXT, translated TEXT, detected_lang TEXT, duration_ms INTEGER, latency_ms INTEGER)`（`translated` 允许 NULL 表示翻译失败）
   - 操作：`create_session`、`end_session`、`add_segment`、`list_sessions`（含段数/首句摘要）、`session_segments`、`delete_session`、`clear_all`、`export_markdown(session_id)`。`Mutex<Connection>` 保护。
 
 ### 5.8 Tauri 命令与事件
 
-命令（invoke）：`get_settings`、`save_settings`、`reset_settings`、`list_audio_devices(kind)`、`start_session`、`stop_session`、`pipeline_state`、`list_sessions`、`session_segments`、`delete_session`、`clear_history`、`export_session_markdown`、`show_overlay`、`hide_overlay`、`toggle_overlay`、`set_overlay_click_through`、`test_asr`、`test_translation(text)`、`list_whisper_models`、`download_whisper_model(name)`、`app_info`。
+命令（invoke）：`get_settings`、`save_settings`、`reset_settings`、`list_audio_devices(kind)`、`start_session`、`stop_session`、`pipeline_state`、`list_sessions`、`session_segments`、`delete_session`、`clear_history`、`session_markdown(id)`、`export_session_markdown(id)`、`show_overlay`、`hide_overlay`、`toggle_overlay`、`set_overlay_click_through`、`test_asr`、`test_translation(text)`、`list_whisper_models`、`download_whisper_model(name)`、`app_info`。
 
 事件（Rust → 前端）：
-- `subtitle`：`{ sessionId, id, tsMs, original, translated, detectedLang, durationMs, latencyMs }`
+  - `subtitle`：`{ sessionId, id, tsMs, original, translated: string | null, detectedLang, durationMs, latencyMs, error? }`（翻译失败时 `translated` 为 `null`，`error` 字段给出阶段与信息）
 - `pipeline-state`：`{ running, sessionId, phase: "idle"|"listening"|"recognizing"|"translating"|"error", error? }`
 - `audio-level`：`{ rms }`（约 10Hz）
 - `settings-changed`：完整 `Settings`
@@ -262,7 +277,19 @@ Tauri 命令参数/返回统一 camelCase（`#[serde(rename_all = "camelCase")]`
 12. `feat(overlay): add floating subtitle overlay`
 13. `test(ui): add frontend tests and visual verification`
 
-## 9. 留给构建者决定
+## 9. 构建者检查后的裁定（我的决定）
+
+构建者检查提出的 7 个问题均可在不改变产品形态的前提下裁定，已写入正文对应章节：
+
+1. **管线并发**：串行消费 + 容量 4 有界队列，满则丢最旧未处理段；顺序与语音一致。
+2. **会话中改设置**：管线快照设置；悬浮窗外观即时生效，其余下次会话生效并提示。
+3. **`test_asr`**：用内置 `assets/test_speech.wav` 走当前识别后端，不临时录音。
+4. **识别成功翻译失败**：仍发出并入库原文，`translated: null`，界面显示原文 + 失败徽标，并发 `pipeline-error`。
+5. **Markdown 导出**：Rust 命令经 `tauri-plugin-dialog` 保存对话框写文件并返回路径；另提供 `session_markdown(id)`。
+6. **悬浮窗联动**：开始时自动显示；停止时保留悬浮窗与最后字幕。
+7. **停止/退出时在途分段**：最多 2 秒宽限完成落库，再结束会话/退出。
+
+## 10. 留给构建者决定
 
 - 具体组件内部实现细节（如电平表用 CSS 还是 canvas、Select 用 Radix 还是原生）。
 - 测试中 mock HTTP 的选型（wiremock / 手写 TCP）。
