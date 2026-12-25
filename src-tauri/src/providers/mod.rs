@@ -135,8 +135,10 @@ mod tests {
             (TranslationProviderKind::Llm, "llm"),
             (TranslationProviderKind::LibreTranslate, "libretranslate"),
         ] {
-            let mut s = TranslationSettings::default();
-            s.provider = kind;
+            let s = TranslationSettings {
+                provider: kind,
+                ..Default::default()
+            };
             assert_eq!(
                 build_translate_provider(&s, client.clone()).name(),
                 expected
