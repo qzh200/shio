@@ -17,7 +17,8 @@
 - 主窗口：实时页（开始/停止、来源切换、设备选择、电平表、字幕流、会话统计）、设置页、历史页。
 - 设置：音频来源（系统声音回环 / 麦克风）、识别后端（OpenAI 兼容云端 / 本地 whisper.cpp）、翻译后端（Google 默认、DeepL、Microsoft、LLM/OpenAI 兼容、LibreTranslate）、源/目标语言、分段参数、悬浮窗外观。
 - 历史：SQLite 存会话与字幕行，可查看、导出 Markdown、删除、清空。
-- 界面：深色优先、克制、专业；复用 shadcn/ui 风格组件（Radix + cva）、lucide 图标、sonner 提示、framer-motion 动效。
+- 界面：默认跟随系统主题（浅色/深色/跟随系统三选一，默认跟随系统）；液态玻璃（半透明表面 + 背景模糊 + 高光描边 + 内阴影）与 3D 层次感（透视悬浮卡片、按压回弹、景深）；复用 shadcn/ui 风格组件（Radix + cva）、lucide 图标、sonner 提示、framer-motion 弹簧动效。
+- 视觉验证覆盖浅色与深色两套主题、系统主题切换、以及悬浮窗在两种主题下的可读性。
 
 ### 非目标
 - 非 Windows 平台的音频采集（其它平台返回明确错误；界面与后端其余部分保持跨平台可编译）。
@@ -181,7 +182,7 @@ Settings {
                  libretranslate: { base_url: "https://libretranslate.com", api_key: "" } },
   overlay: { opacity: 0.86, font_size: 22, show_original: true, max_lines: 3,
              width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false },
-  general: { theme: "dark" }
+  general: { theme: "system" }   // "system" | "light" | "dark"
 }
 ```
 
@@ -208,7 +209,7 @@ Settings {
 
 ### 5.9 窗口与托盘
 
-- `main`：980×680，最小 860×600，标题「Shio」。
+- `main`（主窗口）：980×680，最小 860×600，标题「Shio」；Windows 11 启用 Mica/Acrylic 窗口效果（`windowEffects`），其余系统回退纯色背景。
 - `overlay`：初始隐藏，760×260，`decorations:false, transparent:true, alwaysOnTop:true, skipTaskbar:true, shadow:false, resizable:true`；内容 `background: transparent`，内部卡片自绘背景；顶部 `data-tauri-drag-region` 拖动（锁定时禁用）；点击穿透用 `set_ignore_cursor_events`。
 - 主窗口关闭事件：若 `!quitting` 则阻止并隐藏到托盘；托盘「退出」置 `quitting` 并退出。
 - 托盘菜单：显示/隐藏悬浮窗、开始/停止翻译、打开主窗口、退出。左键单击主窗口切换显示。
@@ -216,17 +217,23 @@ Settings {
 
 ## 6. 前端设计
 
-### 6.1 视觉方向
-- 深色优先（默认深色，可切浅色），墨色 + 海潮青点缀，不用蓝紫渐变。背景 `#0B0E13`，面板 `#12161D`，边框 `#1F2630`，文字 `#E8ECF1` / 次要 `#8A94A6`，主色 `#2DD4BF`（青绿），成功 `#34D399`，警告 `#FBBF24`，错误 `#F87171`。圆角 10–12px；细边框；层次靠明度差而非阴影堆叠。
-- 字体：`"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif`；代码/语言码用 `ui-monospace, "Cascadia Code", Consolas, monospace`。
-- 动效：framer-motion 用于页面切换、字幕入场、状态胶囊；尊重 `prefers-reduced-motion`。
-- 图标统一 lucide-react，不用 Emoji。
+### 6.1 视觉方向（液态玻璃 + 3D，跟随系统主题）
+
+- **主题**：默认 `system`，用 `matchMedia('(prefers-color-scheme: dark)')` 监听系统切换（并同步 Tauri 窗口标题栏主题）；设置里可强制浅色/深色。浅色与深色各自定义完整令牌，两套都要好看，不能只做好深色。
+  - 深色：底 `#0B0E13`，玻璃面板 `rgba(22,27,36,0.55)`，高光描边 `rgba(255,255,255,0.10)`，文字 `#E8ECF1` / 次要 `#8A94A6`，主色 `#2DD4BF`。
+  - 浅色：底 `#EEF2F6`，玻璃面板 `rgba(255,255,255,0.55)`，高光描边 `rgba(255,255,255,0.75)` + 外描边 `rgba(15,23,42,0.08)`，文字 `#0F172A` / 次要 `#5B6779`，主色 `#0D9488`。
+  - 成功 `#34D399`，警告 `#FBBF24`，错误 `#F87171`。不用蓝紫渐变。
+- **液态玻璃**：卡片/侧栏/悬浮窗用半透明表面 + `backdrop-filter: blur(20px) saturate(140%)` + 1px 高光内描边（inset 顶部亮线 + 底部暗线）+ 柔和多层阴影；主窗口在 Windows 11 上启用 Tauri 原生窗口效果（Mica/Acrylic，`windowEffects`），Win10 回退到不透明底。玻璃只用在面板层与悬浮窗，正文区域保持清晰可读，不做满屏糊。
+- **3D 与动效**：主卡片带轻微透视与景深（hover 时 `rotateX/rotateY` 跟随指针 ±3°、`translateZ` 抬起，离开回弹）；按钮按压有回弹（framer-motion spring，`whileTap`）；页面切换用轻微缩放 + 淡入；字幕条目入场从下方浮起；电平表有流动感。所有动效克制、流畅，不抖动不生硬；尊重 `prefers-reduced-motion`，开启时直接到位。
+- **字体**：`"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif`；代码/语言码用 `ui-monospace, "Cascadia Code", Consolas, monospace`。
+- **图标**：统一 lucide-react，不用 Emoji。
+- **圆角与间距**：卡片 16px、控件 10px、胶囊全圆；8pt 间距体系。
 
 ### 6.2 页面
 - **实时翻译**：顶部状态条（状态胶囊 + 来源分段开关 + 开始/停止按钮）；中部两栏：左为电平表（CSS 竖条动画）+ 会话统计（段数、平均延迟、时长），右为字幕流（原文 + 译文、检测语言标签、延迟徽标、自动滚动到底）；空状态给出明确引导（选择来源并点击开始）。
 - **设置**：左侧分组锚点/卡片：音频、语音识别、翻译、悬浮窗、通用。每张卡片字段按 provider 动态显示；底部「保存设置」与「恢复默认」；保存成功 sonner 提示；连接测试按钮给出明确成功/失败信息。模型下载按钮带进度条。
 - **历史记录**：左列表（会话时间、段数、首句摘要、删除），右详情（逐行原文/译文/时间戳）+ 导出 Markdown / 清空历史。
-- **悬浮窗**：透明背景上的深色半透明卡片；顶部小把手（拖动区）+ 状态点 + 快捷按钮（开始/停止、打开主窗口、隐藏）；字幕区按 `max_lines` 显示最近若干条，译文大字、原文小字（可关）；空状态「等待音频…」；字体大小与透明度来自设置并实时响应 `settings-changed`。
+- **悬浮窗**：透明背景上的液态玻璃卡片（深色/浅色随主题，半透明 + backdrop-blur + 高光描边 + 阴影，带轻微 3D 边缘高光）；顶部小把手（拖动区）+ 状态点 + 快捷按钮（开始/停止、打开主窗口、隐藏）；字幕区按 `max_lines` 显示最近若干条，译文大字、原文小字（可关），新条目浮起入场；空状态「等待音频…」；字体大小与透明度来自设置并实时响应 `settings-changed`。
 
 ### 6.3 代码组织
 ```
