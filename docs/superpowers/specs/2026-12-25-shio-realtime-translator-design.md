@@ -1,0 +1,270 @@
+# Shio 实时音频翻译 — 设计文档
+
+日期：2026-12-25
+状态：待批准
+
+## 1. 意图与为什么
+
+做一个 Windows 桌面软件，把正在播放的声音（视频、会议、直播、游戏）或麦克风输入实时转成字幕：语音识别 → 翻译 → 悬浮字幕窗叠在屏幕最上层。主窗口负责实时控制、设置与历史记录。
+
+目标用户：看外语视频 / 参加外语会议 / 听外语直播，需要不打断当前操作就能看懂内容的人。
+
+## 2. 目标 / 非目标
+
+### 目标
+- 实时管线：采集 → 分段 → 识别 → 翻译 → 字幕事件；单段延迟约 1–4 秒。
+- 悬浮窗：无边框、透明、置顶、不占任务栏；可拖动、可调透明度/字号/行数、显示原文+译文、点击穿透开关、锁定位置；托盘可显示/隐藏/开始/停止。
+- 主窗口：实时页（开始/停止、来源切换、设备选择、电平表、字幕流、会话统计）、设置页、历史页。
+- 设置：音频来源（系统声音回环 / 麦克风）、识别后端（OpenAI 兼容云端 / 本地 whisper.cpp）、翻译后端（Google 默认、DeepL、Microsoft、LLM/OpenAI 兼容、LibreTranslate）、源/目标语言、分段参数、悬浮窗外观。
+- 历史：SQLite 存会话与字幕行，可查看、导出 Markdown、删除、清空。
+- 界面：深色优先、克制、专业；复用 shadcn/ui 风格组件（Radix + cva）、lucide 图标、sonner 提示、framer-motion 动效。
+
+### 非目标
+- 非 Windows 平台的音频采集（其它平台返回明确错误；界面与后端其余部分保持跨平台可编译）。
+- 说话人分离、字幕文件时间轴对齐、自动更新/签名安装包。
+- 本地翻译模型推理（本地翻译走 Ollama 等 OpenAI 兼容本地服务）。
+
+### 反目标
+- 蓝紫渐变、毛玻璃堆砌、Emoji 图标、假数据兜底。
+- 把业务逻辑塞进 Tauri command 或 React 组件。
+- 未配置 API Key / 模型时静默假装成功。
+
+## 3. 约束
+
+- 技术栈照 cc-switch 等成熟 Rust 桌面项目：
+  - 后端：Tauri 2 + Rust（tokio、serde、reqwest、rusqlite bundled、wasapi 0.28、whisper-rs 0.16、tray-icon、thiserror、anyhow、dirs、crossbeam-channel、hound）。
+  - 前端：React 18 + TypeScript（strict）+ Vite + TailwindCSS 3.4 + Radix 原语 + class-variance-authority + tailwind-merge + lucide-react + sonner + framer-motion + @tanstack/react-query + vitest + @testing-library/react。
+- 仅 Windows 实现真实音频采集（WASAPI 回环与麦克风），用 `#[cfg(windows)]` 隔离。
+- 数据目录 `~/.shio/`：`settings.json`、`shio.db`、`models/`；测试可注入临时目录。
+- Rust 1.100 / MSVC；本地构建 whisper-rs 需要 cmake（VS BuildTools 自带，构建时加入 PATH）。
+- 单实例、托盘常驻；关闭主窗口默认最小化到托盘，托盘退出才结束进程。
+
+## 4. 方案取舍
+
+| 方案 | 内容 | 取舍 |
+|---|---|---|
+| A. Tauri 2 + React/TS（选定） | Rust 后端 + WebView2 前端 | 画面与组件生态最好；悬浮窗透明/置顶/无边框现成；依赖已缓存。代价：多一个 WebView 运行时、前端需构建 |
+| B. egui/eframe 纯 Rust | 单二进制原生绘制 | 无 WebView、体积小；但排版/字体/组件要大量手绘，观感与开发效率差 |
+| C. Slint | 声明式原生 | 单二进制；组件与视觉打磨弱于 Web，音频/托盘/悬浮窗集成仍需额外工作 |
+
+选 A：与用户点名的 cc-switch 同栈，满足「画面好看」「尽量用已有组件」。
+
+## 5. 架构
+
+```
+src-tauri/src/
+  main.rs                  入口
+  lib.rs                   Builder、插件、窗口、托盘、命令注册、事件
+  state.rs                 AppState { settings, history, pipeline, audio }
+  domain/                  纯模型，不依赖 Tauri/IO
+    settings.rs            Settings 及子结构、默认值、校验
+    language.rs            语言表与各服务商代码映射
+    subtitle.rs            SubtitleSegment、PipelineState、SessionSummary
+    error.rs               AppError(thiserror) + 可序列化
+  providers/               外部能力抽象 + 实现
+    mod.rs                 AsrProvider / TranslateProvider trait、工厂
+    asr_openai.rs          OpenAI 兼容 /audio/transcriptions（multipart WAV）
+    asr_whisper.rs         本地 whisper-rs（模型加载、转写）
+    translate_google.rs    Google 免费端点（默认）
+    translate_deepl.rs     DeepL API
+    translate_microsoft.rs Azure Translator
+    translate_llm.rs       OpenAI 兼容 chat/completions（含 Ollama）
+    translate_libretranslate.rs
+  audio/
+    mod.rs                 AudioSource trait、设备信息、采集线程
+    wasapi_capture.rs      Windows WASAPI 回环/麦克风采集
+    pcm.rs                 混单声道 + 线性重采样到 16k + WAV 编码
+    segmenter.rs           能量 VAD 分段（静音挂起、最短/最长时长）
+  pipeline/
+    mod.rs                 Pipeline：启动/停止、采集线程 + 处理任务、事件发射
+    worker.rs              分段 → 识别 → 翻译 → 入库 → 发事件
+  storage/
+    settings_store.rs      JSON 原子写（临时文件 + rename）
+    history_store.rs       SQLite DAO（sessions / segments）
+  commands/                Tauri 命令薄层（参数校验 + 转发 service）
+    settings.rs audio.rs session.rs history.rs overlay.rs providers.rs
+  tray.rs                  托盘菜单
+  frontend_events.rs       事件名常量与 payload 结构
+```
+
+依赖方向单向：`commands → pipeline/services → providers/audio/storage → domain`。`domain` 不依赖任何上层；`providers` 只依赖 `domain` 与 reqwest；`audio` 只依赖 `domain`；`pipeline` 通过 trait 注入采集源、识别、翻译、事件接收器与历史仓库，因此可用假实现做单元测试，不依赖声卡/Tauri/网络。
+
+### 5.1 核心 trait
+
+```rust
+// providers
+#[async_trait]
+pub trait AsrProvider: Send + Sync {
+    async fn transcribe(&self, input: AsrInput) -> Result<AsrOutput, AppError>;
+}
+pub struct AsrInput { pub wav: Vec<u8>, pub sample_rate: u32, pub language: Option<String> }
+pub struct AsrOutput { pub text: String, pub detected_language: Option<String> }
+
+#[async_trait]
+pub trait TranslateProvider: Send + Sync {
+    async fn translate(&self, req: TranslateRequest) -> Result<TranslateOutput, AppError>;
+}
+pub struct TranslateRequest { pub text: String, pub source: String, pub target: String }
+pub struct TranslateOutput { pub text: String, pub detected_source: Option<String> }
+
+// audio
+pub trait AudioSource: Send {
+    /// 阻塞读取一块 16k 单声道 f32 采样；None 表示结束/被停止。
+    fn next_chunk(&mut self) -> Result<Option<Vec<f32>>, AppError>;
+}
+```
+
+`Pipeline` 构造参数：`Arc<dyn AsrProvider>`、`Arc<dyn TranslateProvider>`、`Arc<dyn HistoryStore>`、`Box<dyn AudioSource + Send>`、事件 sink（`dyn Fn(PipelineEvent) + Send + Sync`）。这样生产环境由 Tauri `AppHandle::emit` 实现 sink，测试用收集器。
+
+### 5.2 音频采集（Windows）
+
+- 枚举设备：`DeviceEnumerator::get_device_collection(Direction::Render)`（回环用渲染设备）与 `Direction::Capture`（麦克风），返回 `{id, name, is_default}`。
+- 采集线程：`initialize_mta()` → 选设备（id 为空取默认）→ `get_iaudioclient` → `get_mixformat` → `initialize_client(&mixfmt, Direction::Capture, EventsShared{autoconvert:false, buffer_duration_hns: default_period}, None)`（渲染设备 + `Direction::Capture` 即 WASAPI 回环）→ 事件驱动读取 `AudioCaptureClient::read_from_device` → 转 f32、混单声道、重采样 16k → 通过 channel 发给管线。
+- 回环在无声时可能不产生数据包，读取循环用事件超时（~200ms）避免卡死。
+- 停止：`AtomicBool` + 停止标志；线程退出时 `stop_stream`。
+
+### 5.3 分段器（纯函数状态机）
+
+- 输入 16k 单声道 f32；每 20ms 帧算 RMS。
+- 阈值默认 0.012；连续语音达到 `min_speech_ms`（默认 600）开始记录；静音持续 `silence_ms`（默认 450）结束；单段上限 `max_segment_ms`（默认 6000），到上限强制切分。
+- 输出 `Vec<f32>` 段（补少量前后静音），同时把 RMS 提供给 UI 电平表（节流 ~10Hz）。
+- 纯函数可测：静音、单句、两句间隔、超长强制切分、极短噪声丢弃。
+
+### 5.4 管线流程
+
+1. 采集线程产出 16k f32 块 → tokio 任务送入 `Segmenter`。
+2. 段完成 → `pcm::encode_wav`（16-bit mono 16k）→ `AsrProvider::transcribe`。
+3. 识别文本非空 → `TranslateProvider::translate`（source=`auto` 或设置值）。
+4. 写历史（`segments` 行）→ 发 `subtitle` 事件（含原文、译文、检测语言、延迟 ms、时间戳）。
+5. 任何一步失败：发 `pipeline-error`（带阶段：识别/翻译）并继续监听，不中断会话；连续失败不做无限重试。
+6. 停止：结束会话（写 `ended_at`），发 `pipeline-state`。
+
+### 5.5 服务商实现要点
+
+- **ASR — OpenAI 兼容**：`POST {base_url}/audio/transcriptions`，multipart：`file`(wav, filename=audio.wav)、`model`、可选 `language`、`response_format=json`；Bearer Key。解析 `{ "text": ... }`。默认 base `https://api.openai.com/v1`，模型 `whisper-1`。兼容 Groq（`https://api.groq.com/openai/v1`，`whisper-large-v3-turbo`）、SiliconFlow 等。
+- **ASR — 本地 Whisper**：whisper-rs 0.16；模型路径默认 `~/.shio/models/ggml-base.bin`；首次使用按路径加载并缓存（`OnceLock`/Mutex 存 context）；`FullParams` 设置语言、`no_context`；收集段文本拼接。模型不存在时返回明确错误「请先在设置中下载或选择模型」。提供模型下载命令（ggml-tiny/base/small 从 HuggingFace 下载到 `~/.shio/models/`，发进度事件）。
+- **翻译 — Google（默认）**：`GET https://translate.googleapis.com/translate_a/single?client=gtx&sl={src}&tl={target}&dt=t&q={text}`；解析嵌套数组，拼接 `[0][i][0]`；`detected_source` 取 `[2]`。无需 Key。
+- **翻译 — DeepL**：`POST https://api-free.deepl.com/v2/translate`（Key 以 `:fx` 结尾）或 `https://api.deepl.com/v2/translate`；Header `Authorization: DeepL-Auth-Key {key}`；JSON `{text:[...], target_lang, source_lang?}`；解析 `translations[0].text`。语言码映射（如 zh-CN→ZH，en→EN，ja→JA）。
+- **翻译 — Microsoft**：`POST https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to={target}`（可选 `from`）；Header `Ocp-Apim-Subscription-Key`、可选 `Ocp-Apim-Subscription-Region`；JSON `[{"Text": ...}]`；解析 `[0].translations[0].text`。
+- **翻译 — LLM（OpenAI 兼容，含 Ollama）**：`POST {base_url}/chat/completions`，`model`，messages：system「你是翻译引擎，只输出译文，不要解释」+ user 文本；解析 `choices[0].message.content`。默认 base `http://localhost:11434/v1`（Ollama）、模型 `qwen3:4b-instruct-2507-q4_K_M` 仅作占位默认值，可改。
+- **翻译 — LibreTranslate**：`POST {base_url}/translate`，JSON `{q, source, target, format:"text", api_key?}`；解析 `translatedText`。
+- 所有 provider 用 `reqwest::Client`（超时 30s，rustls），错误统一映射为 `AppError::Provider { provider, message }`，不吞错。
+
+### 5.6 设置模型（默认值）
+
+```rust
+Settings {
+  audio: { source: Loopback, device_id: None,
+           silence_ms: 450, min_speech_ms: 600, max_segment_ms: 6000, threshold: 0.012 },
+  asr: { provider: WhisperLocal,
+         openai: { base_url: "https://api.openai.com/v1", api_key: "", model: "whisper-1" },
+         local:  { model_path: "~/.shio/models/ggml-base.bin" } },
+  translation: { provider: Google, source_language: "auto", target_language: "zh-CN",
+                 deepl: { api_key: "", pro: false },
+                 microsoft: { api_key: "", region: "" },
+                 llm: { base_url: "http://localhost:11434/v1", api_key: "", model: "qwen3:4b-instruct-2507-q4_K_M" },
+                 libretranslate: { base_url: "https://libretranslate.com", api_key: "" } },
+  overlay: { opacity: 0.86, font_size: 22, show_original: true, max_lines: 3,
+             width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false },
+  general: { theme: "dark" }
+}
+```
+
+保存时校验：语言码在表中；数值范围（opacity 0.2–1.0、font_size 14–48、max_lines 1–8、分段参数下限）；provider 取值合法。无效设置返回 `AppError::Validation`，不写入文件。
+
+### 5.7 存储
+
+- `settings.json`：临时文件 + rename 原子写；加载失败/不存在时返回默认值（损坏文件备份为 `.bak` 并回到默认）。
+- `shio.db`（SQLite，WAL，`rusqlite` bundled）：
+  - `sessions(id INTEGER PK AUTOINCREMENT, started_at TEXT, ended_at TEXT, source_lang TEXT, target_lang TEXT, title TEXT)`
+  - `segments(id INTEGER PK AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, ts_ms INTEGER, original TEXT, translated TEXT, detected_lang TEXT, duration_ms INTEGER, latency_ms INTEGER)`
+  - 操作：`create_session`、`end_session`、`add_segment`、`list_sessions`（含段数/首句摘要）、`session_segments`、`delete_session`、`clear_all`、`export_markdown(session_id)`。`Mutex<Connection>` 保护。
+
+### 5.8 Tauri 命令与事件
+
+命令（invoke）：`get_settings`、`save_settings`、`reset_settings`、`list_audio_devices(kind)`、`start_session`、`stop_session`、`pipeline_state`、`list_sessions`、`session_segments`、`delete_session`、`clear_history`、`export_session_markdown`、`show_overlay`、`hide_overlay`、`toggle_overlay`、`set_overlay_click_through`、`test_asr`、`test_translation(text)`、`list_whisper_models`、`download_whisper_model(name)`、`app_info`。
+
+事件（Rust → 前端）：
+- `subtitle`：`{ sessionId, id, tsMs, original, translated, detectedLang, durationMs, latencyMs }`
+- `pipeline-state`：`{ running, sessionId, phase: "idle"|"listening"|"recognizing"|"translating"|"error", error? }`
+- `audio-level`：`{ rms }`（约 10Hz）
+- `settings-changed`：完整 `Settings`
+- `model-download`：`{ name, downloaded, total, done }`
+
+### 5.9 窗口与托盘
+
+- `main`：980×680，最小 860×600，标题「Shio」。
+- `overlay`：初始隐藏，760×260，`decorations:false, transparent:true, alwaysOnTop:true, skipTaskbar:true, shadow:false, resizable:true`；内容 `background: transparent`，内部卡片自绘背景；顶部 `data-tauri-drag-region` 拖动（锁定时禁用）；点击穿透用 `set_ignore_cursor_events`。
+- 主窗口关闭事件：若 `!quitting` 则阻止并隐藏到托盘；托盘「退出」置 `quitting` 并退出。
+- 托盘菜单：显示/隐藏悬浮窗、开始/停止翻译、打开主窗口、退出。左键单击主窗口切换显示。
+- 单实例插件避免重复启动。
+
+## 6. 前端设计
+
+### 6.1 视觉方向
+- 深色优先（默认深色，可切浅色），墨色 + 海潮青点缀，不用蓝紫渐变。背景 `#0B0E13`，面板 `#12161D`，边框 `#1F2630`，文字 `#E8ECF1` / 次要 `#8A94A6`，主色 `#2DD4BF`（青绿），成功 `#34D399`，警告 `#FBBF24`，错误 `#F87171`。圆角 10–12px；细边框；层次靠明度差而非阴影堆叠。
+- 字体：`"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif`；代码/语言码用 `ui-monospace, "Cascadia Code", Consolas, monospace`。
+- 动效：framer-motion 用于页面切换、字幕入场、状态胶囊；尊重 `prefers-reduced-motion`。
+- 图标统一 lucide-react，不用 Emoji。
+
+### 6.2 页面
+- **实时翻译**：顶部状态条（状态胶囊 + 来源分段开关 + 开始/停止按钮）；中部两栏：左为电平表（CSS 竖条动画）+ 会话统计（段数、平均延迟、时长），右为字幕流（原文 + 译文、检测语言标签、延迟徽标、自动滚动到底）；空状态给出明确引导（选择来源并点击开始）。
+- **设置**：左侧分组锚点/卡片：音频、语音识别、翻译、悬浮窗、通用。每张卡片字段按 provider 动态显示；底部「保存设置」与「恢复默认」；保存成功 sonner 提示；连接测试按钮给出明确成功/失败信息。模型下载按钮带进度条。
+- **历史记录**：左列表（会话时间、段数、首句摘要、删除），右详情（逐行原文/译文/时间戳）+ 导出 Markdown / 清空历史。
+- **悬浮窗**：透明背景上的深色半透明卡片；顶部小把手（拖动区）+ 状态点 + 快捷按钮（开始/停止、打开主窗口、隐藏）；字幕区按 `max_lines` 显示最近若干条，译文大字、原文小字（可关）；空状态「等待音频…」；字体大小与透明度来自设置并实时响应 `settings-changed`。
+
+### 6.3 代码组织
+```
+src/
+  main.tsx               按窗口 label 挂载 MainApp 或 OverlayApp
+  App.tsx                路由（live / history / settings）+ QueryClientProvider + Toaster
+  components/ui/         button, card, input, label, select, switch, slider, tabs, badge, dialog, tooltip, separator, scroll-area, textarea
+  components/layout/     Sidebar, PageHeader
+  features/live/         LivePage, LevelMeter, SubtitleFeed, SessionStats, usePipeline
+  features/settings/     SettingsPage, sections/*, useSettings
+  features/history/      HistoryPage, useHistory
+  features/overlay/      OverlayApp, OverlayCard, useOverlay
+  lib/api/               invoke 封装（每个领域一个文件）+ 事件订阅
+  lib/utils.ts           cn()
+  types/                 Settings、SubtitleSegment、SessionSummary 等（与 Rust serde camelCase 对齐）
+  index.css              设计令牌 + Tailwind 层
+```
+Tauri 命令参数/返回统一 camelCase（`#[serde(rename_all = "camelCase")]`），前端类型镜像。
+
+## 7. 测试与验证
+
+- Rust 单元测试（`cargo test`，不依赖硬件/网络）：
+  - settings 默认值、校验拒绝越界、JSON 往返；
+  - `pcm`：立体声混单声道、重采样长度与幅度合理、WAV 头合法；
+  - `segmenter`：静音/单句/双句/超长切分/短噪声丢弃；
+  - providers：用本地 mock HTTP（`wiremock` 或 std TcpListener）验证 Google/DeepL/Microsoft/LLM/LibreTranslate/OpenAI-ASR 的请求形状、解析与错误映射；
+  - `history_store`：临时目录建库、写会话与段、列表、导出、删除、清空；
+  - `pipeline`：假 `AudioSource` + 假 ASR/翻译 + 内存历史 + 收集 sink，验证事件序列、历史落库、识别失败发错误事件且不中断。
+- Rust 集成/烟测：本地 Ollama（已运行，`qwen3:4b-instruct`）验证 LLM 翻译真实请求；Google 端点真实请求验证；WASAPI 设备枚举与短时采集烟测（可选，取决于当前声卡）；whisper 模型下载后本地转写烟测（网络允许时）。
+- 前端：`pnpm typecheck`、`pnpm test:unit`（vitest + testing-library：工具函数、设置页 provider 字段切换、字幕流渲染、悬浮窗空状态）、`pnpm build:renderer`。
+- 视觉验证：用 Playwright/Edge headless 打开 Vite 预览（注入 mock Tauri 桥）截主窗口三页与悬浮窗，检查边缘状态与对齐。
+- 整体：`cargo clippy --all-targets -- -D warnings`、`cargo test`、`cargo build`；启动构建出的 exe 确认存活后关闭。
+- 未验证项（交付时说明）：真实 GPU 悬浮窗透明/置顶/拖动、真实声卡回环长时间稳定性、真实云 API Key 调用。
+
+## 8. Git 提交计划（Conventional Commits，按主题）
+
+1. `docs: add design spec for Shio real-time translator`
+2. `docs: add implementation plan`
+3. `chore: scaffold Tauri 2 + React workspace`
+4. `feat(domain): add settings, language and subtitle models`
+5. `feat(storage): add settings store and SQLite history store`
+6. `feat(providers): add translation providers and OpenAI-compatible ASR`
+7. `feat(audio): add WASAPI capture, PCM conversion and VAD segmenter`
+8. `feat(providers): add local whisper.cpp ASR`
+9. `feat(pipeline): add capture-to-subtitle pipeline`
+10. `feat(commands): add Tauri commands, events, tray and overlay window`
+11. `feat(ui): add design system and main window pages`
+12. `feat(overlay): add floating subtitle overlay`
+13. `test(ui): add frontend tests and visual verification`
+
+## 9. 留给构建者决定
+
+- 具体组件内部实现细节（如电平表用 CSS 还是 canvas、Select 用 Radix 还是原生）。
+- 测试中 mock HTTP 的选型（wiremock / 手写 TCP）。
+- 文案措辞（中文为主）。
+- 构建脚本细节（npm/pnpm；本机 pnpm 已装，优先 pnpm）。
