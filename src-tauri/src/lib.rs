@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod domain;
 pub mod paths;
+pub mod pipeline;
 pub mod providers;
 pub mod storage;
 
