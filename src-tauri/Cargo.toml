@@ -1,0 +1,54 @@
+[package]
+name = "shio"
+version = "0.1.0"
+description = "Shio real-time audio translator"
+edition = "2021"
+rust-version = "1.85"
+
+[lib]
+name = "shio_lib"
+crate-type = ["rlib"]
+doctest = false
+
+[[bin]]
+name = "shio"
+path = "src/main.rs"
+test = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "fs", "io-util"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+async-trait = "0.1"
+thiserror = "2"
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+hound = "3.5"
+futures-util = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.28"
+
+[dev-dependencies]
+wiremock = "0.6"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+codegen-units = 16
+lto = "thin"
+opt-level = "s"
+panic = "unwind"
+strip = "symbols"
