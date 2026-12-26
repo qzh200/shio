@@ -1,0 +1,185 @@
+import { useEffect, useState } from "react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { AnimatePresence, motion } from "framer-motion";
+import { AudioLines, History, Settings, type LucideIcon } from "lucide-react";
+import { Toaster } from "sonner";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { onSettingsChanged, type UnlistenFn } from "@/lib/api/events";
+import { appInfo } from "@/lib/api/session";
+import { getSettings } from "@/lib/api/settings";
+import { useTheme, type ResolvedTheme } from "@/lib/theme";
+import type { ThemeMode } from "@/types";
+import { TiltCard } from "@/components/glass/TiltCard";
+import { PageHeader } from "@/components/layout/PageHeader";
+import { Sidebar, type PageKey } from "@/components/layout/Sidebar";
+import { Card } from "@/components/ui/card";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+interface PageMeta {
+  title: string;
+  description: string;
+  icon: LucideIcon;
+  emptyTitle: string;
+  emptyHint: string;
+}
+
+const PAGE_META: Record<PageKey, PageMeta> = {
+  live: {
+    title: "实时翻译",
+    description: "捕获系统声音或麦克风，实时生成双语字幕。",
+    icon: AudioLines,
+    emptyTitle: "实时翻译控制台",
+    emptyHint: "选择音频来源并开始会话后，这里会显示电平表、会话统计与字幕流。",
+  },
+  history: {
+    title: "历史记录",
+    description: "回看已保存的会话并导出 Markdown。",
+    icon: History,
+    emptyTitle: "历史记录",
+    emptyHint: "完成一次翻译会话后，这里会列出会话摘要、逐行字幕与导出操作。",
+  },
+  settings: {
+    title: "设置",
+    description: "配置音频来源、识别与翻译服务商、悬浮窗外观与主题。",
+    icon: Settings,
+    emptyTitle: "设置中心",
+    emptyHint: "音频、语音识别、翻译、悬浮窗与通用设置会按分组呈现在这里。",
+  },
+};
+
+function PlaceholderPage({ page }: { page: PageKey }) {
+  const meta = PAGE_META[page];
+  const Icon = meta.icon;
+  return (
+    <div className="flex min-h-full flex-col gap-5">
+      <PageHeader icon={Icon} title={meta.title} description={meta.description} />
+      <TiltCard className="max-w-2xl">
+        <Card className="p-6">
+          <div className="flex items-start gap-4">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-primary/20 bg-primary/10 text-primary">
+              <Icon className="h-5 w-5" />
+            </div>
+            <div className="min-w-0 space-y-1.5">
+              <p className="text-sm font-medium text-foreground">{meta.emptyTitle}</p>
+              <p className="text-sm leading-relaxed text-muted-foreground">{meta.emptyHint}</p>
+            </div>
+          </div>
+        </Card>
+      </TiltCard>
+    </div>
+  );
+}
+
+function MainShell({ themeMode }: { themeMode: ThemeMode }) {
+  const [page, setPage] = useState<PageKey>("live");
+  const { data: info } = useQuery({
+    queryKey: ["app-info"],
+    queryFn: appInfo,
+    staleTime: Infinity,
+  });
+
+  return (
+    <div className="flex h-full w-full gap-4 p-4">
+      <Sidebar
+        active={page}
+        onNavigate={setPage}
+        themeMode={themeMode}
+        version={info?.version}
+      />
+      <main className="min-w-0 flex-1 overflow-hidden">
+        <div className="h-full overflow-y-auto pr-1">
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.section
+              key={page}
+              className="min-h-full"
+              initial={{ opacity: 0, scale: 0.985 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.99 }}
+              transition={{ duration: 0.18, ease: "easeOut" }}
+            >
+              <PlaceholderPage page={page} />
+            </motion.section>
+          </AnimatePresence>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function AppContent() {
+  const windowLabel = getCurrentWindow().label;
+  const queryClient = useQueryClient();
+  const { data: settings } = useQuery({
+    queryKey: ["settings"],
+    queryFn: getSettings,
+  });
+  const themeMode: ThemeMode = settings?.general.theme ?? "system";
+  const resolvedTheme: ResolvedTheme = useTheme(themeMode);
+
+  useEffect(() => {
+    let unlisten: UnlistenFn | undefined;
+    let disposed = false;
+    onSettingsChanged((next) => {
+      queryClient.setQueryData(["settings"], next);
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch((error: unknown) => {
+        // 事件订阅失败不应阻塞界面渲染；设置仍可通过查询刷新。
+        console.error("订阅 settings-changed 事件失败", error);
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [queryClient]);
+
+  if (windowLabel === "overlay") {
+    // Task 14 将替换为 OverlayApp。
+    return (
+      <div className="flex h-full w-full items-center justify-center text-sm text-foreground">
+        Overlay
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <MainShell themeMode={themeMode} />
+      <Toaster theme={resolvedTheme} position="bottom-right" richColors closeButton />
+    </>
+  );
+}
+
+export default function App() {
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            retry: false,
+            staleTime: 10_000,
+            refetchOnWindowFocus: false,
+          },
+        },
+      }),
+  );
+
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider delayDuration={200}>
+        <AppContent />
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+}

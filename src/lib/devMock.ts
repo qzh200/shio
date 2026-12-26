@@ -1,0 +1,656 @@
+// 仅开发预览使用的最小 Tauri IPC / 事件 mock。
+// 当浏览器直接打开 Vite 页面（没有 __TAURI_INTERNALS__）时安装，供 UI 预览与 Playwright 截图；
+// 真实 Tauri 环境不会安装；生产构建因 import.meta.env.DEV 为 false 被剔除。
+
+import type {
+  AsrOutput,
+  AudioDeviceInfo,
+  AudioSourceKind,
+  PipelineState,
+  SessionSummary,
+  Settings,
+  SubtitleSegment,
+  TranslateOutput,
+  WhisperModelStatus,
+} from "@/types";
+
+type InvokeArgs = Record<string, unknown> | undefined;
+
+interface TauriInternals {
+  invoke: (cmd: string, args?: InvokeArgs, options?: unknown) => Promise<unknown>;
+  transformCallback: (callback?: (payload: unknown) => void, once?: boolean) => number;
+  unregisterCallback: (id: number) => void;
+  convertFileSrc: (filePath: string, protocol?: string) => string;
+  metadata: {
+    currentWindow: { label: string };
+    currentWebview: { windowLabel: string; label: string };
+  };
+}
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: TauriInternals;
+  }
+}
+
+const MOCK_DEFAULT_SETTINGS: Settings = {
+  audio: {
+    source: "loopback",
+    deviceId: null,
+    silenceMs: 450,
+    minSpeechMs: 600,
+    maxSegmentMs: 6000,
+    threshold: 0.012,
+  },
+  asr: {
+    provider: "whisper_local",
+    openai: {
+      baseUrl: "https://api.openai.com/v1",
+      apiKey: "",
+      model: "whisper-1",
+    },
+    local: {
+      modelPath: "~/.shio/models/ggml-base.bin",
+    },
+  },
+  translation: {
+    provider: "google",
+    sourceLanguage: "auto",
+    targetLanguage: "zh-CN",
+    deepl: { apiKey: "", pro: false },
+    microsoft: { apiKey: "", region: "" },
+    llm: {
+      baseUrl: "http://localhost:11434/v1",
+      apiKey: "",
+      model: "qwen3:4b-instruct-2507-q4_K_M",
+    },
+    libretranslate: { baseUrl: "https://libretranslate.com", apiKey: "" },
+  },
+  overlay: {
+    opacity: 0.86,
+    fontSize: 22,
+    showOriginal: true,
+    maxLines: 3,
+    width: 760,
+    height: 260,
+    x: 100,
+    y: 100,
+    clickThrough: false,
+    locked: false,
+  },
+  general: {
+    theme: "system",
+  },
+};
+
+const MOCK_DEVICES: Record<AudioSourceKind, AudioDeviceInfo[]> = {
+  loopback: [
+    { id: "loopback-speakers", name: "扬声器 (Realtek High Definition Audio)", isDefault: true },
+    { id: "loopback-hdmi", name: "显示器音频 (Intel Display Audio)", isDefault: false },
+  ],
+  microphone: [
+    { id: "mic-array", name: "麦克风阵列 (Intel Smart Sound Technology)", isDefault: true },
+    { id: "mic-usb", name: "USB 麦克风 (Samson Q2U)", isDefault: false },
+  ],
+};
+
+const MODEL_DIR = "C:\\Users\\demo\\.shio\\models";
+
+let models: WhisperModelStatus[] = [
+  {
+    id: "tiny",
+    label: "Tiny · 75 MB",
+    path: `${MODEL_DIR}\\ggml-tiny.bin`,
+    downloaded: true,
+    sizeBytes: 75 * 1024 * 1024,
+  },
+  {
+    id: "base",
+    label: "Base · 142 MB",
+    path: `${MODEL_DIR}\\ggml-base.bin`,
+    downloaded: false,
+    sizeBytes: 142 * 1024 * 1024,
+  },
+  {
+    id: "small",
+    label: "Small · 466 MB",
+    path: `${MODEL_DIR}\\ggml-small.bin`,
+    downloaded: false,
+    sizeBytes: 466 * 1024 * 1024,
+  },
+];
+
+const SAMPLE_SEGMENTS: Record<number, SubtitleSegment[]> = {
+  2: [
+    {
+      id: 12,
+      sessionId: 2,
+      tsMs: 1200,
+      original: "Good morning everyone, thanks for joining the call.",
+      translated: "大家早上好，感谢参加这次电话会议。",
+      detectedLang: "en",
+      durationMs: 2600,
+      latencyMs: 1180,
+    },
+    {
+      id: 13,
+      sessionId: 2,
+      tsMs: 6400,
+      original: "Today we are going to walk through the new real-time translation pipeline.",
+      translated: "今天我们将一起了解新的实时翻译管线。",
+      detectedLang: "en",
+      durationMs: 4200,
+      latencyMs: 1420,
+    },
+    {
+      id: 14,
+      sessionId: 2,
+      tsMs: 12800,
+      original: "Let us know if anything is unclear.",
+      translated: null,
+      detectedLang: "en",
+      durationMs: 1500,
+      latencyMs: 990,
+    },
+  ],
+  1: [
+    {
+      id: 21,
+      sessionId: 1,
+      tsMs: 900,
+      original: "今日は新しい機能について説明します。",
+      translated: "今天我来介绍一下新功能。",
+      detectedLang: "ja",
+      durationMs: 2400,
+      latencyMs: 1310,
+    },
+    {
+      id: 22,
+      sessionId: 1,
+      tsMs: 5200,
+      original: "まずは音声の入力を確認しましょう。",
+      translated: "首先确认一下音频输入。",
+      detectedLang: "ja",
+      durationMs: 1900,
+      latencyMs: 1100,
+    },
+  ],
+};
+
+let sessions: SessionSummary[] = [
+  {
+    id: 2,
+    startedAt: "2026-12-25T14:02:00.000Z",
+    endedAt: "2026-12-25T14:18:42.000Z",
+    sourceLang: "en",
+    targetLang: "zh-CN",
+    segmentCount: 3,
+    preview: "Good morning everyone, thanks for joining the call.",
+  },
+  {
+    id: 1,
+    startedAt: "2026-12-24T09:30:00.000Z",
+    endedAt: "2026-12-24T09:52:18.000Z",
+    sourceLang: "ja",
+    targetLang: "zh-CN",
+    segmentCount: 2,
+    preview: "今日は新しい機能について説明します。",
+  },
+];
+
+const segmentsBySession = new Map<number, SubtitleSegment[]>(
+  Object.entries(SAMPLE_SEGMENTS).map(([id, list]) => [Number(id), clone(list)]),
+);
+
+const LIVE_SCRIPT: Array<
+  Pick<SubtitleSegment, "original" | "translated" | "detectedLang" | "durationMs" | "latencyMs">
+> = [
+  {
+    original: "Welcome back to the live demo.",
+    translated: "欢迎回到现场演示。",
+    detectedLang: "en",
+    durationMs: 1900,
+    latencyMs: 980,
+  },
+  {
+    original: "Let's listen to how the system captures audio in real time.",
+    translated: "让我们听听系统如何实时捕获音频。",
+    detectedLang: "en",
+    durationMs: 3200,
+    latencyMs: 1240,
+  },
+  {
+    original: "Translation will appear in the floating overlay window.",
+    translated: "译文将显示在悬浮字幕窗口中。",
+    detectedLang: "en",
+    durationMs: 2800,
+    latencyMs: 1160,
+  },
+  {
+    original: "You can adjust opacity and font size at any time.",
+    translated: null,
+    detectedLang: "en",
+    durationMs: 2400,
+    latencyMs: 1050,
+  },
+  {
+    original: "Thanks for watching, see you next time.",
+    translated: "感谢观看，下次再见。",
+    detectedLang: "en",
+    durationMs: 2000,
+    latencyMs: 930,
+  },
+];
+
+const SAMPLE_TRANSLATIONS: Record<string, string> = {
+  "Hello, world!": "你好，世界！",
+  "Hello world": "你好，世界",
+  "Good morning": "早上好",
+  "The quick brown fox jumps over the lazy dog.": "敏捷的棕色狐狸跃过懒狗。",
+};
+
+const callbacks = new Map<number, (payload: unknown) => void>();
+const eventListeners = new Map<string, Set<number>>();
+
+let nextCallbackId = 1;
+let nextSessionId = 3;
+let nextSubtitleId = 100;
+
+let settings: Settings = clone(MOCK_DEFAULT_SETTINGS);
+let running = false;
+let liveSessionId: number | null = null;
+let liveStartedAt = 0;
+let liveScriptIndex = 0;
+let levelTick = 0;
+let liveIntervals: number[] = [];
+const liveTimeouts = new Set<number>();
+
+function clone<T>(value: T): T {
+  return structuredClone(value);
+}
+
+function appError(kind: string, message: string): { kind: string; message: string } {
+  return { kind, message };
+}
+
+function argString(args: InvokeArgs, key: string): string {
+  const value = args?.[key];
+  return typeof value === "string" ? value : "";
+}
+
+function argNumber(args: InvokeArgs, key: string): number {
+  const value = args?.[key];
+  return typeof value === "number" ? value : 0;
+}
+
+function isSettings(value: unknown): value is Settings {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "audio" in value &&
+    "asr" in value &&
+    "translation" in value &&
+    "overlay" in value &&
+    "general" in value
+  );
+}
+
+function emitEvent(event: string, payload: unknown): void {
+  const ids = eventListeners.get(event);
+  if (!ids) return;
+  for (const id of [...ids]) {
+    const callback = callbacks.get(id);
+    callback?.({ event, id, payload });
+  }
+}
+
+function handleListen(args: InvokeArgs): number {
+  const event = argString(args, "event");
+  const handler = args?.handler;
+  if (typeof handler !== "number" || !event) return 0;
+  let ids = eventListeners.get(event);
+  if (!ids) {
+    ids = new Set<number>();
+    eventListeners.set(event, ids);
+  }
+  ids.add(handler);
+  return handler;
+}
+
+function handleUnlisten(args: InvokeArgs): null {
+  const event = argString(args, "event");
+  const id = argNumber(args, "eventId");
+  eventListeners.get(event)?.delete(id);
+  callbacks.delete(id);
+  return null;
+}
+
+function transformCallback(callback?: (payload: unknown) => void, once = false): number {
+  const id = nextCallbackId++;
+  callbacks.set(id, (payload) => {
+    if (once) callbacks.delete(id);
+    callback?.(payload);
+  });
+  return id;
+}
+
+function currentPipelineState(): PipelineState {
+  if (!running) {
+    return { running: false, sessionId: null, phase: "idle", error: null };
+  }
+  return { running: true, sessionId: liveSessionId, phase: "listening", error: null };
+}
+
+function scheduleLive(fn: () => void, delay: number): void {
+  const id = window.setTimeout(() => {
+    liveTimeouts.delete(id);
+    if (running) fn();
+  }, delay);
+  liveTimeouts.add(id);
+}
+
+function emitLiveSubtitle(): void {
+  const sessionId = liveSessionId;
+  if (!running || sessionId === null) return;
+  const template = LIVE_SCRIPT[liveScriptIndex % LIVE_SCRIPT.length];
+  liveScriptIndex += 1;
+
+  emitEvent("pipeline-state", {
+    running: true,
+    sessionId,
+    phase: "recognizing",
+    error: null,
+  } satisfies PipelineState);
+
+  const segmentId = ++nextSubtitleId;
+  const tsMs = Date.now() - liveStartedAt;
+
+  scheduleLive(() => {
+    emitEvent("pipeline-state", {
+      running: true,
+      sessionId,
+      phase: "translating",
+      error: null,
+    } satisfies PipelineState);
+
+    scheduleLive(() => {
+      if (!running || liveSessionId !== sessionId) return;
+      const segment: SubtitleSegment = {
+        id: segmentId,
+        sessionId,
+        tsMs,
+        original: template.original,
+        translated: template.translated,
+        detectedLang: template.detectedLang,
+        durationMs: template.durationMs,
+        latencyMs: template.latencyMs,
+      };
+      const list = segmentsBySession.get(sessionId);
+      if (list) list.push(segment);
+      const summary = sessions.find((item) => item.id === sessionId);
+      if (summary) {
+        summary.segmentCount = list?.length ?? 0;
+        summary.preview = summary.preview ?? template.original;
+      }
+      emitEvent("subtitle", segment);
+      if (template.translated === null) {
+        emitEvent("pipeline-error", {
+          phase: "翻译",
+          message: "翻译服务暂时不可用（演示数据）",
+        });
+      }
+      emitEvent("pipeline-state", currentPipelineState());
+    }, 260);
+  }, 180);
+}
+
+function startLiveSession(): PipelineState {
+  if (running && liveSessionId !== null) return currentPipelineState();
+
+  const sessionId = nextSessionId++;
+  liveSessionId = sessionId;
+  liveStartedAt = Date.now();
+  liveScriptIndex = 0;
+  running = true;
+
+  sessions = [
+    {
+      id: sessionId,
+      startedAt: new Date().toISOString(),
+      endedAt: null,
+      sourceLang: settings.translation.sourceLanguage === "auto" ? "en" : settings.translation.sourceLanguage,
+      targetLang: settings.translation.targetLanguage,
+      segmentCount: 0,
+      preview: null,
+    },
+    ...sessions,
+  ];
+  segmentsBySession.set(sessionId, []);
+
+  const state = currentPipelineState();
+  emitEvent("pipeline-state", state);
+
+  const levelTimer = window.setInterval(() => {
+    levelTick += 1;
+    const base = 0.12 + 0.28 * Math.abs(Math.sin(levelTick / 3.2));
+    const rms = Math.min(0.95, base + 0.06 * Math.abs(Math.sin(levelTick / 1.7)));
+    emitEvent("audio-level", { rms: Number(rms.toFixed(3)) });
+  }, 100);
+  liveIntervals.push(levelTimer);
+
+  scheduleLive(emitLiveSubtitle, 700);
+  const subtitleTimer = window.setInterval(emitLiveSubtitle, 2600);
+  liveIntervals.push(subtitleTimer);
+
+  return state;
+}
+
+function stopLiveSession(): PipelineState {
+  if (!running) return currentPipelineState();
+
+  running = false;
+  for (const id of liveIntervals) window.clearInterval(id);
+  liveIntervals = [];
+  for (const id of liveTimeouts) window.clearTimeout(id);
+  liveTimeouts.clear();
+
+  if (liveSessionId !== null) {
+    const summary = sessions.find((item) => item.id === liveSessionId);
+    if (summary) summary.endedAt = new Date().toISOString();
+  }
+  liveSessionId = null;
+
+  const state = currentPipelineState();
+  emitEvent("pipeline-state", state);
+  return state;
+}
+
+function translateMock(text: string): string {
+  const known = SAMPLE_TRANSLATIONS[text.trim()];
+  return known ?? `【模拟译文】${text}`;
+}
+
+function formatTimestamp(tsMs: number): string {
+  const totalSeconds = Math.floor(tsMs / 1000);
+  const minutes = String(Math.floor(totalSeconds / 60)).padStart(2, "0");
+  const seconds = String(totalSeconds % 60).padStart(2, "0");
+  return `${minutes}:${seconds}`;
+}
+
+function buildMarkdown(sessionId: number): string {
+  const summary = sessions.find((item) => item.id === sessionId);
+  if (!summary) {
+    throw appError("not_found", `会话 ${sessionId} 不存在`);
+  }
+  const rows = segmentsBySession.get(sessionId) ?? [];
+  const lines = [
+    `# Shio 会话 #${summary.id}`,
+    "",
+    `- 开始：${summary.startedAt}`,
+    `- 结束：${summary.endedAt ?? "进行中"}`,
+    `- 语言：${summary.sourceLang} → ${summary.targetLang}`,
+    "",
+    "## 字幕",
+    "",
+  ];
+  for (const segment of rows) {
+    lines.push(
+      `### ${formatTimestamp(segment.tsMs)}`,
+      "",
+      `**原文**：${segment.original}`,
+      "",
+      `**译文**：${segment.translated ?? "（翻译失败）"}`,
+      "",
+    );
+  }
+  return lines.join("\n");
+}
+
+function downloadModel(name: string): Promise<string> {
+  const model = models.find((item) => item.id === name);
+  if (!model) {
+    return Promise.reject(appError("validation", `未知的 Whisper 模型：${name}`));
+  }
+  // 构建目标 chrome105 不支持 Promise.withResolvers，保留构造函数写法。
+  return new Promise<string>((resolve) => {
+    let downloaded = 0;
+    const total = model.sizeBytes;
+    const timer = window.setInterval(() => {
+      downloaded = Math.min(total, downloaded + Math.ceil(total / 8));
+      const done = downloaded >= total;
+      emitEvent("model-download", { name, downloaded, total, done });
+      if (done) {
+        window.clearInterval(timer);
+        model.downloaded = true;
+        resolve(model.path);
+      }
+    }, 180);
+  });
+}
+
+async function invoke(cmd: string, args?: InvokeArgs): Promise<unknown> {
+  switch (cmd) {
+    case "plugin:event|listen":
+      return handleListen(args);
+    case "plugin:event|unlisten":
+      return handleUnlisten(args);
+    case "plugin:event|emit":
+    case "plugin:event|emit_to":
+      emitEvent(argString(args, "event"), args?.payload);
+      return null;
+
+    case "get_settings":
+      return clone(settings);
+    case "save_settings": {
+      const next = args?.settings;
+      if (!isSettings(next)) {
+        throw appError("validation", "设置格式无效");
+      }
+      settings = clone(next);
+      emitEvent("settings-changed", clone(settings));
+      return clone(settings);
+    }
+    case "reset_settings":
+      settings = clone(MOCK_DEFAULT_SETTINGS);
+      emitEvent("settings-changed", clone(settings));
+      return clone(settings);
+
+    case "list_audio_devices": {
+      const kind: AudioSourceKind = argString(args, "kind") === "microphone" ? "microphone" : "loopback";
+      return clone(MOCK_DEVICES[kind]);
+    }
+
+    case "start_session":
+      return startLiveSession();
+    case "stop_session":
+      return stopLiveSession();
+    case "pipeline_state":
+      return currentPipelineState();
+    case "test_asr":
+      return {
+        text: "The quick brown fox jumps over the lazy dog.",
+        detectedLanguage: "en",
+      } satisfies AsrOutput;
+    case "test_translation": {
+      const text = argString(args, "text");
+      return {
+        text: translateMock(text),
+        detectedSource: "en",
+      } satisfies TranslateOutput;
+    }
+    case "app_info":
+      return { version: "0.1.0", dataDir: "C:\\Users\\demo\\.shio" };
+
+    case "list_whisper_models":
+      return clone(models);
+    case "download_whisper_model":
+      return downloadModel(argString(args, "name"));
+
+    case "list_sessions":
+      return clone(sessions);
+    case "session_segments": {
+      const sessionId = argNumber(args, "sessionId");
+      return clone(segmentsBySession.get(sessionId) ?? []);
+    }
+    case "delete_session": {
+      const sessionId = argNumber(args, "sessionId");
+      sessions = sessions.filter((item) => item.id !== sessionId);
+      segmentsBySession.delete(sessionId);
+      return null;
+    }
+    case "clear_history":
+      sessions = [];
+      segmentsBySession.clear();
+      return null;
+    case "session_markdown":
+      return buildMarkdown(argNumber(args, "sessionId"));
+    case "export_session_markdown": {
+      const sessionId = argNumber(args, "sessionId");
+      return `C:\\Users\\demo\\Documents\\shio-session-${sessionId}.md`;
+    }
+
+    case "show_overlay":
+    case "hide_overlay":
+    case "toggle_overlay":
+    case "show_main_window":
+      return null;
+    case "set_overlay_click_through": {
+      const enabled = args?.enabled === true;
+      settings = { ...settings, overlay: { ...settings.overlay, clickThrough: enabled } };
+      emitEvent("settings-changed", clone(settings));
+      return clone(settings);
+    }
+
+    default:
+      throw appError("not_found", `devMock 未实现命令：${cmd}`);
+  }
+}
+
+function installDevMock(): void {
+  const label =
+    new URLSearchParams(window.location.search).get("window") === "overlay" ? "overlay" : "main";
+
+  window.__TAURI_INTERNALS__ = {
+    invoke,
+    transformCallback,
+    unregisterCallback: (id) => {
+      callbacks.delete(id);
+    },
+    convertFileSrc: (filePath, protocol = "asset") =>
+      `http://${protocol}.localhost/${encodeURIComponent(filePath)}`,
+    metadata: {
+      currentWindow: { label },
+      currentWebview: { windowLabel: label, label },
+    },
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener: (event, id) => {
+      eventListeners.get(event)?.delete(id);
+      callbacks.delete(id);
+    },
+  };
+}
+
+if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
+  installDevMock();
+}

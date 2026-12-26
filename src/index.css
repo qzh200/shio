@@ -1,3 +1,210 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: light;
+
+    /* 浅色主题令牌（spec 6.1） */
+    --app-bg: #eef2f6;
+    --app-glow: 13 148 136;
+    --background: 210 33% 95%;
+    --foreground: 222 47% 11%; /* #0F172A */
+    --card: 210 33% 98%;
+    --card-foreground: 222 47% 11%;
+    --popover: 210 33% 98%;
+    --popover-foreground: 222 47% 11%;
+    --primary: 175 84% 32%; /* #0D9488 */
+    --primary-foreground: 0 0% 100%;
+    --secondary: 212 25% 90%;
+    --secondary-foreground: 222 47% 15%;
+    --muted: 212 25% 91%;
+    --muted-foreground: 216 14% 42%; /* #5B6779 */
+    --accent: 174 38% 88%;
+    --accent-foreground: 175 84% 24%;
+    --destructive: 0 91% 71%; /* #F87171 */
+    --destructive-foreground: 0 72% 22%;
+    --success: 158 64% 52%; /* #34D399 */
+    --success-foreground: 160 84% 18%;
+    --warning: 43 96% 56%; /* #FBBF24 */
+    --warning-foreground: 30 92% 18%;
+    --success-text: 160 84% 27%;
+    --warning-text: 32 95% 30%;
+    --destructive-text: 0 72% 45%;
+    --border: 216 20% 84%;
+    --input: 216 20% 80%;
+    --ring: 175 84% 32%;
+    --radius: 10px;
+
+    /* 液态玻璃令牌 */
+    --glass-bg: rgba(255, 255, 255, 0.55);
+    --glass-bg-strong: rgba(255, 255, 255, 0.74);
+    --glass-border: rgba(15, 23, 42, 0.08);
+    --glass-highlight: rgba(255, 255, 255, 0.75);
+    --glass-shade: rgba(15, 23, 42, 0.05);
+    --glass-shadow: 0 18px 40px -18px rgba(15, 23, 42, 0.22);
+    --glass-shadow-lg: 0 28px 60px -24px rgba(15, 23, 42, 0.3);
+  }
+
+  .dark {
+    color-scheme: dark;
+
+    /* 深色主题令牌（spec 6.1） */
+    --app-bg: #0b0e13;
+    --app-glow: 45 212 191;
+    --background: 218 26% 6%;
+    --foreground: 214 22% 93%; /* #E8ECF1 */
+    --card: 218 25% 11%;
+    --card-foreground: 214 22% 93%;
+    --popover: 218 25% 11%;
+    --popover-foreground: 214 22% 93%;
+    --primary: 172 66% 50%; /* #2DD4BF */
+    --primary-foreground: 174 84% 8%;
+    --secondary: 217 20% 16%;
+    --secondary-foreground: 214 22% 93%;
+    --muted: 217 20% 15%;
+    --muted-foreground: 218 14% 60%; /* #8A94A6 */
+    --accent: 174 45% 16%;
+    --accent-foreground: 172 66% 72%;
+    --destructive: 0 91% 71%; /* #F87171 */
+    --destructive-foreground: 0 72% 12%;
+    --success: 158 64% 52%; /* #34D399 */
+    --success-foreground: 160 84% 10%;
+    --warning: 43 96% 56%; /* #FBBF24 */
+    --warning-foreground: 30 92% 10%;
+    --success-text: 158 64% 65%;
+    --warning-text: 43 96% 64%;
+    --destructive-text: 0 91% 76%;
+    --border: 217 16% 22%;
+    --input: 217 16% 24%;
+    --ring: 172 66% 50%;
+
+    --glass-bg: rgba(22, 27, 36, 0.55);
+    --glass-bg-strong: rgba(22, 27, 36, 0.76);
+    --glass-border: rgba(255, 255, 255, 0.1);
+    --glass-highlight: rgba(255, 255, 255, 0.12);
+    --glass-shade: rgba(0, 0, 0, 0.28);
+    --glass-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.45);
+    --glass-shadow-lg: 0 28px 60px -24px rgba(0, 0, 0, 0.6);
+  }
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html {
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--app-bg);
+    background-image:
+      radial-gradient(60% 55% at 8% 0%, rgb(var(--app-glow) / 0.13), transparent 70%),
+      radial-gradient(48% 48% at 100% 100%, rgb(var(--app-glow) / 0.09), transparent 72%);
+    background-attachment: fixed;
+    color: hsl(var(--foreground));
+    font-family:
+      "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui,
+      sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  code,
+  pre,
+  kbd,
+  samp,
+  .font-mono {
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  }
+
+  ::selection {
+    background-color: hsl(var(--primary) / 0.28);
+  }
+
+  /* 悬浮窗窗口背景必须透明 */
+  html[data-window="overlay"],
+  html[data-window="overlay"] body {
+    background-color: transparent;
+    background-image: none;
+    overflow: hidden;
+  }
+
+  /* 细滚动条 */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--muted-foreground) / 0.35) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: hsl(var(--muted-foreground) / 0.32);
+    background-clip: content-box;
+    border: 2px solid transparent;
+    border-radius: 9999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: hsl(var(--muted-foreground) / 0.5);
+  }
+}
+
+@layer components {
+  .glass {
+    background: var(--glass-bg);
+    -webkit-backdrop-filter: blur(20px) saturate(140%);
+    backdrop-filter: blur(20px) saturate(140%);
+    border: 1px solid var(--glass-border);
+    box-shadow:
+      inset 0 1px 0 var(--glass-highlight),
+      inset 0 -1px 0 var(--glass-shade),
+      var(--glass-shadow);
+  }
+
+  /* 悬浮窗液态玻璃卡片：更高不透明度 + 更深的投影以保证可读性 */
+  .glass-overlay {
+    background: var(--glass-bg-strong);
+    -webkit-backdrop-filter: blur(24px) saturate(150%);
+    backdrop-filter: blur(24px) saturate(150%);
+    border: 1px solid var(--glass-border);
+    box-shadow:
+      inset 0 1px 0 var(--glass-highlight),
+      inset 0 -1px 0 var(--glass-shade),
+      var(--glass-shadow-lg);
+  }
+
+  .glass-subtle {
+    background: hsl(var(--foreground) / 0.03);
+    border: 1px solid hsl(var(--border) / 0.7);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
