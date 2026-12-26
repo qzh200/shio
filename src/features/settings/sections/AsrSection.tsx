@@ -96,8 +96,8 @@ export function AsrSection({ value, onChange, settings }: AsrSectionProps) {
       </div>
 
       {value.provider === "whisper_local" ? (
-        <div className="flex flex-col gap-4">
-          <div className="panel-inset flex flex-col gap-2 p-4">
+        <div className="flex flex-col gap-5 border-t border-line pt-5">
+          <div className="flex flex-col gap-2">
             <Label htmlFor="settings-asr-model-path">当前模型路径</Label>
             <Input
               id="settings-asr-model-path"
@@ -109,7 +109,7 @@ export function AsrSection({ value, onChange, settings }: AsrSectionProps) {
               本地识别会加载该模型文件；下载的模型保存在数据目录的 models 文件夹中。
             </p>
           </div>
-          <div className="panel-inset flex flex-col gap-2 p-4">
+          <div className="flex flex-col gap-2">
             <span
               id="settings-asr-download-source-label"
               className="text-xs font-medium text-ink-muted"
@@ -155,7 +155,7 @@ export function AsrSection({ value, onChange, settings }: AsrSectionProps) {
           />
         </div>
       ) : (
-        <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">
+        <div className="grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
           <div className="flex flex-col gap-2 sm:col-span-2">
             <Label htmlFor="settings-asr-openai-base-url">Base URL</Label>
             <Input
@@ -194,7 +194,7 @@ export function AsrSection({ value, onChange, settings }: AsrSectionProps) {
         </div>
       )}
 
-      <div className="flex flex-col gap-3 border-t border-line pt-4">
+      <div className="flex flex-col gap-3 border-t border-line pt-5">
         <div className="flex flex-wrap items-center gap-3">
           <Button
             variant="outline"

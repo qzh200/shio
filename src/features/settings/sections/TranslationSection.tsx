@@ -64,7 +64,7 @@ export function TranslationSection({ value, onChange, settings }: TranslationSec
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">
+      <div className="grid gap-4 sm:grid-cols-2">
         <div className="flex flex-col gap-2 sm:col-span-2">
           <Label htmlFor="settings-translation-provider">翻译服务</Label>
           <Select
@@ -113,7 +113,7 @@ export function TranslationSection({ value, onChange, settings }: TranslationSec
       ) : null}
 
       {value.provider === "deepl" ? (
-        <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">
+        <div className="grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
           <div className="flex flex-col gap-2">
             <Label htmlFor="settings-translation-deepl-api-key">DeepL API Key</Label>
             <Input
@@ -149,7 +149,7 @@ export function TranslationSection({ value, onChange, settings }: TranslationSec
       ) : null}
 
       {value.provider === "microsoft" ? (
-        <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">
+        <div className="grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
           <div className="flex flex-col gap-2">
             <Label htmlFor="settings-translation-microsoft-api-key">API Key</Label>
             <Input
@@ -183,7 +183,7 @@ export function TranslationSection({ value, onChange, settings }: TranslationSec
       ) : null}
 
       {value.provider === "llm" ? (
-        <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">
+        <div className="grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
           <div className="flex flex-col gap-2 sm:col-span-2">
             <Label htmlFor="settings-translation-llm-base-url">Base URL</Label>
             <Input
@@ -222,7 +222,7 @@ export function TranslationSection({ value, onChange, settings }: TranslationSec
       ) : null}
 
       {value.provider === "libretranslate" ? (
-        <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">
+        <div className="grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
           <div className="flex flex-col gap-2">
             <Label htmlFor="settings-translation-libretranslate-base-url">Base URL</Label>
             <Input
@@ -261,7 +261,7 @@ export function TranslationSection({ value, onChange, settings }: TranslationSec
         </div>
       ) : null}
 
-      <div className="panel-inset flex flex-col gap-2 p-4">
+      <div className="flex flex-col gap-2 border-t border-line pt-5">
         <Label htmlFor="settings-translation-glossary">术语表</Label>
         <textarea
           id="settings-translation-glossary"
@@ -276,7 +276,7 @@ export function TranslationSection({ value, onChange, settings }: TranslationSec
         </p>
       </div>
 
-      <div className="flex flex-col gap-3 border-t border-line pt-4">
+      <div className="flex flex-col gap-3 border-t border-line pt-5">
         <div className="flex flex-wrap items-center gap-3">
           <Button
             variant="outline"

@@ -38,7 +38,7 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">
+      <div className="grid gap-4 sm:grid-cols-2">
         <div className="flex flex-col gap-2">
           <span id="settings-audio-source-label" className="text-xs font-medium text-ink-muted">
             音频来源
@@ -123,7 +123,7 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
         </div>
       </div>
 
-      <div className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
+      <div className="grid gap-x-8 gap-y-5 border-t border-line pt-5 sm:grid-cols-2">
         <SliderField
           label="静音判定时长"
           value={value.silenceMs}

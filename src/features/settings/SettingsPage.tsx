@@ -34,16 +34,28 @@ import { OverlaySection } from "./sections/OverlaySection";
 import { TranslationSection } from "./sections/TranslationSection";
 import { useSettings } from "./useSettings";
 
-const SECTIONS: ReadonlyArray<{
-  id: SettingsSectionId;
+const SECTION_GROUPS: ReadonlyArray<{
   label: string;
+  sections: ReadonlyArray<{ id: SettingsSectionId; label: string }>;
 }> = [
-  { id: "audio", label: "音频" },
-  { id: "asr", label: "语音识别" },
-  { id: "translation", label: "翻译服务" },
-  { id: "overlay", label: "悬浮窗" },
-  { id: "general", label: "通用" },
+  {
+    label: "识别与翻译",
+    sections: [
+      { id: "audio", label: "音频" },
+      { id: "asr", label: "语音识别" },
+      { id: "translation", label: "翻译服务" },
+    ],
+  },
+  {
+    label: "外观与系统",
+    sections: [
+      { id: "overlay", label: "悬浮窗" },
+      { id: "general", label: "通用" },
+    ],
+  },
 ];
+
+const SECTIONS = SECTION_GROUPS.flatMap((group) => group.sections);
 
 const PAGE_DESCRIPTION = "配置音频来源、语音识别、翻译服务商、悬浮窗外观、窗口尺寸与主题。";
 
@@ -57,13 +69,13 @@ interface SectionHeadingProps {
 
 function SectionHeading({ titleId, title, description, icon: Icon, action }: SectionHeadingProps) {
   return (
-    <div className="mb-3.5 flex items-center justify-between gap-3">
+    <div className="flex items-center justify-between gap-3">
       <div className="flex min-w-0 items-center gap-3">
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-primary">
-          <Icon className="h-4 w-4" aria-hidden="true" />
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-[var(--surface-2)] text-primary">
+          <Icon className="h-[15px] w-[15px]" aria-hidden="true" />
         </span>
         <div className="min-w-0">
-          <h2 id={titleId} className="text-[15px] font-semibold leading-5 tracking-tight text-ink">
+          <h2 id={titleId} className="text-[14px] font-semibold leading-5 tracking-tight text-ink">
             {title}
           </h2>
           <p className="mt-0.5 text-xs leading-5 text-ink-muted">{description}</p>
@@ -84,18 +96,18 @@ interface SectionProps {
 function Section({ id, title, description, children }: SectionProps) {
   const titleId = `settings-${id}-title`;
   return (
-    <section
-      id={`settings-${id}`}
-      aria-labelledby={titleId}
-      className="scroll-mt-2"
-    >
-      <SectionHeading
-        titleId={titleId}
-        icon={SETTINGS_SECTION_ICONS[id]}
-        title={title}
-        description={description}
-      />
-      <div className="panel p-4 md:p-5">{children}</div>
+    <section id={`settings-${id}`} aria-labelledby={titleId} className="scroll-mt-3">
+      <div className="panel overflow-hidden">
+        <div className="border-b border-line px-5 py-4">
+          <SectionHeading
+            titleId={titleId}
+            icon={SETTINGS_SECTION_ICONS[id]}
+            title={title}
+            description={description}
+          />
+        </div>
+        <div className="px-5 py-5">{children}</div>
+      </div>
     </section>
   );
 }
@@ -105,27 +117,28 @@ interface ReadinessRowProps {
   providerLabel: string;
   ready: boolean;
   detail: string;
+  className?: string;
 }
 
-function ReadinessRow({ label, providerLabel, ready, detail }: ReadinessRowProps) {
+function ReadinessRow({ label, providerLabel, ready, detail, className }: ReadinessRowProps) {
   return (
-    <div className="panel-inset flex items-start gap-3 p-3.5">
+    <div className={cn("flex items-start gap-2.5 px-4 py-3.5", className)}>
       <span
         aria-hidden="true"
         data-ready={ready ? "true" : "false"}
         className={cn(
-          "mt-1.5 h-2 w-2 shrink-0 rounded-full",
+          "mt-[7px] h-2 w-2 shrink-0 rounded-full",
           ready ? "bg-success" : "bg-warning",
         )}
       />
-      <div className="min-w-0 space-y-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium text-ink-muted">{label}</span>
+      <div className="min-w-0 space-y-0.5">
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <span className="text-[12.5px] font-medium text-ink">{label}</span>
           <span className="text-[11px] text-ink-faint">{providerLabel}</span>
         </div>
         <p
           className={cn(
-            "break-words text-[13px] leading-relaxed",
+            "break-words text-[12.5px] leading-relaxed",
             ready ? "text-ink-muted" : "text-warning-text",
           )}
         >
@@ -177,33 +190,36 @@ function ReadinessCard({
 }: ReadinessCardProps) {
   return (
     <div>
-      <SectionHeading
-        icon={ShieldCheck}
-        title="引擎就绪"
-        description="开始翻译前检测当前识别与翻译配置是否可用。"
-        action={<ReadinessRefresh fetching={fetching} onRefresh={onRefresh} />}
-      />
-      <div className="panel p-4 md:p-5" data-testid="readiness-card">
+      <div className="px-5">
+        <SectionHeading
+          icon={ShieldCheck}
+          title="引擎就绪"
+          description="开始翻译前检测当前识别与翻译配置是否可用。"
+          action={<ReadinessRefresh fetching={fetching} onRefresh={onRefresh} />}
+        />
+      </div>
+      <div className="panel mt-3.5 overflow-hidden" data-testid="readiness-card">
         {loading ? (
-          <p className="flex items-center gap-2 text-[13px] text-ink-muted">
+          <p className="flex items-center gap-2 px-4 py-3.5 text-[13px] text-ink-muted">
             <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
             正在检测引擎就绪状态…
           </p>
         ) : error ? (
           <p
             role="alert"
-            className="break-words rounded-xl border border-destructive/25 bg-destructive/[0.07] px-3.5 py-2.5 text-xs text-destructive-text"
+            className="m-3.5 break-words rounded-xl border border-destructive/25 bg-destructive/[0.07] px-3.5 py-2.5 text-xs text-destructive-text"
           >
             检测失败：{toErrorMessage(error)}
           </p>
         ) : readiness ? (
-          <div className="flex flex-col gap-3">
-            <div className="grid gap-2.5 sm:grid-cols-2">
+          <div className="flex flex-col">
+            <div className="grid sm:grid-cols-2">
               <ReadinessRow
                 label="语音识别"
                 providerLabel={asrLabel}
                 ready={readiness.asr.ready}
                 detail={readiness.asr.detail}
+                className="sm:border-r sm:border-line"
               />
               <ReadinessRow
                 label="翻译服务"
@@ -215,7 +231,7 @@ function ReadinessCard({
             {readiness.issues.length > 0 ? (
               <ul
                 aria-label="就绪问题"
-                className="flex flex-col gap-1.5 rounded-xl border border-warning/25 bg-warning/[0.08] px-3.5 py-2.5"
+                className="flex flex-col gap-1.5 border-t border-line bg-warning/[0.06] px-4 py-3"
               >
                 {readiness.issues.map((issue) => (
                   <li
@@ -424,45 +440,52 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
         }
       />
 
-      <div className="grid min-h-0 flex-1 gap-5 px-6 pb-5 md:grid-cols-[204px_minmax(0,860px)]">
+      <div className="grid min-h-0 flex-1 gap-6 px-6 pb-5 md:grid-cols-[196px_minmax(0,1fr)]">
         <nav aria-label="设置分区" className="self-start">
-          <div className="panel flex flex-col gap-1 p-2">
-            {SECTIONS.map((section) => {
-              const Icon = SETTINGS_SECTION_ICONS[section.id];
-              const active = activeSection === section.id;
-              return (
-                <button
-                  key={section.id}
-                  type="button"
-                  aria-current={active ? "true" : undefined}
-                  data-dirty={dirtySections.has(section.id) ? "true" : undefined}
-                  onClick={() => jumpToSection(section.id)}
-                  className={cn(
-                    "flex h-9 items-center gap-2.5 rounded-xl px-2.5 text-left text-[12.5px] font-medium outline-none transition-[background-color,color] focus-visible:ring-2 focus-visible:ring-ring/70",
-                    active
-                      ? "bg-accent-soft text-ink"
-                      : "text-ink-muted hover:bg-[var(--surface-2)] hover:text-ink",
-                  )}
-                >
-                  <Icon
-                    className={cn("h-4 w-4 shrink-0", active ? "text-primary" : "text-ink-faint")}
-                    aria-hidden="true"
-                  />
-                  {section.label}
-                  {dirtySections.has(section.id) ? (
-                    <span
-                      aria-hidden="true"
-                      className="ml-auto h-1.5 w-1.5 rounded-full bg-warning"
-                    />
-                  ) : null}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap gap-1 md:flex-col md:gap-5">
+            {SECTION_GROUPS.map((group) => (
+              <div key={group.label} className="contents md:flex md:flex-col md:gap-0.5">
+                <p className="hidden px-2.5 pb-1 text-[10.5px] font-medium tracking-wide text-ink-faint md:block">
+                  {group.label}
+                </p>
+                {group.sections.map((section) => {
+                  const Icon = SETTINGS_SECTION_ICONS[section.id];
+                  const active = activeSection === section.id;
+                  return (
+                    <button
+                      key={section.id}
+                      type="button"
+                      aria-current={active ? "true" : undefined}
+                      data-dirty={dirtySections.has(section.id) ? "true" : undefined}
+                      onClick={() => jumpToSection(section.id)}
+                      className={cn(
+                        "flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-left text-[12.5px] font-medium outline-none transition-[background-color,color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring/70",
+                        active
+                          ? "bg-accent-soft-strong text-ink shadow-[inset_0_0_0_1px_var(--border-subtle)]"
+                          : "text-ink-muted hover:bg-[var(--surface-2)] hover:text-ink",
+                      )}
+                    >
+                      <Icon
+                        className={cn("h-4 w-4 shrink-0", active ? "text-primary" : "text-ink-faint")}
+                        aria-hidden="true"
+                      />
+                      {section.label}
+                      {dirtySections.has(section.id) ? (
+                        <span
+                          aria-hidden="true"
+                          className="ml-auto h-1.5 w-1.5 rounded-full bg-warning"
+                        />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </div>
         </nav>
 
         <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 overflow-y-auto pr-1">
-          <div className="flex min-w-0 flex-col gap-6 pb-2 pt-0.5">
+          <div className="flex w-full max-w-[960px] min-w-0 flex-col gap-6 pb-4 pt-0.5">
             <ReadinessCard
               asrLabel={ASR_LABELS[persisted.asr.provider]}
               translationLabel={TRANSLATION_LABELS[persisted.translation.provider]}

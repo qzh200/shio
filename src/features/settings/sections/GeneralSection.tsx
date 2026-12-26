@@ -241,7 +241,7 @@ export function GeneralSection({ value, onChange, savedSettings }: GeneralSectio
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="panel-inset flex flex-col gap-2 p-4">
+      <div className="flex flex-col gap-2">
         <span id="settings-theme-label" className="text-xs font-medium text-ink-muted">
           外观主题
         </span>
@@ -270,7 +270,7 @@ export function GeneralSection({ value, onChange, savedSettings }: GeneralSectio
         </p>
       </div>
 
-      <div className="panel-inset flex flex-col gap-3 p-4">
+      <div className="flex flex-col gap-3 border-t border-line pt-5">
         <span className="text-xs font-medium text-ink-muted">主窗口尺寸</span>
         <div className="grid gap-4 sm:grid-cols-2">
           <SliderField
@@ -299,7 +299,7 @@ export function GeneralSection({ value, onChange, savedSettings }: GeneralSectio
         </p>
       </div>
 
-      <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">
+      <div className="grid items-start gap-4 border-t border-line pt-5 sm:grid-cols-2">
         <div className="flex flex-col gap-2">
           <span
             id="settings-close-behavior-label"
@@ -351,12 +351,12 @@ export function GeneralSection({ value, onChange, savedSettings }: GeneralSectio
         </div>
       </div>
 
-      <div className="flex flex-col gap-2.5 border-t border-line pt-4">
+      <div className="flex flex-col gap-3 border-t border-line pt-5">
         <span className="text-xs font-medium text-ink-muted">快捷键</span>
-        <div className="flex flex-col gap-4">
-          <div className="panel-inset flex flex-col gap-3 p-4">
-            <span className="text-[11px] font-medium text-ink-faint">全局</span>
-            <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-5">
+          <div className="flex flex-col gap-1">
+            <span className="pb-1 text-[11px] font-medium text-ink-faint">全局</span>
+            <div className="flex flex-col divide-y divide-line">
               {GLOBAL_SHORTCUT_ACTIONS.map((meta) => {
                 const binding = value.shortcuts[meta.action];
                 const tokens = formatAccelerator(binding);
@@ -366,7 +366,7 @@ export function GeneralSection({ value, onChange, savedSettings }: GeneralSectio
                     key={meta.action}
                     role="group"
                     aria-label={meta.label}
-                    className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-[12.5px]"
+                    className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-3 text-[12.5px] first:pt-0 last:pb-0"
                   >
                     <div className="min-w-0 space-y-0.5">
                       <p className="text-ink">{meta.label}</p>
@@ -451,9 +451,9 @@ export function GeneralSection({ value, onChange, savedSettings }: GeneralSectio
             ) : null}
           </div>
 
-          <div className="panel-inset flex flex-col gap-2 p-4">
+          <div className="flex flex-col gap-2">
             <span className="text-[11px] font-medium text-ink-faint">窗口内</span>
-            <dl className="flex flex-col gap-2">
+            <dl className="grid gap-x-8 gap-y-2.5 sm:grid-cols-2">
               {WINDOW_SHORTCUTS.map((shortcut) => (
                 <div
                   key={shortcut.keys}
@@ -470,7 +470,7 @@ export function GeneralSection({ value, onChange, savedSettings }: GeneralSectio
         </div>
       </div>
 
-      <div className="flex flex-col gap-2.5 border-t border-line pt-4">
+      <div className="flex flex-col gap-3 border-t border-line pt-5">
         <span className="text-xs font-medium text-ink-muted">应用信息</span>
         {infoQuery.isLoading ? (
           <p className="flex items-center gap-2 text-[13px] text-ink-muted">
@@ -494,47 +494,51 @@ export function GeneralSection({ value, onChange, savedSettings }: GeneralSectio
           </div>
         ) : info ? (
           <div className="flex flex-col gap-3">
-            <dl className="panel-inset grid gap-x-6 gap-y-3 p-4 text-[13px] sm:grid-cols-[auto_minmax(0,1fr)]">
-              <dt className="self-center text-ink-faint">版本</dt>
-              <dd className="flex flex-wrap items-center justify-between gap-3">
-                <span className="font-mono text-ink">v{info.version}</span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="rounded-lg"
-                  onClick={() => void handleCheckUpdate()}
-                  disabled={checking}
-                  aria-busy={checking}
-                >
-                  {checking ? (
-                    <LoaderCircle className="animate-spin" aria-hidden="true" />
-                  ) : (
-                    <RefreshCw aria-hidden="true" />
-                  )}
-                  检查更新
-                </Button>
-              </dd>
-              <dt className="self-center text-ink-faint">数据目录</dt>
-              <dd className="flex flex-wrap items-center justify-between gap-3">
-                <span className="break-all font-mono text-xs leading-relaxed text-ink">
-                  {info.dataDir}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="rounded-lg"
-                  onClick={() => void handleOpenDataDir()}
-                  disabled={openingDir}
-                  aria-busy={openingDir}
-                >
-                  {openingDir ? (
-                    <LoaderCircle className="animate-spin" aria-hidden="true" />
-                  ) : (
-                    <FolderOpen aria-hidden="true" />
-                  )}
-                  打开数据目录
-                </Button>
-              </dd>
+            <dl className="flex flex-col divide-y divide-line text-[13px]">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
+                <dt className="text-ink-faint">版本</dt>
+                <dd className="flex flex-wrap items-center gap-3">
+                  <span className="font-mono text-ink">v{info.version}</span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="rounded-lg"
+                    onClick={() => void handleCheckUpdate()}
+                    disabled={checking}
+                    aria-busy={checking}
+                  >
+                    {checking ? (
+                      <LoaderCircle className="animate-spin" aria-hidden="true" />
+                    ) : (
+                      <RefreshCw aria-hidden="true" />
+                    )}
+                    检查更新
+                  </Button>
+                </dd>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-3">
+                <dt className="shrink-0 text-ink-faint">数据目录</dt>
+                <dd className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-3">
+                  <span className="min-w-0 break-all font-mono text-xs leading-relaxed text-ink">
+                    {info.dataDir}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="rounded-lg"
+                    onClick={() => void handleOpenDataDir()}
+                    disabled={openingDir}
+                    aria-busy={openingDir}
+                  >
+                    {openingDir ? (
+                      <LoaderCircle className="animate-spin" aria-hidden="true" />
+                    ) : (
+                      <FolderOpen aria-hidden="true" />
+                    )}
+                    打开数据目录
+                  </Button>
+                </dd>
+              </div>
             </dl>
 
             {update ? (
@@ -598,7 +602,7 @@ export function GeneralSection({ value, onChange, savedSettings }: GeneralSectio
         ) : null}
       </div>
 
-      <div className="flex flex-col gap-3 border-t border-line pt-4">
+      <div className="flex flex-col gap-3 border-t border-line pt-5">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-3.5 py-3">
           <div className="min-w-0 space-y-1">
             <p className="text-[12.5px] font-medium text-ink">使用引导</p>

@@ -82,7 +82,7 @@ export function OverlaySection({ value, onChange, dirty }: OverlaySectionProps) 
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="panel-inset grid gap-x-8 gap-y-5 p-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-x-8 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
         <SliderField
           label="不透明度"
           value={value.opacity}
@@ -133,68 +133,70 @@ export function OverlaySection({ value, onChange, dirty }: OverlaySectionProps) 
         />
       </div>
 
-      <div className="panel-inset flex flex-col gap-2 p-4">
-        <span id="settings-overlay-contrast-label" className="text-xs font-medium text-ink-muted">
-          对比度
-        </span>
-        <div
-          role="group"
-          aria-labelledby="settings-overlay-contrast-label"
-          className="segmented w-fit"
-        >
-          {CONTRAST_OPTIONS.map((option) => {
-            const active = value.contrast === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  if (!active) onChange({ ...value, contrast: option.value });
-                }}
-                className="segmented-item"
-              >
-                {option.label}
-              </button>
-            );
-          })}
+      <div className="grid gap-5 border-t border-line pt-5 sm:grid-cols-2">
+        <div className="flex flex-col gap-2">
+          <span id="settings-overlay-contrast-label" className="text-xs font-medium text-ink-muted">
+            对比度
+          </span>
+          <div
+            role="group"
+            aria-labelledby="settings-overlay-contrast-label"
+            className="segmented w-fit"
+          >
+            {CONTRAST_OPTIONS.map((option) => {
+              const active = value.contrast === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    if (!active) onChange({ ...value, contrast: option.value });
+                  }}
+                  className="segmented-item"
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11.5px] leading-relaxed text-ink-faint">
+            保存后立即生效；高对比模式提高字幕与背景的区分度。
+          </p>
         </div>
-        <p className="text-[11.5px] leading-relaxed text-ink-faint">
-          保存后立即生效；高对比模式提高字幕与背景的区分度。
-        </p>
-      </div>
 
-      <div className="panel-inset flex flex-col gap-2 p-4">
-        <span id="settings-overlay-preset-label" className="text-xs font-medium text-ink-muted">
-          位置预设
-        </span>
-        <div
-          role="group"
-          aria-labelledby="settings-overlay-preset-label"
-          className="flex flex-wrap items-center gap-2"
-        >
-          {PRESET_OPTIONS.map((option) => (
-            <Button
-              key={option.value}
-              variant="outline"
-              size="sm"
-              className="rounded-lg"
-              disabled={dirty || presetting !== null}
-              aria-busy={presetting === option.value}
-              onClick={() => void handlePreset(option.value)}
-            >
-              {presetting === option.value ? (
-                <LoaderCircle className="animate-spin" aria-hidden="true" />
-              ) : null}
-              {option.label}
-            </Button>
-          ))}
+        <div className="flex flex-col gap-2">
+          <span id="settings-overlay-preset-label" className="text-xs font-medium text-ink-muted">
+            位置预设
+          </span>
+          <div
+            role="group"
+            aria-labelledby="settings-overlay-preset-label"
+            className="flex flex-wrap items-center gap-2"
+          >
+            {PRESET_OPTIONS.map((option) => (
+              <Button
+                key={option.value}
+                variant="outline"
+                size="sm"
+                className="rounded-lg"
+                disabled={dirty || presetting !== null}
+                aria-busy={presetting === option.value}
+                onClick={() => void handlePreset(option.value)}
+              >
+                {presetting === option.value ? (
+                  <LoaderCircle className="animate-spin" aria-hidden="true" />
+                ) : null}
+                {option.label}
+              </Button>
+            ))}
+          </div>
+          <p className="text-[11.5px] leading-relaxed text-ink-faint">
+            {dirty
+              ? "保存或撤销修改后调整位置"
+              : "把悬浮窗贴靠到当前显示器的预设位置。"}
+          </p>
         </div>
-        <p className="text-[11.5px] leading-relaxed text-ink-faint">
-          {dirty
-            ? "保存或撤销修改后调整位置"
-            : "把悬浮窗贴靠到当前显示器的预设位置。"}
-        </p>
       </div>
 
       <div className="grid gap-2.5 md:grid-cols-3">
@@ -221,7 +223,7 @@ export function OverlaySection({ value, onChange, dirty }: OverlaySectionProps) 
         />
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 border-t border-line pt-4">
+      <div className="flex flex-wrap items-center gap-3 border-t border-line pt-5">
         <Button
           variant="outline"
           onClick={() => void handleToggle()}
