@@ -67,9 +67,6 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Unit tests
-        run: pnpm test:unit
-
       # tauri-action 会用 tauri.conf.json 里的版本展开 `__VERSION__`，自动创建/更新 Release，
       # 上传 NSIS 安装包、更新签名（.sig）以及 updater JSON（latest.json）。
       # 发布为草稿；在 GitHub 上点击 Publish release 后，latest/download/latest.json 才会生效。

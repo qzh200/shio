@@ -1,12 +1,9 @@
 // 与 Rust `domain/language.rs` 的 `LANGUAGES` 保持同一列表与顺序。
-
 export interface LanguageOption {
   code: string;
   name: string;
 }
-
 export const AUTO_LANGUAGE = "auto";
-
 export const LANGUAGES: readonly LanguageOption[] = [
   { code: "zh-CN", name: "简体中文" },
   { code: "zh-TW", name: "繁體中文" },
@@ -29,11 +26,7 @@ export const LANGUAGES: readonly LanguageOption[] = [
   { code: "pl", name: "Polski" },
   { code: "uk", name: "Українська" },
 ];
-
 const LANGUAGE_NAMES = new Map(LANGUAGES.map((language) => [language.code, language.name]));
-
-/** 语言显示名称：`auto` → 自动检测，未知代码原样返回。 */
 export function languageLabel(code: string): string {
-  if (code === AUTO_LANGUAGE) return "自动检测";
-  return LANGUAGE_NAMES.get(code) ?? code;
+  return code === AUTO_LANGUAGE ? "自动检测" : (LANGUAGE_NAMES.get(code) ?? code);
 }
