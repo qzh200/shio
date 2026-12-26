@@ -6,7 +6,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
-import { AudioLines, History, Settings, type LucideIcon } from "lucide-react";
+import { History, Settings, type LucideIcon } from "lucide-react";
 import { Toaster } from "sonner";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { onSettingsChanged, type UnlistenFn } from "@/lib/api/events";
@@ -19,6 +19,7 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { Sidebar, type PageKey } from "@/components/layout/Sidebar";
 import { Card } from "@/components/ui/card";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { LivePage } from "@/features/live/LivePage";
 
 interface PageMeta {
   title: string;
@@ -28,14 +29,7 @@ interface PageMeta {
   emptyHint: string;
 }
 
-const PAGE_META: Record<PageKey, PageMeta> = {
-  live: {
-    title: "实时翻译",
-    description: "捕获系统声音或麦克风，实时生成双语字幕。",
-    icon: AudioLines,
-    emptyTitle: "实时翻译控制台",
-    emptyHint: "选择音频来源并开始会话后，这里会显示电平表、会话统计与字幕流。",
-  },
+const PAGE_META: Record<Exclude<PageKey, "live">, PageMeta> = {
   history: {
     title: "历史记录",
     description: "回看已保存的会话并导出 Markdown。",
@@ -52,7 +46,7 @@ const PAGE_META: Record<PageKey, PageMeta> = {
   },
 };
 
-function PlaceholderPage({ page }: { page: PageKey }) {
+function PlaceholderPage({ page }: { page: Exclude<PageKey, "live"> }) {
   const meta = PAGE_META[page];
   const Icon = meta.icon;
   return (
@@ -102,7 +96,7 @@ function MainShell({ themeMode }: { themeMode: ThemeMode }) {
               exit={{ opacity: 0, scale: 0.99 }}
               transition={{ duration: 0.18, ease: "easeOut" }}
             >
-              <PlaceholderPage page={page} />
+              {page === "live" ? <LivePage /> : <PlaceholderPage page={page} />}
             </motion.section>
           </AnimatePresence>
         </div>
