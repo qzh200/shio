@@ -1,7 +1,7 @@
 # Shio 实时音频翻译 — 设计文档
 
-日期：2026-12-25
-状态：待批准
+日期：2026-12-25（2026-12-26 更新：前端界面重构为 Tide Console，设计细节见 `docs/design-system.md`）
+状态：已实施
 
 ## 1. 意图与为什么
 
@@ -217,39 +217,42 @@ Settings {
 
 ## 6. 前端设计
 
-### 6.1 视觉方向（液态玻璃 + 3D，跟随系统主题）
+完整设计系统、令牌表、页面解剖与测试契约见 [`docs/design-system.md`](../../design-system.md)。以下为架构摘要。
 
-- **主题**：默认 `system`，用 `matchMedia('(prefers-color-scheme: dark)')` 监听系统切换（并同步 Tauri 窗口标题栏主题）；设置里可强制浅色/深色。浅色与深色各自定义完整令牌，两套都要好看，不能只做好深色。
-  - 深色：底 `#0B0E13`，玻璃面板 `rgba(22,27,36,0.55)`，高光描边 `rgba(255,255,255,0.10)`，文字 `#E8ECF1` / 次要 `#8A94A6`，主色 `#2DD4BF`。
-  - 浅色：底 `#EEF2F6`，玻璃面板 `rgba(255,255,255,0.55)`，高光描边 `rgba(255,255,255,0.75)` + 外描边 `rgba(15,23,42,0.08)`，文字 `#0F172A` / 次要 `#5B6779`，主色 `#0D9488`。
-  - 成功 `#34D399`，警告 `#FBBF24`，错误 `#F87171`。不用蓝紫渐变。
-- **液态玻璃**：卡片/侧栏/悬浮窗用半透明表面 + `backdrop-filter: blur(20px) saturate(140%)` + 1px 高光内描边（inset 顶部亮线 + 底部暗线）+ 柔和多层阴影；主窗口在 Windows 11 上启用 Tauri 原生窗口效果（Mica/Acrylic，`windowEffects`），Win10 回退到不透明底。玻璃只用在面板层与悬浮窗，正文区域保持清晰可读，不做满屏糊。
-- **3D 与动效**：主卡片带轻微透视与景深（hover 时 `rotateX/rotateY` 跟随指针 ±3°、`translateZ` 抬起，离开回弹）；按钮按压有回弹（framer-motion spring，`whileTap`）；页面切换用轻微缩放 + 淡入；字幕条目入场从下方浮起；电平表有流动感。所有动效克制、流畅，不抖动不生硬；尊重 `prefers-reduced-motion`，开启时直接到位。
-- **字体**：`"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif`；代码/语言码用 `ui-monospace, "Cascadia Code", Consolas, monospace`。
+### 6.1 视觉方向（Tide Console，跟随系统主题）
+
+- **主题**：默认 `system`，用 `matchMedia('(prefers-color-scheme: dark)')` 监听系统切换（并同步 Tauri 窗口标题栏主题）；设置里可强制浅色/深色。浅色与深色各自定义完整令牌。
+  - 深色：深渊石墨底 `#07090c`，三层表面 `#0e1218 / #141922 / #1b222d`，顶栏与悬浮窗使用半透明模糊表面，主色潮汐青 `hsl(164 68% 59%)`，暖琥珀作警告，强调色仅用于主操作、选中与实时状态。
+  - 浅色：雾白底 `#f1f4f7`，白色面板 `#ffffff` 与 `#f6f8fa` 嵌入表面，主色 `hsl(172 87% 33%)`，其余语义色等比适配。
+  - 不使用蓝紫渐变、满屏毛玻璃、Emoji 图标；玻璃只用于顶栏与悬浮窗。
+- **层级与形状**：内容放在 16px 圆角的抬升面板（柔和投影 + 1px 内高光）中，表单与统计块使用 12px 嵌入表面；控件 10px 圆角，主操作与徽标为胶囊形。
+- **排版**：页面标题 20px 半粗，区块标题 15px，正文 13px，说明 11.5–12.5px；时间、延迟、段数等数值使用等宽字体与 `tabular-nums`。
+- **动效**：页面切换 180ms 淡入上移，字幕条目 220ms 入场，状态点呼吸环 1.9s；全部尊重 `prefers-reduced-motion`。
 - **图标**：统一 lucide-react，不用 Emoji。
-- **圆角与间距**：卡片 16px、控件 10px、胶囊全圆；8pt 间距体系。
 
 ### 6.2 页面
-- **实时翻译**：顶部状态条（状态胶囊 + 来源分段开关 + 开始/停止按钮）；中部两栏：左为电平表（CSS 竖条动画）+ 会话统计（段数、平均延迟、时长），右为字幕流（原文 + 译文、检测语言标签、延迟徽标、自动滚动到底）；空状态给出明确引导（选择来源并点击开始）。
-- **设置**：左侧分组锚点/卡片：音频、语音识别、翻译、悬浮窗、通用。每张卡片字段按 provider 动态显示；底部「保存设置」与「恢复默认」；保存成功 sonner 提示；连接测试按钮给出明确成功/失败信息。模型下载按钮带进度条。
-- **历史记录**：左列表（会话时间、段数、首句摘要、删除），右详情（逐行原文/译文/时间戳）+ 导出 Markdown / 清空历史。
-- **悬浮窗**：透明背景上的液态玻璃卡片（深色/浅色随主题，半透明 + backdrop-blur + 高光描边 + 阴影，带轻微 3D 边缘高光）；顶部小把手（拖动区）+ 状态点 + 快捷按钮（开始/停止、打开主窗口、隐藏）；字幕区按 `max_lines` 显示最近若干条，译文大字、原文小字（可关），新条目浮起入场；空状态「等待音频…」；字体大小与透明度来自设置并实时响应 `settings-changed`。
+- **外壳**：68px 图标导航栏（`nav[aria-label="主导航"]`）+ 48px 玻璃顶栏（会话状态/引擎链路、搜索命令按钮）+ 命令面板（`Ctrl+K` 搜索导航、启停会话、显隐悬浮窗、切换主题）+ `Ctrl+1/2/3` 切页 + 页面切换动画。
+- **实时翻译**：`PageHeader` 之下是会话控制台面板（相位环与 `role="status"`、引擎链路、开始/停止胶囊按钮、音频输入行、三宫格统计与 48 段波形电平），随后是错误横幅与字幕流面板（`role="log"`，逐行时间戳/延迟胶囊、语言码、译文与原文，失败条目保留原文并标记）。空状态给出明确引导。
+- **设置**：左侧分区导航（音频、语音识别、翻译服务、悬浮窗、通用）带滚动高亮，右侧滚动表单；页头右侧在改动后显示「未保存的更改」，并提供「恢复默认」「保存设置」。表单字段按 provider 动态显示，包含测试识别/测试翻译与带进度的模型下载列表。
+- **历史记录**：两栏面板布局。左栏会话列表带搜索、时间、段数、摘要、进行中徽标与悬停删除；右栏详情展示日期、语言对、字幕条数、「导出 Markdown」与字幕时间线。「清空历史」位于页头操作区，运行中禁用。删除与清空均二次确认。
+- **悬浮窗**：透明窗口上的玻璃卡片；顶栏为拖动手柄、状态点（含相位色类名）、阶段文案、迷你波形与悬停显示的圆形按钮（开始/停止、主窗口、隐藏），锁定时禁止拖动；字幕区按 `max_lines` 显示最近若干条，译文大字、原文小字（可关），新条目轻量上浮入场；空状态「等待音频…」；字体大小与透明度实时响应设置。
 
 ### 6.3 代码组织
 ```
 src/
-  main.tsx               按窗口 label 挂载 MainApp 或 OverlayApp
-  App.tsx                路由（live / history / settings）+ QueryClientProvider + Toaster
-  components/ui/         button, card, input, label, select, switch, slider, tabs, badge, dialog, tooltip, separator, scroll-area, textarea
-  components/layout/     Sidebar, PageHeader
-  features/live/         LivePage, LevelMeter, SubtitleFeed, SessionStats, usePipeline
-  features/settings/     SettingsPage, sections/*, useSettings
-  features/history/      HistoryPage, useHistory
-  features/overlay/      OverlayApp, OverlayCard, useOverlay
+  main.tsx               按窗口 label 挂载主窗口或悬浮窗
+  App.tsx                QueryClientProvider、主题、settings-changed 订阅、窗口分流与 Toaster
+  components/layout/     AppShell、SidebarRail、TopBar、PageHeader、CommandPalette
+  components/transcript/ TranscriptItem（实时流与历史详情共用）
+  components/ui/         button, badge, dialog, input, label, kbd, progress, select, skeleton, slider, switch, tooltip
+  features/live/         LivePage、SessionDeck、SessionStats、LevelMeter、SourceControl、SubtitleFeed、usePipeline
+  features/settings/     SettingsPage、useSettings、ModelManager、LanguageSelect、sections/*
+  features/history/      HistoryPage、useHistory
+  features/overlay/      OverlayApp、OverlayCard、useOverlay
   lib/api/               invoke 封装（每个领域一个文件）+ 事件订阅
-  lib/utils.ts           cn()
+  lib/                   format、providers、navigation、pipeline-status、theme、utils
   types/                 Settings、SubtitleSegment、SessionSummary 等（与 Rust serde camelCase 对齐）
-  index.css              设计令牌 + Tailwind 层
+  index.css              设计令牌、基础样式与组件层
 ```
 Tauri 命令参数/返回统一 camelCase（`#[serde(rename_all = "camelCase")]`），前端类型镜像。
 
@@ -264,7 +267,7 @@ Tauri 命令参数/返回统一 camelCase（`#[serde(rename_all = "camelCase")]`
   - `pipeline`：假 `AudioSource` + 假 ASR/翻译 + 内存历史 + 收集 sink，验证事件序列、历史落库、识别失败发错误事件且不中断。
 - Rust 集成/烟测：本地 Ollama（已运行，`qwen3:4b-instruct`）验证 LLM 翻译真实请求；Google 端点真实请求验证；WASAPI 设备枚举与短时采集烟测（可选，取决于当前声卡）；whisper 模型下载后本地转写烟测（网络允许时）。
 - 前端：`pnpm typecheck`、`pnpm test:unit`（vitest + testing-library：工具函数、设置页 provider 字段切换、字幕流渲染、悬浮窗空状态）、`pnpm build:renderer`。
-- 视觉验证：用 Playwright/Edge headless 打开 Vite 预览（注入 mock Tauri 桥）截主窗口三页与悬浮窗，检查边缘状态与对齐。
+- 视觉验证：`scripts/visual-check.mjs` 用本机 Chrome / Edge（`playwright-core`）打开 Vite 预览（devMock 提供数据），在 1440×900 浅/深色下截取实时页、历史页、设置页与悬浮窗，页面或控制台错误会使脚本失败；另用 980×680（真实窗口尺寸）逐页检查布局与命令面板。
 - 整体：`cargo clippy --all-targets -- -D warnings`、`cargo test`、`cargo build`；启动构建出的 exe 确认存活后关闭。
 - 未验证项（交付时说明）：真实 GPU 悬浮窗透明/置顶/拖动、真实声卡回环长时间稳定性、真实云 API Key 调用。
 
