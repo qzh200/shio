@@ -43,6 +43,8 @@ pub struct WhisperModelStatus {
     pub path: String,
     pub downloaded: bool,
     pub size_bytes: u64,
+    /// 是否为当前本地 Whisper 设置指向的模型。
+    pub active: bool,
 }
 
 /// 按模型 id 查找模型规格。
@@ -55,8 +57,8 @@ pub fn model_url(file: &str) -> String {
     format!("{MODEL_BASE_URL}/{file}")
 }
 
-/// 列出全部模型及其在 `dir` 下的下载状态。
-pub fn list_models(dir: &Path) -> Vec<WhisperModelStatus> {
+/// 列出全部模型及其在 `dir` 下的下载状态；`active_path` 为当前设置指向的模型文件路径。
+pub fn list_models(dir: &Path, active_path: &Path) -> Vec<WhisperModelStatus> {
     WHISPER_MODELS
         .iter()
         .map(|spec| {
@@ -68,6 +70,7 @@ pub fn list_models(dir: &Path) -> Vec<WhisperModelStatus> {
                 path: path.to_string_lossy().into_owned(),
                 downloaded: meta.is_some(),
                 size_bytes: meta.map(|m| m.len()).unwrap_or(0),
+                active: path == active_path,
             }
         })
         .collect()
@@ -86,13 +89,23 @@ mod tests {
     fn lists_models_and_reports_download_state() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("ggml-tiny.bin"), b"12345").unwrap();
-        let list = list_models(dir.path());
+        let active = dir.path().join("ggml-base.bin");
+        let list = list_models(dir.path(), &active);
         assert_eq!(list.len(), 3);
         let tiny = list.iter().find(|m| m.id == "tiny").unwrap();
         assert!(tiny.downloaded && tiny.size_bytes == 5);
+        assert!(!tiny.active);
         assert_eq!(tiny.label, "Tiny · 75 MB");
         assert_eq!(serde_json::to_value(tiny).unwrap()["sizeBytes"], 5);
-        assert!(!list.iter().find(|m| m.id == "base").unwrap().downloaded);
+        assert_eq!(serde_json::to_value(tiny).unwrap()["active"], false);
+        let base = list.iter().find(|m| m.id == "base").unwrap();
+        assert!(!base.downloaded);
+        assert!(base.active);
+        assert_eq!(
+            list.iter().filter(|m| m.active).count(),
+            1,
+            "只有一个模型处于激活状态"
+        );
         assert_eq!(find_spec("base").unwrap().file, "ggml-base.bin");
         assert!(find_spec("huge").is_none());
         assert_eq!(

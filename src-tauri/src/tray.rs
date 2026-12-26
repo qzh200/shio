@@ -11,6 +11,8 @@ use crate::frontend_events::{PipelineErrorPayload, EVENT_PIPELINE_ERROR};
 use crate::state::AppState;
 
 const MENU_TOGGLE_OVERLAY: &str = "toggle_overlay";
+const MENU_TOGGLE_CLICK_THROUGH: &str = "toggle_click_through";
+const MENU_TOGGLE_LOCKED: &str = "toggle_overlay_locked";
 const MENU_TOGGLE_SESSION: &str = "toggle_session";
 const MENU_SHOW_MAIN: &str = "show_main";
 const MENU_QUIT: &str = "quit";
@@ -21,6 +23,20 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         app,
         MENU_TOGGLE_OVERLAY,
         "显示/隐藏悬浮窗",
+        true,
+        None::<&str>,
+    )?;
+    let toggle_click_through_item = MenuItem::with_id(
+        app,
+        MENU_TOGGLE_CLICK_THROUGH,
+        "切换点击穿透",
+        true,
+        None::<&str>,
+    )?;
+    let toggle_locked_item = MenuItem::with_id(
+        app,
+        MENU_TOGGLE_LOCKED,
+        "锁定/解锁悬浮窗位置",
         true,
         None::<&str>,
     )?;
@@ -37,6 +53,8 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         app,
         &[
             &toggle_overlay_item,
+            &toggle_click_through_item,
+            &toggle_locked_item,
             &toggle_session_item,
             &show_main_item,
             &quit_item,
@@ -51,6 +69,16 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             MENU_TOGGLE_OVERLAY => {
                 if let Err(err) = commands::toggle_overlay(app.clone()) {
                     eprintln!("托盘切换悬浮窗失败：{err}");
+                }
+            }
+            MENU_TOGGLE_CLICK_THROUGH => {
+                if let Err(err) = commands::toggle_overlay_click_through(app) {
+                    eprintln!("托盘切换点击穿透失败：{err}");
+                }
+            }
+            MENU_TOGGLE_LOCKED => {
+                if let Err(err) = commands::toggle_overlay_locked(app) {
+                    eprintln!("托盘切换悬浮窗锁定失败：{err}");
                 }
             }
             MENU_TOGGLE_SESSION => toggle_session(app),
@@ -78,7 +106,8 @@ fn focus_main_window(app: &AppHandle) {
     }
 }
 
-fn toggle_session(app: &AppHandle) {
+/// 启动/停止翻译会话；托盘菜单与全局快捷键共用的后台安全入口。
+pub fn toggle_session(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();

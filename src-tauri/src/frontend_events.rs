@@ -4,6 +4,8 @@ use serde::Serialize;
 
 /// 新字幕段。
 pub const EVENT_SUBTITLE: &str = "subtitle";
+/// 临时字幕（识别完成、翻译未返回）。
+pub const EVENT_SUBTITLE_INTERIM: &str = "subtitle-interim";
 /// 管线状态变化。
 pub const EVENT_PIPELINE_STATE: &str = "pipeline-state";
 /// 管线错误（含阶段）。
@@ -65,6 +67,7 @@ mod tests {
     #[test]
     fn event_names_match_frontend_contract() {
         assert_eq!(EVENT_SUBTITLE, "subtitle");
+        assert_eq!(EVENT_SUBTITLE_INTERIM, "subtitle-interim");
         assert_eq!(EVENT_PIPELINE_STATE, "pipeline-state");
         assert_eq!(EVENT_PIPELINE_ERROR, "pipeline-error");
         assert_eq!(EVENT_AUDIO_LEVEL, "audio-level");

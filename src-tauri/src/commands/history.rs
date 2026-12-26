@@ -1,10 +1,10 @@
-//! 历史记录命令：会话列表、字幕段、删除、清空与 Markdown 导出。
+//! 历史记录命令：会话列表、字幕段、搜索、重命名、删除、清空与多格式导出。
 
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::domain::error::{AppError, AppResult};
-use crate::domain::subtitle::{SessionSummary, SubtitleSegment};
+use crate::domain::subtitle::{SessionSearchResult, SessionSummary, SubtitleSegment};
 use crate::state::AppState;
 use crate::storage::history_store::HistoryStore;
 
@@ -32,35 +32,89 @@ pub fn clear_history(state: State<'_, AppState>) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn session_markdown(state: State<'_, AppState>, session_id: i64) -> AppResult<String> {
-    state.history.session_markdown(session_id)
+pub fn search_history(
+    state: State<'_, AppState>,
+    query: String,
+) -> AppResult<Vec<SessionSearchResult>> {
+    state.history.search_sessions(&query)
 }
 
 #[tauri::command]
-pub async fn export_session_markdown(
+pub fn rename_session(
+    state: State<'_, AppState>,
+    session_id: i64,
+    title: Option<String>,
+) -> AppResult<()> {
+    state.history.rename_session(session_id, title.as_deref())
+}
+
+/// 导出格式及其保存对话框过滤器。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExportFormat {
+    Markdown,
+    Srt,
+    Vtt,
+}
+
+impl ExportFormat {
+    fn parse(format: &str) -> AppResult<Self> {
+        match format {
+            "md" => Ok(Self::Markdown),
+            "srt" => Ok(Self::Srt),
+            "vtt" => Ok(Self::Vtt),
+            other => Err(AppError::Validation(format!("不支持的导出格式：{other}"))),
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Markdown => "md",
+            Self::Srt => "srt",
+            Self::Vtt => "vtt",
+        }
+    }
+
+    fn filter(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Self::Markdown => ("Markdown", &["md"]),
+            Self::Srt => ("SubRip", &["srt"]),
+            Self::Vtt => ("WebVTT", &["vtt"]),
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn export_session(
     app: AppHandle,
     state: State<'_, AppState>,
     session_id: i64,
+    format: String,
 ) -> AppResult<Option<String>> {
-    let markdown = state.history.session_markdown(session_id)?;
-    let file_name = format!("shio-session-{session_id}.md");
+    let format = ExportFormat::parse(&format)?;
+    let content = match format {
+        ExportFormat::Markdown => state.history.session_markdown(session_id)?,
+        ExportFormat::Srt => state.history.session_srt(session_id)?,
+        ExportFormat::Vtt => state.history.session_vtt(session_id)?,
+    };
+    let file_name = format!("shio-session-{session_id}.{}", format.extension());
     tauri::async_runtime::spawn_blocking(move || {
-        save_markdown_with_dialog(&app, &file_name, &markdown)
+        save_text_with_dialog(&app, &file_name, &content, format.filter())
     })
     .await
     .map_err(|err| AppError::Io(format!("导出任务异常终止：{err}")))?
 }
 
-/// 在阻塞线程池中打开系统保存对话框并写入 Markdown。
-fn save_markdown_with_dialog(
+/// 在阻塞线程池中打开系统保存对话框并写入导出文本。
+fn save_text_with_dialog(
     app: &AppHandle,
     file_name: &str,
-    markdown: &str,
+    content: &str,
+    filter: (&str, &[&str]),
 ) -> AppResult<Option<String>> {
     let picked = app
         .dialog()
         .file()
-        .add_filter("Markdown", &["md"])
+        .add_filter(filter.0, filter.1)
         .set_file_name(file_name)
         .blocking_save_file();
     let Some(file_path) = picked else {
@@ -69,6 +123,23 @@ fn save_markdown_with_dialog(
     let path = file_path
         .into_path()
         .map_err(|err| AppError::Io(format!("保存路径无效：{err}")))?;
-    std::fs::write(&path, markdown)?;
+    std::fs::write(&path, content)?;
     Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_format_parses_supported_names() {
+        assert_eq!(ExportFormat::parse("md").unwrap(), ExportFormat::Markdown);
+        assert_eq!(ExportFormat::parse("srt").unwrap(), ExportFormat::Srt);
+        assert_eq!(ExportFormat::parse("vtt").unwrap(), ExportFormat::Vtt);
+        assert_eq!(ExportFormat::Markdown.extension(), "md");
+        assert_eq!(ExportFormat::Srt.filter(), ("SubRip", &["srt"][..]));
+        assert_eq!(ExportFormat::Vtt.filter(), ("WebVTT", &["vtt"][..]));
+        let err = ExportFormat::parse("txt").unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)));
+    }
 }

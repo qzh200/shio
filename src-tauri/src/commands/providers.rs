@@ -1,17 +1,42 @@
-//! Whisper 模型命令：列出下载状态与流式下载模型文件。
+//! Whisper 模型、引擎就绪度与数据目录命令。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use futures_util::StreamExt;
-use tauri::{AppHandle, Emitter};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, State};
 use tokio::io::AsyncWriteExt;
 
 use crate::domain::error::{AppError, AppResult};
+use crate::domain::settings::{AsrProviderKind, Settings, TranslationProviderKind};
 use crate::frontend_events::{ModelDownloadPayload, EVENT_MODEL_DOWNLOAD};
 use crate::paths;
+use crate::providers::expand_tilde;
 use crate::providers::whisper_models::{self, WhisperModelStatus};
+use crate::state::AppState;
 
 const DOWNLOAD_PROVIDER: &str = "whisper_download";
+
+/// 本地模型文件视为可用所需的最小字节数（1 MiB）。
+const MIN_MODEL_BYTES: u64 = 1_048_576;
+
+/// 单个引擎（识别或翻译）的就绪状态。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadinessItem {
+    pub ready: bool,
+    pub detail: String,
+}
+
+/// 「现在能不能开始翻译」的后端评估结果。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineReadiness {
+    pub asr: ReadinessItem,
+    pub translation: ReadinessItem,
+    pub issues: Vec<String>,
+}
 
 fn download_error(message: impl Into<String>) -> AppError {
     AppError::Provider {
@@ -35,14 +60,99 @@ fn emit_progress(app: &AppHandle, name: &str, downloaded: u64, total: u64, done:
 }
 
 #[tauri::command]
-pub fn list_whisper_models() -> AppResult<Vec<WhisperModelStatus>> {
-    Ok(whisper_models::list_models(&paths::models_dir()))
+pub fn list_whisper_models(state: State<'_, AppState>) -> AppResult<Vec<WhisperModelStatus>> {
+    let active = {
+        let settings = state.settings.read().unwrap();
+        expand_tilde(&settings.asr.local.model_path)
+    };
+    Ok(whisper_models::list_models(&paths::models_dir(), &active))
+}
+
+/// 解析待删除模型路径：拒绝当前激活模型，文件缺失返回 NotFound。
+pub(crate) fn resolve_delete_target(
+    name: &str,
+    active_path: &Path,
+    models_dir: &Path,
+) -> AppResult<PathBuf> {
+    let spec = whisper_models::find_spec(name)
+        .ok_or_else(|| AppError::Validation(format!("未知的 Whisper 模型：{name}")))?;
+    let target = models_dir.join(spec.file);
+    if active_path == target {
+        return Err(AppError::Validation(
+            "当前正在使用该模型，请先切换其他模型".into(),
+        ));
+    }
+    if !target.is_file() {
+        return Err(AppError::NotFound(format!("模型文件不存在：{}", spec.file)));
+    }
+    Ok(target)
+}
+
+fn delete_model_file(name: &str, active_path: &Path, models_dir: &Path) -> AppResult<()> {
+    let target = resolve_delete_target(name, active_path, models_dir)?;
+    std::fs::remove_file(&target)?;
+    Ok(())
 }
 
 #[tauri::command]
-pub async fn download_whisper_model(app: AppHandle, name: String) -> AppResult<String> {
+pub fn delete_whisper_model(state: State<'_, AppState>, name: String) -> AppResult<()> {
+    let active = {
+        let settings = state.settings.read().unwrap();
+        expand_tilde(&settings.asr.local.model_path)
+    };
+    delete_model_file(&name, &active, &paths::models_dir())
+}
+
+/// 下载结束后校验实际大小是否在预期值的 ±5% 内。
+pub(crate) fn size_within_tolerance(actual_bytes: u64, expected_mb: u32) -> bool {
+    let expected = u64::from(expected_mb) * 1024 * 1024;
+    let lower = expected * 95 / 100;
+    let upper = expected * 105 / 100;
+    actual_bytes >= lower && actual_bytes <= upper
+}
+
+/// 下载中的模型记录；离开作用域时自动从 AppState 的并发集合移除。
+struct DownloadGuard<'a> {
+    state: &'a AppState,
+    name: String,
+}
+
+impl Drop for DownloadGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut downloading) = self.state.downloading_models.lock() {
+            downloading.remove(&self.name);
+        }
+    }
+}
+
+/// 占用某模型的下载名额；同一模型并发下载时返回校验错误。
+fn try_acquire_download<'a>(state: &'a AppState, name: &str) -> AppResult<DownloadGuard<'a>> {
+    let inserted = {
+        let mut downloading = state
+            .downloading_models
+            .lock()
+            .map_err(|_| AppError::Storage("模型下载状态锁已失效".into()))?;
+        downloading.insert(name.to_string())
+    };
+    if !inserted {
+        return Err(AppError::Validation("该模型正在下载中".into()));
+    }
+    Ok(DownloadGuard {
+        state,
+        name: name.to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn download_whisper_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> AppResult<String> {
     let spec = whisper_models::find_spec(&name)
         .ok_or_else(|| AppError::Validation(format!("未知的 Whisper 模型：{name}")))?;
+    let _guard = try_acquire_download(state.inner(), &name)?;
+
     let dir = paths::models_dir();
     tokio::fs::create_dir_all(&dir).await?;
     let final_path = dir.join(spec.file);
@@ -50,6 +160,10 @@ pub async fn download_whisper_model(app: AppHandle, name: String) -> AppResult<S
 
     match fetch_model(&app, &name, spec.file, &part_path).await {
         Ok((downloaded, total)) => {
+            if !size_within_tolerance(downloaded, spec.size_mb) {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return Err(download_error("下载的模型大小与预期不符"));
+            }
             if let Err(err) = tokio::fs::rename(&part_path, &final_path).await {
                 let _ = tokio::fs::remove_file(&part_path).await;
                 return Err(download_error(format!("保存模型文件失败：{err}")));
@@ -72,7 +186,12 @@ async fn fetch_model(
     file_name: &str,
     part_path: &Path,
 ) -> AppResult<(u64, u64)> {
-    let response = reqwest::Client::new()
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30 * 60))
+        .build()
+        .map_err(|err| download_error(format!("初始化下载客户端失败：{err}")))?;
+    let response = client
         .get(whisper_models::model_url(file_name))
         .send()
         .await
@@ -102,4 +221,304 @@ async fn fetch_model(
         .await
         .map_err(|err| download_error(format!("写入模型文件失败：{err}")))?;
     Ok((downloaded, total))
+}
+
+#[tauri::command]
+pub fn engine_readiness(state: State<'_, AppState>) -> AppResult<EngineReadiness> {
+    let settings = state.settings.read().unwrap().clone();
+    Ok(evaluate_readiness(&settings))
+}
+
+fn readiness_item(ready: bool, ready_detail: &str, missing_detail: &str) -> ReadinessItem {
+    ReadinessItem {
+        ready,
+        detail: if ready { ready_detail } else { missing_detail }.into(),
+    }
+}
+
+/// 根据当前设置评估识别与翻译引擎的就绪度。
+pub(crate) fn evaluate_readiness(settings: &Settings) -> EngineReadiness {
+    let asr = match settings.asr.provider {
+        AsrProviderKind::WhisperLocal => {
+            let path = expand_tilde(&settings.asr.local.model_path);
+            let ready = std::fs::metadata(&path)
+                .map(|meta| meta.is_file() && meta.len() >= MIN_MODEL_BYTES)
+                .unwrap_or(false);
+            readiness_item(
+                ready,
+                "本地 Whisper 模型已就绪",
+                "缺少本地 Whisper 模型，请在设置中下载",
+            )
+        }
+        AsrProviderKind::OpenAi => {
+            let ready = !settings.asr.openai.base_url.trim().is_empty()
+                && !settings.asr.openai.api_key.trim().is_empty();
+            readiness_item(ready, "OpenAI 兼容识别已配置", "请填写 Base URL 与 API Key")
+        }
+    };
+
+    let translation = match settings.translation.provider {
+        TranslationProviderKind::Google => ReadinessItem {
+            ready: true,
+            detail: "Google 翻译（免费端点）".into(),
+        },
+        TranslationProviderKind::DeepL => {
+            let ready = !settings.translation.deepl.api_key.trim().is_empty();
+            readiness_item(ready, "DeepL 已配置", "请填写 DeepL API Key")
+        }
+        TranslationProviderKind::Microsoft => {
+            let ready = !settings.translation.microsoft.api_key.trim().is_empty()
+                && !settings.translation.microsoft.region.trim().is_empty();
+            readiness_item(
+                ready,
+                "Microsoft Translator 已配置",
+                "请填写 API Key 与区域",
+            )
+        }
+        TranslationProviderKind::Llm => {
+            let ready = !settings.translation.llm.base_url.trim().is_empty()
+                && !settings.translation.llm.model.trim().is_empty();
+            readiness_item(ready, "LLM 翻译已配置", "请填写 Base URL 与模型")
+        }
+        TranslationProviderKind::LibreTranslate => {
+            let ready = !settings
+                .translation
+                .libretranslate
+                .base_url
+                .trim()
+                .is_empty();
+            readiness_item(ready, "LibreTranslate 已配置", "请填写 Base URL")
+        }
+    };
+
+    let mut issues = Vec::new();
+    if !asr.ready {
+        issues.push(format!("语音识别：{}", asr.detail));
+    }
+    if !translation.ready {
+        issues.push(format!("翻译服务：{}", translation.detail));
+    }
+    EngineReadiness {
+        asr,
+        translation,
+        issues,
+    }
+}
+
+#[tauri::command]
+pub fn open_data_dir() -> AppResult<()> {
+    open_in_file_manager(&paths::data_dir())
+}
+
+fn open_in_file_manager(path: &Path) -> AppResult<()> {
+    std::fs::create_dir_all(path)?;
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut cmd = std::process::Command::new("explorer");
+        cmd.arg(path);
+        cmd
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut cmd = std::process::Command::new("open");
+        cmd.arg(path);
+        cmd
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut cmd = std::process::Command::new("xdg-open");
+        cmd.arg(path);
+        cmd
+    };
+    command
+        .spawn()
+        .map_err(|err| AppError::Io(format!("无法打开文件管理器：{err}")))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::settings::{AsrProviderKind, TranslationProviderKind};
+
+    fn model_file(dir: &tempfile::TempDir, len: usize) -> PathBuf {
+        let path = dir.path().join("ggml-base.bin");
+        std::fs::write(&path, vec![0u8; len]).unwrap();
+        path
+    }
+
+    #[test]
+    fn readiness_whisper_local_requires_model_over_1mib() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.bin");
+        let mut settings = Settings::default();
+        settings.asr.provider = AsrProviderKind::WhisperLocal;
+        settings.asr.local.model_path = missing.to_string_lossy().into_owned();
+        let report = evaluate_readiness(&settings);
+        assert!(!report.asr.ready);
+        assert_eq!(report.asr.detail, "缺少本地 Whisper 模型，请在设置中下载");
+        assert!(report.translation.ready);
+        assert_eq!(report.translation.detail, "Google 翻译（免费端点）");
+        assert_eq!(
+            report.issues,
+            vec!["语音识别：缺少本地 Whisper 模型，请在设置中下载"]
+        );
+
+        let small = model_file(&dir, 1024);
+        settings.asr.local.model_path = small.to_string_lossy().into_owned();
+        let report = evaluate_readiness(&settings);
+        assert!(!report.asr.ready);
+
+        let enough = dir.path().join("ggml-small.bin");
+        std::fs::write(&enough, vec![0u8; MIN_MODEL_BYTES as usize]).unwrap();
+        settings.asr.local.model_path = enough.to_string_lossy().into_owned();
+        let report = evaluate_readiness(&settings);
+        assert!(report.asr.ready);
+        assert_eq!(report.asr.detail, "本地 Whisper 模型已就绪");
+        assert!(report.issues.is_empty());
+    }
+
+    #[test]
+    fn readiness_openai_requires_base_url_and_key() {
+        let mut settings = Settings::default();
+        settings.asr.provider = AsrProviderKind::OpenAi;
+        settings.asr.openai.base_url = "https://example.com/v1".into();
+        settings.asr.openai.api_key = "  ".into();
+        let report = evaluate_readiness(&settings);
+        assert!(!report.asr.ready);
+        assert_eq!(report.asr.detail, "请填写 Base URL 与 API Key");
+        assert_eq!(report.issues.len(), 1);
+
+        settings.asr.openai.base_url = "  https://example.com/v1  ".into();
+        settings.asr.openai.api_key = "sk-test".into();
+        let report = evaluate_readiness(&settings);
+        assert!(report.asr.ready);
+        assert_eq!(report.asr.detail, "OpenAI 兼容识别已配置");
+        assert!(report.issues.is_empty());
+    }
+
+    fn ready_asr_settings() -> (tempfile::TempDir, Settings) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = model_file(&dir, MIN_MODEL_BYTES as usize);
+        let mut settings = Settings::default();
+        settings.asr.provider = AsrProviderKind::WhisperLocal;
+        settings.asr.local.model_path = path.to_string_lossy().into_owned();
+        (dir, settings)
+    }
+
+    #[test]
+    fn readiness_translation_rules() {
+        let (_dir, mut settings) = ready_asr_settings();
+        settings.translation.provider = TranslationProviderKind::DeepL;
+        let report = evaluate_readiness(&settings);
+        assert!(!report.translation.ready);
+        assert_eq!(report.translation.detail, "请填写 DeepL API Key");
+        assert_eq!(report.issues, vec!["翻译服务：请填写 DeepL API Key"]);
+        settings.translation.deepl.api_key = " key ".into();
+        let report = evaluate_readiness(&settings);
+        assert!(report.translation.ready);
+        assert_eq!(report.translation.detail, "DeepL 已配置");
+        assert!(report.issues.is_empty());
+
+        settings.translation.provider = TranslationProviderKind::Microsoft;
+        settings.translation.microsoft.api_key = "key".into();
+        let report = evaluate_readiness(&settings);
+        assert!(!report.translation.ready);
+        assert_eq!(report.translation.detail, "请填写 API Key 与区域");
+        settings.translation.microsoft.region = "eastasia".into();
+        let report = evaluate_readiness(&settings);
+        assert!(report.translation.ready);
+        assert_eq!(report.translation.detail, "Microsoft Translator 已配置");
+
+        settings.translation.provider = TranslationProviderKind::Llm;
+        settings.translation.llm.base_url = " ".into();
+        settings.translation.llm.model = "model".into();
+        let report = evaluate_readiness(&settings);
+        assert!(!report.translation.ready);
+        assert_eq!(report.translation.detail, "请填写 Base URL 与模型");
+        settings.translation.llm.base_url = "http://localhost:11434/v1".into();
+        settings.translation.llm.model = "qwen".into();
+        let report = evaluate_readiness(&settings);
+        assert!(report.translation.ready);
+        assert_eq!(report.translation.detail, "LLM 翻译已配置");
+
+        settings.translation.provider = TranslationProviderKind::LibreTranslate;
+        settings.translation.libretranslate.base_url = "  ".into();
+        let report = evaluate_readiness(&settings);
+        assert!(!report.translation.ready);
+        assert_eq!(report.translation.detail, "请填写 Base URL");
+        settings.translation.libretranslate.base_url = "https://libretranslate.com".into();
+        let report = evaluate_readiness(&settings);
+        assert!(report.translation.ready);
+        assert_eq!(report.translation.detail, "LibreTranslate 已配置");
+
+        settings.translation.provider = TranslationProviderKind::Google;
+        settings.translation.source_language = "auto".into();
+        let report = evaluate_readiness(&settings);
+        assert!(report.translation.ready);
+        assert!(report.issues.is_empty());
+    }
+
+    #[test]
+    fn readiness_serializes_camel_case() {
+        let (_dir, settings) = ready_asr_settings();
+        let value = serde_json::to_value(evaluate_readiness(&settings)).unwrap();
+        assert_eq!(value["asr"]["ready"], true);
+        assert_eq!(value["translation"]["ready"], true);
+        assert_eq!(value["issues"], serde_json::json!([]));
+        assert_eq!(value["asr"]["detail"], "本地 Whisper 模型已就绪");
+    }
+
+    #[test]
+    fn delete_rejects_active_and_missing_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path();
+        let tiny = models_dir.join("ggml-tiny.bin");
+        std::fs::write(&tiny, b"123").unwrap();
+        let base = models_dir.join("ggml-base.bin");
+
+        let err = delete_model_file("tiny", &tiny, models_dir).unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)));
+        assert!(tiny.exists(), "被拒绝时不能删除文件");
+
+        let err = delete_model_file("base", &tiny, models_dir).unwrap_err();
+        assert!(matches!(err, AppError::NotFound(_)));
+
+        let err = delete_model_file("unknown", &tiny, models_dir).unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)));
+
+        delete_model_file("tiny", &base, models_dir).unwrap();
+        assert!(!tiny.exists());
+    }
+
+    #[test]
+    fn download_size_tolerance_is_plus_minus_five_percent() {
+        let expected = 75u64 * 1024 * 1024;
+        assert!(size_within_tolerance(expected, 75));
+        assert!(size_within_tolerance(expected * 95 / 100, 75));
+        assert!(size_within_tolerance(expected * 105 / 100, 75));
+        assert!(!size_within_tolerance(expected * 94 / 100, 75));
+        assert!(!size_within_tolerance(expected * 106 / 100, 75));
+        assert!(!size_within_tolerance(0, 75));
+    }
+
+    #[test]
+    fn download_guard_rejects_concurrent_and_releases_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink: crate::pipeline::EventSink = std::sync::Arc::new(|_| {});
+        let state = AppState::initialize(dir.path().to_path_buf(), sink).unwrap();
+
+        let guard = try_acquire_download(&state, "tiny").unwrap();
+        let err = match try_acquire_download(&state, "tiny") {
+            Ok(_) => panic!("同一模型并发下载应被拒绝"),
+            Err(err) => err,
+        };
+        assert!(matches!(err, AppError::Validation(message) if message == "该模型正在下载中"));
+
+        // 不同模型可并行下载，互不阻塞。
+        let other = try_acquire_download(&state, "base").unwrap();
+        drop(other);
+        drop(guard);
+        try_acquire_download(&state, "tiny").unwrap();
+    }
 }
