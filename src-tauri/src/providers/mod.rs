@@ -13,7 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::{
-    AsrProviderKind, AsrSettings, TranslationProviderKind, TranslationSettings,
+    AsrProviderKind, AsrSettings, ProxyMode, ProxySettings, TranslationProviderKind, TranslationSettings,
 };
 use self::asr_openai::OpenAiAsr;
 use self::asr_whisper::WhisperLocalAsr;
@@ -76,42 +76,58 @@ pub fn expand_tilde(path: &str) -> PathBuf {
         None => PathBuf::from(path),
     }
 }
-pub fn build_asr_provider(cfg: &AsrSettings, client: reqwest::Client) -> Arc<dyn AsrProvider> {
+pub fn apply_proxy(builder: reqwest::ClientBuilder, proxy: &ProxySettings) -> AppResult<reqwest::ClientBuilder> {
+    match proxy.mode {
+        ProxyMode::Auto => Ok(builder),
+        ProxyMode::Off => Ok(builder.no_proxy()),
+        ProxyMode::Custom => {
+            let raw = proxy.url.trim();
+            if raw.is_empty() {
+                return Err(provider_error("proxy", "自定义代理地址为空，请在设置中填写代理地址"));
+            }
+            let configured = reqwest::Proxy::all(raw).map_err(|err| provider_error("proxy", format!("代理地址无效：{err}")))?;
+            Ok(builder.proxy(configured))
+        }
+    }
+}
+pub fn build_asr_provider(cfg: &AsrSettings, proxy: &ProxySettings) -> AppResult<Arc<dyn AsrProvider>> {
     match cfg.provider {
         AsrProviderKind::WhisperLocal => {
-            Arc::new(WhisperLocalAsr::new(expand_tilde(&cfg.local.model_path)))
+            Ok(Arc::new(WhisperLocalAsr::new(expand_tilde(&cfg.local.model_path))))
         }
         AsrProviderKind::OpenAi => {
             let c = &cfg.openai;
             let p = OpenAiAsr::new(
-                client,
+                http_client(proxy)?,
                 c.base_url.clone(),
                 c.api_key.clone(),
                 c.model.clone(),
             );
-            Arc::new(p)
+            Ok(Arc::new(p))
         }
     }
 }
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-pub fn http_client() -> reqwest::Client {
+pub fn http_client(proxy: &ProxySettings) -> AppResult<reqwest::Client> {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
         reqwest::header::ACCEPT_LANGUAGE,
         reqwest::header::HeaderValue::from_static("zh-CN,zh;q=0.9,en;q=0.8"),
     );
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .user_agent(USER_AGENT)
-        .default_headers(headers)
+        .default_headers(headers);
+    apply_proxy(builder, proxy)?
         .build()
-        .expect("http client")
+        .map_err(|err| provider_error("proxy", format!("初始化网络客户端失败：{err}")))
 }
 pub fn build_translate_provider(
     cfg: &TranslationSettings,
-    client: reqwest::Client,
-) -> Arc<dyn TranslateProvider> {
-    match cfg.provider {
+    proxy: &ProxySettings,
+) -> AppResult<Arc<dyn TranslateProvider>> {
+    let client = http_client(proxy)?;
+    Ok(match cfg.provider {
         TranslationProviderKind::Google => Arc::new(GoogleTranslator::new(client)),
         TranslationProviderKind::DeepL => {
             let p = DeepLTranslator::new(client, cfg.deepl.api_key.clone(), cfg.deepl.pro);
@@ -138,7 +154,7 @@ pub fn build_translate_provider(
             let p = LibreTranslateTranslator::new(client, l.base_url.clone(), l.api_key.clone());
             Arc::new(p)
         }
-    }
+    })
 }
 pub(crate) fn provider_error(provider: &str, message: impl Into<String>) -> AppError {
     AppError::Provider {

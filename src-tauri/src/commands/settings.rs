@@ -54,6 +54,7 @@ pub enum SettingsResetSection {
     Audio,
     Asr,
     Translation,
+    Network,
     Overlay,
     Appearance,
     Shortcuts,
@@ -65,6 +66,7 @@ impl SettingsResetSection {
             "audio" => Ok(Self::Audio),
             "asr" => Ok(Self::Asr),
             "translation" => Ok(Self::Translation),
+            "network" => Ok(Self::Network),
             "overlay" => Ok(Self::Overlay),
             "appearance" => Ok(Self::Appearance),
             "shortcuts" => Ok(Self::Shortcuts),
@@ -133,6 +135,7 @@ pub(crate) fn reset_section_in_state(state: &AppState, section: SettingsResetSec
             SettingsResetSection::Audio => next.audio = Default::default(),
             SettingsResetSection::Asr => next.asr = Default::default(),
             SettingsResetSection::Translation => next.translation = Default::default(),
+            SettingsResetSection::Network => next.proxy = Default::default(),
             SettingsResetSection::Overlay => next.overlay = Default::default(),
             SettingsResetSection::Shortcuts => next.general.shortcuts = Default::default(),
             SettingsResetSection::Appearance => {
@@ -291,9 +294,25 @@ pub(crate) fn format_diagnostics(app_version: &str, os_arch: &str, webview_versi
         generated = Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
     )
 }
+fn mask_url_credentials(raw: &str) -> String {
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return raw.to_string();
+    };
+    let (authority, suffix) = match rest.find(['/', '?', '#']) {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, ""),
+    };
+    let Some((userinfo, host)) = authority.rsplit_once('@') else {
+        return raw.to_string();
+    };
+    let user = userinfo.split_once(':').map_or(userinfo, |(user, _)| user);
+    format!("{scheme}://{user}:***@{host}{suffix}")
+}
 #[tauri::command]
 pub async fn export_diagnostics(app: H, state: St<'_>) -> Res<Option<String>> {
-    let summary = serde_json::to_string_pretty(&redacted_settings(&state))?;
+    let mut redacted = redacted_settings(&state);
+    redacted.proxy.url = mask_url_credentials(&redacted.proxy.url);
+    let summary = serde_json::to_string_pretty(&redacted)?;
     let dev = |label: &str, kind| describe_device_result(label, audio::list_devices(kind));
     let lb = dev("回环（系统输出）", AudioSourceKind::Loopback);
     let audio = lb + &dev("麦克风", AudioSourceKind::Microphone);

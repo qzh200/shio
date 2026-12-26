@@ -19,6 +19,7 @@ pub struct Settings {
     pub audio: AudioSettings,
     pub asr: AsrSettings,
     pub translation: TranslationSettings,
+    pub proxy: ProxySettings,
     pub overlay: OverlaySettings,
     pub general: GeneralSettings,
 }
@@ -53,6 +54,7 @@ impl Settings {
         if t.glossary.chars().count() > MAX_GLOSSARY_CHARS {
             return Err(AppError::Validation(format!("术语表不能超过 {MAX_GLOSSARY_CHARS} 个字符")));
         }
+        self.proxy.validate()?;
         ensure_range!(self.general.main_window_width, 720..=2400, "主窗口宽度", "");
         ensure_range!(self.general.main_window_height, 480..=1600, "主窗口高度", "");
         self.general.shortcuts.validate()
@@ -158,6 +160,67 @@ impl Default for LibreTranslateConfig {
         Self { base_url: "https://libretranslate.com".into(), api_key: String::new() }
     }
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProxySettings {
+    pub mode: ProxyMode,
+    pub url: String,
+}
+impl Default for ProxySettings {
+    fn default() -> Self {
+        Self { mode: ProxyMode::Auto, url: String::new() }
+    }
+}
+impl ProxySettings {
+    pub fn validate(&self) -> AppResult<()> {
+        if self.mode != ProxyMode::Custom {
+            return Ok(());
+        }
+        let raw = self.url.trim();
+        if raw.is_empty() {
+            return Ok(());
+        }
+        let Some((scheme, rest)) = raw.split_once("://") else {
+            return Err(AppError::Validation("自定义代理地址需要包含协议，例如 http://127.0.0.1:7890".into()));
+        };
+        let scheme = scheme.to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h") {
+            return Err(AppError::Validation(format!("自定义代理仅支持 http、https、socks4、socks5 协议，当前为 {scheme}")));
+        }
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
+        let host_port = authority.rsplit_once('@').map_or(authority, |(_, value)| value);
+        if host_port.is_empty() || host_port.starts_with(':') {
+            return Err(AppError::Validation("自定义代理地址缺少主机名".into()));
+        }
+        let (host, port) = if let Some(tail) = host_port.strip_prefix('[') {
+            let Some((host, rest)) = tail.split_once(']') else {
+                return Err(AppError::Validation("自定义代理地址的 IPv6 主机格式无效".into()));
+            };
+            let port = match rest {
+                "" => None,
+                value => Some(value.strip_prefix(':').ok_or_else(|| AppError::Validation("自定义代理地址格式无效".into()))?),
+            };
+            (host, port)
+        } else if let Some((host, port)) = host_port.rsplit_once(':') {
+            (host, Some(port))
+        } else {
+            (host_port, None)
+        };
+        if host.is_empty() {
+            return Err(AppError::Validation("自定义代理地址缺少主机名".into()));
+        }
+        if let Some(port) = port {
+            let valid = !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) && port.parse::<u16>().map(|value| value > 0).unwrap_or(false);
+            if !valid {
+                return Err(AppError::Validation(format!("自定义代理端口无效：{port}")));
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyMode { #[default] Auto, Custom, Off }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OverlaySettings {

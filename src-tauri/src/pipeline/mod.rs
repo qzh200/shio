@@ -15,7 +15,7 @@ use crate::audio::segmenter::{Segmenter, SegmenterConfig};
 use crate::audio::AudioSource;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::language::iso639_1;
-use crate::domain::settings::{AsrSettings, AudioSourceKind, Settings, TranslationSettings};
+use crate::domain::settings::{AsrSettings, AudioSourceKind, ProxySettings, Settings, TranslationSettings};
 use crate::domain::subtitle::{InterimSubtitle, PipelinePhase, PipelineState, SubtitleSegment};
 use crate::providers::{
     self, AsrInput, AsrOutput, AsrProvider, TranslateOutput, TranslateProvider, TranslateRequest,
@@ -363,22 +363,18 @@ fn finalize_session(cfg: &WorkerConfig, session_id: i64, finalized: &AtomicBool)
     *cfg.state.lock().unwrap() = idle.clone();
     (cfg.sink)(PipelineEvent::State(idle));
 }
-pub type AsrFactory = Arc<dyn Fn(&AsrSettings) -> Arc<dyn AsrProvider> + Send + Sync>;
+pub type AsrFactory = Arc<dyn Fn(&AsrSettings, &ProxySettings) -> AppResult<Arc<dyn AsrProvider>> + Send + Sync>;
 pub type TranslateFactory =
-    Arc<dyn Fn(&TranslationSettings) -> Arc<dyn TranslateProvider> + Send + Sync>;
+    Arc<dyn Fn(&TranslationSettings, &ProxySettings) -> AppResult<Arc<dyn TranslateProvider>> + Send + Sync>;
 pub struct ProviderFactory {
     pub asr: AsrFactory,
     pub translate: TranslateFactory,
 }
 impl ProviderFactory {
     pub fn production() -> Self {
-        let client = providers::http_client();
-        let asr_client = client.clone();
         Self {
-            asr: Arc::new(move |cfg| providers::build_asr_provider(cfg, asr_client.clone())),
-            translate: Arc::new(move |cfg| {
-                providers::build_translate_provider(cfg, client.clone())
-            }),
+            asr: Arc::new(providers::build_asr_provider),
+            translate: Arc::new(providers::build_translate_provider),
         }
     }
 }
@@ -423,8 +419,8 @@ impl PipelineService {
             &settings.translation.source_language,
             &settings.translation.target_language,
         )?;
-        let asr = (self.providers.asr)(&settings.asr);
-        let translator = (self.providers.translate)(&settings.translation);
+        let asr = (self.providers.asr)(&settings.asr, &settings.proxy)?;
+        let translator = (self.providers.translate)(&settings.translation, &settings.proxy)?;
         let segmenter_config = SegmenterConfig {
             sample_rate: TARGET_SAMPLE_RATE,
             silence_ms: settings.audio.silence_ms,
@@ -479,7 +475,7 @@ impl PipelineService {
     pub async fn retranslate_segment(
         &self,
         segment_id: i64,
-        settings: &TranslationSettings,
+        settings: &Settings,
     ) -> AppResult<SubtitleSegment> {
         let mut segment = self.history.segment(segment_id)?;
         let prior = self
@@ -502,7 +498,7 @@ impl PipelineService {
         Ok(segment)
     }
     pub async fn test_asr(&self, settings: &Settings) -> AppResult<AsrOutput> {
-        let asr = (self.providers.asr)(&settings.asr);
+        let asr = (self.providers.asr)(&settings.asr, &settings.proxy)?;
         let (samples, rate) = decode_wav_mono(providers::TEST_SPEECH_WAV)?;
         let samples = if rate == TARGET_SAMPLE_RATE {
             samples
@@ -519,17 +515,18 @@ impl PipelineService {
     }
     async fn translate_text(
         &self,
-        settings: &TranslationSettings,
+        settings: &Settings,
         text: String,
         context: Vec<String>,
     ) -> AppResult<TranslateOutput> {
+        let translation = &settings.translation;
         let request = TranslateRequest {
             text,
-            source: settings.source_language.clone(),
-            target: settings.target_language.clone(),
+            source: translation.source_language.clone(),
+            target: translation.target_language.clone(),
             context,
         };
-        (self.providers.translate)(settings)
+        (self.providers.translate)(translation, &settings.proxy)?
             .translate(request)
             .await
     }
@@ -538,7 +535,7 @@ impl PipelineService {
         settings: &Settings,
         text: &str,
     ) -> AppResult<TranslateOutput> {
-        self.translate_text(&settings.translation, text.to_string(), Vec::new())
+        self.translate_text(settings, text.to_string(), Vec::new())
             .await
     }
 }

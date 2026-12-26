@@ -6,9 +6,10 @@ export type CloseBehavior = "tray" | "quit";
 export type OverlayContrast = "normal" | "high";
 export type OverlayPreset = "top-center" | "bottom-center" | "top-right";
 export type ModelDownloadSource = "official" | "mirror";
+export type ProxyMode = "auto" | "custom" | "off";
 export type ExportFormat = "md" | "srt" | "vtt";
 export type PipelinePhase = "idle" | "listening" | "paused" | "recognizing" | "translating" | "error";
-export type SettingsResetSection = "audio" | "asr" | "translation" | "overlay" | "appearance" | "shortcuts";
+export type SettingsResetSection = "audio" | "asr" | "translation" | "network" | "overlay" | "appearance" | "shortcuts";
 
 export interface ShortcutSettings {
   toggleSession: string; toggleOverlay: string; toggleClickThrough: string; toggleOriginal: string; togglePause: string;
@@ -28,6 +29,7 @@ export interface TranslationSettings {
   provider: TranslationProviderKind; sourceLanguage: string; targetLanguage: string; glossary: string;
   deepl: DeepLConfig; microsoft: MicrosoftConfig; llm: LlmConfig; libretranslate: LibreTranslateConfig;
 }
+export interface ProxySettings { mode: ProxyMode; url: string }
 export interface OverlaySettings {
   opacity: number; fontSize: number; showOriginal: boolean; maxLines: number; width: number; height: number;
   x: number; y: number; clickThrough: boolean; locked: boolean; contrast: OverlayContrast;
@@ -36,7 +38,7 @@ export interface GeneralSettings {
   theme: ThemeMode; shortcuts: ShortcutSettings; closeBehavior: CloseBehavior; launchAtLogin: boolean;
   mainWindowWidth: number; mainWindowHeight: number; onboarded: boolean; trayHintShown: boolean;
 }
-export interface Settings { audio: AudioSettings; asr: AsrSettings; translation: TranslationSettings; overlay: OverlaySettings; general: GeneralSettings }
+export interface Settings { audio: AudioSettings; asr: AsrSettings; translation: TranslationSettings; proxy: ProxySettings; overlay: OverlaySettings; general: GeneralSettings }
 export interface SettingsPatch {
   audio?: Partial<AudioSettings>;
   asr?: { provider?: AsrProviderKind; openai?: Partial<OpenAiAsrConfig>; local?: Partial<LocalWhisperConfig> };
@@ -44,6 +46,7 @@ export interface SettingsPatch {
     provider?: TranslationProviderKind; sourceLanguage?: string; targetLanguage?: string; glossary?: string;
     deepl?: Partial<DeepLConfig>; microsoft?: Partial<MicrosoftConfig>; llm?: Partial<LlmConfig>; libretranslate?: Partial<LibreTranslateConfig>;
   };
+  proxy?: Partial<ProxySettings>;
   overlay?: Partial<OverlaySettings>;
   general?: {
     theme?: ThemeMode; shortcuts?: Partial<ShortcutSettings>; closeBehavior?: CloseBehavior; launchAtLogin?: boolean;

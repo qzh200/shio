@@ -18,8 +18,8 @@ pub fn session_segments(state: State<'_, AppState>, session_id: i64, limit: Opti
 }
 #[tauri::command]
 pub async fn retranslate_segment(state: State<'_, AppState>, segment_id: i64) -> AppResult<SubtitleSegment> {
-    let translation = state.settings.read().unwrap().translation.clone();
-    state.pipeline.retranslate_segment(segment_id, &translation).await
+    let settings = state.settings.read().unwrap().clone();
+    state.pipeline.retranslate_segment(segment_id, &settings).await
 }
 #[tauri::command]
 pub fn delete_session(state: State<'_, AppState>, session_id: i64) -> AppResult<()> {

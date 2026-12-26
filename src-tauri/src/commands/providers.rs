@@ -3,7 +3,7 @@ use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::*;
 use crate::frontend_events::{ModelDownloadPayload, EVENT_MODEL_DOWNLOAD};
 use crate::paths;
-use crate::providers::expand_tilde;
+use crate::providers::{self, expand_tilde};
 use crate::providers::whisper_models::{self, WhisperModelStatus};
 use crate::state::AppState;
 use crate::storage::history_store::HistoryStore;
@@ -131,7 +131,7 @@ pub async fn download_whisper_model(app: H, state: St<'_>, name: Str, source: Op
     tokio::fs::create_dir_all(&dir).await?;
     let final_path = dir.join(spec.file);
     let part_path = dir.join(format!("{}.part", spec.file));
-    let (downloaded, total) = match fetch(&app, &name, spec.file, &part_path, src).await {
+    let (downloaded, total) = match fetch(&app, state.inner(), &name, spec.file, &part_path, src).await {
         Ok(r) => r,
         Err(err) => {
             let _ = tokio::fs::remove_file(&part_path).await;
@@ -162,8 +162,10 @@ pub async fn download_whisper_model(app: H, state: St<'_>, name: Str, source: Op
     prog(&app, &name, downloaded, total, true);
     Ok(final_path)
 }
-async fn fetch(app: &AppHandle, n: &str, f: &str, p: &Path, src: Src) -> AppResult<Bytes> {
-    let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(30 * 60)).build().map_err(|err| derr(format!("初始化下载客户端失败：{err}")))?;
+async fn fetch(app: &AppHandle, state: &AppState, n: &str, f: &str, p: &Path, src: Src) -> AppResult<Bytes> {
+    let proxy = state.settings.read().unwrap().proxy.clone();
+    let builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(30 * 60));
+    let client = providers::apply_proxy(builder, &proxy)?.build().map_err(|err| derr(format!("初始化下载客户端失败：{err}")))?;
     let response = client.get(whisper_models::model_url(f, src)).send().await.map_err(|err| derr(format!("请求下载地址失败：{err}")))?;
     let status = response.status();
     if !status.is_success() {

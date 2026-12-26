@@ -17,6 +17,7 @@ export type SettingsSectionId =
   | "audio"
   | "asr"
   | "translation"
+  | "network"
   | "overlay"
   | "appearance"
   | "shortcuts"
@@ -25,6 +26,7 @@ export const SETTINGS_SECTION_LABELS: Record<SettingsSectionId, string> = {
   audio: "音频",
   asr: "语音识别",
   translation: "翻译服务",
+  network: "网络代理",
   overlay: "悬浮窗",
   appearance: "外观与行为",
   shortcuts: "快捷键",
@@ -34,7 +36,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{
   label: string;
   sections: ReadonlyArray<SettingsSectionId>;
 }> = [
-  { label: "识别与翻译", sections: ["audio", "asr", "translation"] },
+  { label: "识别与翻译", sections: ["audio", "asr", "translation", "network"] },
   { label: "外观与系统", sections: ["overlay", "appearance", "shortcuts"] },
   { label: "数据与关于", sections: ["about"] },
 ];

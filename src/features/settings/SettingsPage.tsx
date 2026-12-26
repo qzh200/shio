@@ -12,6 +12,7 @@ import { AboutDataSection } from "./sections/AboutDataSection";
 import { AppearanceSection } from "./sections/AppearanceSection";
 import { AsrSection } from "./sections/AsrSection";
 import { AudioSection } from "./sections/AudioSection";
+import { NetworkSection } from "./sections/NetworkSection";
 import { OverlaySection } from "./sections/OverlaySection";
 import { ShortcutsSection } from "./sections/ShortcutsSection";
 import { TranslationSection } from "./sections/TranslationSection";
@@ -20,6 +21,7 @@ const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
   audio: "选择采集来源、输入设备与语音分段参数。",
   asr: "选择本地 Whisper 或 OpenAI 兼容识别服务。",
   translation: "配置翻译服务商、源语言与目标语言，并试译验证连接。",
+  network: "选择自动识别系统代理、自定义代理或关闭代理，用于翻译、识别、模型下载与更新。",
   overlay: "调整悬浮字幕窗的外观与交互方式，修改后立即生效。",
   appearance: "设置外观主题、主窗口尺寸、关闭行为与开机启动。",
   shortcuts: "自定义全局快捷键，查看窗口内固定快捷键。",
@@ -31,6 +33,7 @@ const SECTIONS: Record<SettingsSectionId, (settings: Settings, running: boolean)
   audio: (settings) => <AudioSection value={settings.audio} />,
   asr: (settings) => <AsrSection settings={settings} />,
   translation: (settings) => <TranslationSection settings={settings} />,
+  network: (settings) => <NetworkSection value={settings.proxy} />,
   overlay: (settings) => <OverlaySection value={settings.overlay} />,
   appearance: (settings) => <AppearanceSection value={settings.general} />,
   shortcuts: (settings) => <ShortcutsSection value={settings.general.shortcuts} />,

@@ -41,6 +41,7 @@ const SETTINGS_SECTION_COMMANDS: ReadonlyArray<{ id: string; label: string; sect
   { id: "settings-audio", label: "打开音频设置", section: "audio", keywords: "audio device source 音频 声音 麦克风 设置" },
   { id: "settings-asr", label: "打开语音识别设置", section: "asr", keywords: "asr whisper model openai 语音识别 识别 设置" },
   { id: "settings-translation", label: "打开翻译服务设置", section: "translation", keywords: "provider translation language deepl llm google 翻译 语言 设置" },
+  { id: "settings-network", label: "打开网络代理设置", section: "network", keywords: "proxy network http socks system 代理 网络 设置" },
   { id: "settings-overlay", label: "打开悬浮窗设置", section: "overlay", keywords: "overlay opacity font 悬浮窗 外观 设置" },
   { id: "settings-appearance", label: "打开外观与行为设置", section: "appearance", keywords: "appearance theme window close behavior startup 外观 行为 主题 窗口 设置" },
   { id: "settings-shortcuts", label: "打开快捷键设置", section: "shortcuts", keywords: "shortcuts keyboard hotkey 快捷键 按键 设置" },
