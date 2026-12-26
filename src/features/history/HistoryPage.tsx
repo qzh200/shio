@@ -311,6 +311,11 @@ function SessionList({
   activeSessionId,
   onSelect,
   onRequestDelete,
+  hasSessions,
+  sessionRunning,
+  clearingHistory,
+  clearDisabled,
+  onRequestClear,
   isLoadingSearch,
   isFetchingSearch,
   searchError,
@@ -325,6 +330,11 @@ function SessionList({
   activeSessionId: number | null;
   onSelect: (sessionId: number) => void;
   onRequestDelete: (session: SessionSummary) => void;
+  hasSessions: boolean;
+  sessionRunning: boolean;
+  clearingHistory: boolean;
+  clearDisabled: boolean;
+  onRequestClear: () => void;
   isLoadingSearch: boolean;
   isFetchingSearch: boolean;
   searchError: unknown;
@@ -357,12 +367,41 @@ function SessionList({
   return (
     <div className="flex min-h-0 min-w-0 flex-col">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 px-4">
-        <div className="flex items-center gap-2">
-          <h2 className="text-[13px] font-semibold text-ink">会话列表</h2>
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="truncate text-[13px] font-semibold text-ink">会话列表</h2>
           <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-ink-faint">
             {sessions.length} 条
           </span>
         </div>
+        {hasSessions ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span
+                tabIndex={sessionRunning ? 0 : -1}
+                aria-label={sessionRunning ? "会话进行中，请先停止后再清空历史" : undefined}
+                className="shrink-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+              >
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-ink-muted hover:bg-destructive/10 hover:text-destructive-text"
+                  onClick={onRequestClear}
+                  disabled={clearDisabled}
+                >
+                  {clearingHistory ? (
+                    <LoaderCircle className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Trash2 aria-hidden="true" />
+                  )}
+                  清空历史
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>
+              {sessionRunning ? "会话进行中，请先停止后再清空历史" : "清空全部历史会话"}
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
       </header>
 
       <div className="shrink-0 px-3 pb-3">
@@ -816,37 +855,6 @@ export function HistoryPage() {
       <PageHeader
         title="历史记录"
         description="回看已保存的会话与逐行字幕，支持全文搜索与 Markdown / SRT / WebVTT 导出。"
-        actions={
-          hasSessions ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span
-                  tabIndex={sessionRunning ? 0 : -1}
-                  aria-label={sessionRunning ? "会话进行中，请先停止后再清空历史" : undefined}
-                  className="w-fit rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
-                >
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="text-destructive-text hover:bg-destructive/10 hover:text-destructive-text"
-                    onClick={handleClearRequest}
-                    disabled={sessionRunning || isClearing || deletingId !== null}
-                  >
-                    {isClearing ? (
-                      <LoaderCircle className="animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Trash2 aria-hidden="true" />
-                    )}
-                    清空历史
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>
-                {sessionRunning ? "会话进行中，请先停止后再清空历史" : "清空全部历史会话"}
-              </TooltipContent>
-            </Tooltip>
-          ) : undefined
-        }
       />
 
       {isLoadingSessions ? (
@@ -877,6 +885,11 @@ export function HistoryPage() {
               activeSessionId={activeSessionId}
               onSelect={selectSession}
               onRequestDelete={handleDeleteRequest}
+              hasSessions={hasSessions}
+              sessionRunning={sessionRunning}
+              clearingHistory={isClearing}
+              clearDisabled={sessionRunning || isClearing || deletingId !== null}
+              onRequestClear={handleClearRequest}
               isLoadingSearch={isLoadingSearch}
               isFetchingSearch={isFetchingSearch}
               searchError={searchError}
@@ -1024,10 +1037,14 @@ export function HistoryPage() {
                         </div>
                       ) : (
                         <ol aria-label="字幕记录" className="divide-y divide-line">
-                          {visibleSegments.map((segment) => (
+                          {visibleSegments.map((segment, index) => (
                             <TranscriptItem
                               key={segment.id}
                               segment={segment}
+                              showLang={
+                                index === 0 ||
+                                segment.detectedLang !== visibleSegments[index - 1]?.detectedLang
+                              }
                               highlight={matchedIds.has(segment.id)}
                               onCopy={() => void copyToClipboard(formatSegmentForCopy(segment))}
                               onRetry={

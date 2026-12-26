@@ -260,6 +260,28 @@ test("selecting a session loads and shows its segments", async () => {
   expect(screen.queryByText("翻译失败")).not.toBeInTheDocument();
 });
 
+test("shows the language chip only when the detected language changes between rows", async () => {
+  const mixed: SubtitleSegment[] = [
+    { ...(SEGMENTS_1[0] as SubtitleSegment), id: 101, detectedLang: "en" },
+    { ...(SEGMENTS_1[0] as SubtitleSegment), id: 102, detectedLang: "en" },
+    { ...(SEGMENTS_1[0] as SubtitleSegment), id: 103, detectedLang: "ja" },
+    { ...(SEGMENTS_1[0] as SubtitleSegment), id: 104, detectedLang: "ja" },
+  ];
+  vi.mocked(listSessions).mockResolvedValue([SESSION_1]);
+  vi.mocked(sessionSegments).mockResolvedValue(mixed);
+  renderPage();
+
+  expect(await screen.findAllByText("你好")).toHaveLength(4);
+  expect(screen.getAllByText("EN")).toHaveLength(1);
+  expect(screen.getAllByText("JA")).toHaveLength(1);
+  const transcript = screen.getByRole("list", { name: "字幕记录" });
+  const rows = within(transcript).getAllByRole("listitem");
+  expect(within(rows[0] as HTMLElement).getByText("EN")).toBeInTheDocument();
+  expect(within(rows[1] as HTMLElement).queryByText("EN")).not.toBeInTheDocument();
+  expect(within(rows[2] as HTMLElement).getByText("JA")).toBeInTheDocument();
+  expect(within(rows[3] as HTMLElement).queryByText("JA")).not.toBeInTheDocument();
+});
+
 test("shows session title in list and detail header, falling back to date", async () => {
   const titled: SessionSummary = { ...SESSION_1, title: "产品晨会" };
   vi.mocked(listSessions).mockResolvedValue([titled, SESSION_2]);
@@ -719,8 +741,11 @@ test("clear history confirm calls clearHistory and refreshes list", async () => 
   renderPage();
 
   await screen.findByText("你好");
+  const listPanel = screen.getByRole("complementary");
+  expect(within(listPanel).getByRole("heading", { name: "会话列表" })).toBeInTheDocument();
+  const clearButton = within(listPanel).getByRole("button", { name: "清空历史" });
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "清空历史" }));
+  await user.click(clearButton);
 
   const dialog = await screen.findByRole("dialog");
   expect(within(dialog).getByText("清空历史记录")).toBeInTheDocument();
