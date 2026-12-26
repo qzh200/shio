@@ -1,7 +1,7 @@
 import { Activity } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-const BAR_COUNT = 48;
+const BAR_COUNT = 32;
 
 export interface LevelMeterProps {
   level: number;
@@ -31,16 +31,18 @@ export function LevelMeter({ level, active = false, threshold, className }: Leve
           {thresholdPercent !== null ? (
             <span
               title={`语音检测阈值 ${thresholdPercent.toFixed(2)}%`}
-              className="flex items-center gap-1 text-[10.5px] text-ink-faint"
+              className="flex items-center gap-1 text-[10.5px] tabular-nums text-ink-faint"
             >
               <span
                 aria-hidden="true"
                 className="inline-block h-0 w-3 border-t border-dashed border-warning/80"
               />
-              语音检测阈值
+              {`语音检测阈值 ${Math.round(thresholdPercent)}%`}
             </span>
           ) : null}
-          <span className="font-mono text-[11px] tabular-nums text-ink-faint">{percent}%</span>
+          <span className="font-mono text-[11px] tabular-nums text-ink-faint">
+            {`当前 ${percent}%`}
+          </span>
         </span>
       </div>
       <div

@@ -8,7 +8,6 @@ export interface SessionStatsProps {
   averageLatency: number | null;
   /** 会话已持续秒数（由 Provider 内的会话时钟维护，跨页面切换保持连续）。 */
   elapsedSec: number;
-  running: boolean;
   className?: string;
 }
 
@@ -17,14 +16,13 @@ export function SessionStats({
   segmentCount,
   averageLatency,
   elapsedSec,
-  running,
   className,
 }: SessionStatsProps) {
   return (
     <dl className={cn("grid grid-cols-3 gap-2", className)}>
       <div
         data-testid="stat-segments"
-        className="min-w-0 rounded-xl border border-line bg-[var(--surface-2)]/80 px-3 py-2.5"
+        className="min-w-0 rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_80%,transparent)] px-3 py-2.5"
       >
         <dt className="text-[11px] font-medium text-ink-faint">字幕段数</dt>
         <dd className="mt-1 whitespace-nowrap font-mono text-[20px] font-semibold leading-6 tracking-tight text-ink">
@@ -33,7 +31,7 @@ export function SessionStats({
       </div>
       <div
         data-testid="stat-latency"
-        className="min-w-0 rounded-xl border border-line bg-[var(--surface-2)]/80 px-3 py-2.5"
+        className="min-w-0 rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_80%,transparent)] px-3 py-2.5"
       >
         <dt className="text-[11px] font-medium text-ink-faint">平均延迟</dt>
         <dd className="mt-1 whitespace-nowrap font-mono text-[20px] font-semibold leading-6 tracking-tight text-ink">
@@ -50,17 +48,9 @@ export function SessionStats({
       </div>
       <div
         data-testid="stat-duration"
-        className="min-w-0 rounded-xl border border-line bg-[var(--surface-2)]/80 px-3 py-2.5"
+        className="min-w-0 rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_80%,transparent)] px-3 py-2.5"
       >
-        <dt className="flex items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-ink-faint">
-          会话时长
-          {running ? (
-            <span
-              aria-hidden="true"
-              className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary motion-safe:animate-pulse"
-            />
-          ) : null}
-        </dt>
+        <dt className="text-[11px] font-medium text-ink-faint">会话时长</dt>
         <dd className="mt-1 whitespace-nowrap font-mono text-[20px] font-semibold leading-6 tracking-tight text-ink">
           {formatElapsed(elapsedSec)}
         </dd>

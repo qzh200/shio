@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
-import { AudioLines, Captions } from "lucide-react";
+import { useEffect, useRef, useState, type UIEvent } from "react";
+import { ArrowDown, AudioLines, Captions } from "lucide-react";
 import { formatClock } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { InterimSubtitle, SubtitleSegment } from "@/types";
@@ -62,7 +62,7 @@ function EmptyFeed({ running }: { running: boolean }) {
       </div>
       <div className="relative">
         <p className="text-sm font-semibold text-ink">等待音频</p>
-        <p className="mx-auto mt-1.5 max-w-[300px] text-xs leading-relaxed text-ink-muted">
+        <p className="mx-auto mt-1.5 max-w-[360px] text-balance text-xs leading-relaxed text-ink-muted">
           {running
             ? "正在聆听，检测到语音后会自动生成双语字幕。"
             : "选择音频来源并点击「开始翻译」，识别与译文会实时出现在这里。"}
@@ -81,11 +81,29 @@ export function SubtitleFeed({
   className,
 }: SubtitleFeedProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [stickToBottom, setStickToBottom] = useState(true);
+  const isEmpty = subtitles.length === 0 && interims.length === 0;
 
   useEffect(() => {
+    if (isEmpty) setStickToBottom(true);
+  }, [isEmpty]);
+
+  useEffect(() => {
+    if (!stickToBottom) return;
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [subtitles, interims]);
+  }, [subtitles, interims, stickToBottom]);
+
+  const handleScroll = (event: UIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    setStickToBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
+  };
+
+  const handleJumpToLatest = () => {
+    setStickToBottom(true);
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
 
   return (
     <section className={cn("panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", className)}>
@@ -101,34 +119,52 @@ export function SubtitleFeed({
         </div>
       </header>
 
-      <div
-        ref={scrollRef}
-        role="log"
-        aria-label="字幕流"
-        aria-live="polite"
-        aria-relevant="additions"
-        className="min-h-0 flex-1 overflow-y-auto"
-      >
-        {subtitles.length === 0 && interims.length === 0 ? (
-          <EmptyFeed running={running} />
-        ) : (
-          <ul className="divide-y divide-line">
-            {subtitles.map((segment) => (
-              <TranscriptItem
-                key={`${segment.sessionId}-${segment.id}`}
-                segment={segment}
-                onRetry={onRetry ? () => onRetry(segment.id) : undefined}
-                retrying={retryingIds?.has(segment.id) ?? false}
-              />
-            ))}
-            {interims.map((interim) => (
-              <InterimItem
-                key={`interim-${interim.sessionId}-${interim.interimId}`}
-                interim={interim}
-              />
-            ))}
-          </ul>
-        )}
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scrollRef}
+          role="log"
+          aria-label="字幕流"
+          aria-live="polite"
+          aria-relevant="additions"
+          onScroll={handleScroll}
+          className="h-full overflow-y-auto"
+        >
+          {isEmpty ? (
+            <EmptyFeed running={running} />
+          ) : (
+            <ul className="divide-y divide-line">
+              {subtitles.map((segment, index) => (
+                <TranscriptItem
+                  key={`${segment.sessionId}-${segment.id}`}
+                  segment={segment}
+                  showLang={
+                    index === 0 ||
+                    segment.detectedLang !== subtitles[index - 1]?.detectedLang
+                  }
+                  onRetry={onRetry ? () => onRetry(segment.id) : undefined}
+                  retrying={retryingIds?.has(segment.id) ?? false}
+                />
+              ))}
+              {interims.map((interim) => (
+                <InterimItem
+                  key={`interim-${interim.sessionId}-${interim.interimId}`}
+                  interim={interim}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
+        {!stickToBottom && !isEmpty ? (
+          <button
+            type="button"
+            aria-label="回到最新"
+            onClick={handleJumpToLatest}
+            className="absolute bottom-4 right-5 z-10 inline-flex items-center gap-1.5 rounded-full border border-line-strong bg-[var(--surface-1)] px-3 py-1.5 text-[11.5px] font-medium text-ink shadow-panel transition-colors hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+          >
+            <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+            回到最新
+          </button>
+        ) : null}
       </div>
     </section>
   );

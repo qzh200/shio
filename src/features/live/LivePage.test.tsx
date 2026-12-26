@@ -383,6 +383,99 @@ test("subtitle event renders original and translation; null translation shows fa
   expect(within(feed()).getByText("world")).toBeInTheDocument();
   expect(within(feed()).getByText("翻译失败")).toBeInTheDocument();
   expect(within(feed()).getByText("你好")).toBeInTheDocument();
+  // 相邻字幕语言未变化时不重复渲染语言标识。
+  expect(within(feed()).getAllByText("EN")).toHaveLength(1);
+});
+
+test("language chip only renders when the detected language changes", async () => {
+  await renderReady();
+  const feed = () => screen.getByRole("log", { name: "字幕流" });
+
+  await emitSubtitle({ id: 1, original: "one", translated: "一", detectedLang: "en" });
+  await emitSubtitle({ id: 2, original: "two", translated: "二", detectedLang: "en" });
+  await emitSubtitle({ id: 3, original: "三", translated: "three", detectedLang: "ja" });
+  await emitSubtitle({ id: 4, original: "四", translated: "four", detectedLang: "ja" });
+
+  expect(within(feed()).getAllByText("EN")).toHaveLength(1);
+  expect(within(feed()).getAllByText("JA")).toHaveLength(1);
+  const rows = within(feed()).getAllByRole("listitem");
+  expect(within(rows[0]).getByText("EN")).toBeInTheDocument();
+  expect(within(rows[1]).queryByText("EN")).not.toBeInTheDocument();
+  expect(within(rows[2]).getByText("JA")).toBeInTheDocument();
+  expect(within(rows[3]).queryByText("JA")).not.toBeInTheDocument();
+});
+
+test("subtitle feed pauses auto-scroll when scrolled away and 回到最新 restores follow mode", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const feed = screen.getByRole("log", { name: "字幕流" });
+
+  let scrollTop = 500;
+  Object.defineProperty(feed, "scrollHeight", { configurable: true, get: () => 1000 });
+  Object.defineProperty(feed, "clientHeight", { configurable: true, get: () => 300 });
+  Object.defineProperty(feed, "scrollTop", {
+    configurable: true,
+    get: () => scrollTop,
+    set: (value: number) => {
+      scrollTop = value;
+    },
+  });
+
+  await emitSubtitle({ id: 1, original: "first", translated: "第一条" });
+  expect(scrollTop).toBe(1000);
+  expect(screen.queryByRole("button", { name: "回到最新" })).not.toBeInTheDocument();
+
+  scrollTop = 100;
+  fireEvent.scroll(feed);
+  const jumpButton = await screen.findByRole("button", { name: "回到最新" });
+  await emitSubtitle({ id: 2, original: "second", translated: "第二条" });
+  expect(scrollTop).toBe(100);
+
+  await user.click(jumpButton);
+  expect(scrollTop).toBe(1000);
+  expect(screen.queryByRole("button", { name: "回到最新" })).not.toBeInTheDocument();
+
+  await emitSubtitle({ id: 3, original: "third", translated: "第三条" });
+  expect(scrollTop).toBe(1000);
+});
+
+test("empty feed resets follow mode so 回到最新 disappears and new subtitles auto-follow", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const feed = screen.getByRole("log", { name: "字幕流" });
+
+  let scrollTop = 0;
+  Object.defineProperty(feed, "scrollHeight", { configurable: true, get: () => 1000 });
+  Object.defineProperty(feed, "clientHeight", { configurable: true, get: () => 300 });
+  Object.defineProperty(feed, "scrollTop", {
+    configurable: true,
+    get: () => scrollTop,
+    set: (value: number) => {
+      scrollTop = value;
+    },
+  });
+
+  await user.click(screen.getByRole("button", { name: "开始翻译" }));
+  await waitFor(() => expect(startSession).toHaveBeenCalledTimes(1));
+  await emitSubtitle({ id: 1, original: "first", translated: "第一条" });
+  expect(scrollTop).toBe(1000);
+
+  scrollTop = 100;
+  fireEvent.scroll(feed);
+  expect(await screen.findByRole("button", { name: "回到最新" })).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "停止翻译" }));
+  await waitFor(() => expect(stopSession).toHaveBeenCalledTimes(1));
+  await user.click(screen.getByRole("button", { name: "开始翻译" }));
+  await waitFor(() => expect(startSession).toHaveBeenCalledTimes(2));
+
+  expect(within(feed).getByText("等待音频")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "回到最新" })).not.toBeInTheDocument();
+
+  scrollTop = 0;
+  await emitSubtitle({ id: 2, original: "second", translated: "第二条" });
+  expect(scrollTop).toBe(1000);
+  expect(screen.queryByRole("button", { name: "回到最新" })).not.toBeInTheDocument();
 });
 
 test("interim subtitle renders in the feed and is replaced by the matching final subtitle", async () => {
@@ -969,7 +1062,8 @@ test("level meter renders a VAD threshold line at the sqrt-scaled RMS position",
   const expected = Math.min(100, Math.sqrt(DEFAULT_SETTINGS.audio.threshold) * 100);
   expect(line).toHaveStyle({ bottom: `${expected}%` });
   expect(line).toHaveAttribute("aria-label", "语音检测阈值");
-  expect(screen.getByText("语音检测阈值")).toBeInTheDocument();
+  expect(screen.getByText(`语音检测阈值 ${Math.round(expected)}%`)).toBeInTheDocument();
+  expect(screen.getByText(`当前 ${levelPercent()}%`)).toBeInTheDocument();
 });
 
 test("feed header keeps the subtitle count without duplicating the running indicator", async () => {

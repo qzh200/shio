@@ -12,6 +12,8 @@ export interface TranscriptItemProps {
   highlight?: boolean;
   /** 提供时在右上角显示复制按钮（历史详情使用；实时流不传）。 */
   onCopy?: () => void;
+  /** 是否显示检测语言标识；相邻行语言未变化时传 false 去重。 */
+  showLang?: boolean;
   /** 翻译失败时提供重试动作（实时流与历史详情共用）。 */
   onRetry?: () => void;
   /** 重试进行中：禁用按钮并标记 `aria-busy`。 */
@@ -25,6 +27,7 @@ export function TranscriptItem({
   onCopy,
   onRetry,
   retrying = false,
+  showLang = true,
 }: TranscriptItemProps) {
   const reducedMotion = useReducedMotion() ?? false;
   const failed = segment.translated === null;
@@ -37,8 +40,8 @@ export function TranscriptItem({
       animate={{ opacity: 1, y: 0 }}
       transition={reducedMotion ? { duration: 0 } : { duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
       className={cn(
-        "virtual-row relative grid grid-cols-[54px_minmax(0,1fr)] gap-4 px-5 py-4 transition-colors sm:grid-cols-[62px_minmax(0,1fr)]",
-        failed ? "bg-destructive/[0.05]" : "hover:bg-[var(--surface-2)]/50",
+        "virtual-row group relative grid grid-cols-[54px_minmax(0,1fr)] gap-4 px-5 py-4 transition-colors sm:grid-cols-[62px_minmax(0,1fr)]",
+        failed ? "bg-destructive/[0.05]" : "hover:bg-[color-mix(in_srgb,var(--surface-2)_50%,transparent)]",
         highlight && "border-l-2 border-l-primary bg-accent-soft/60 hover:bg-accent-soft/60",
         onCopy && "pr-12",
       )}
@@ -49,7 +52,7 @@ export function TranscriptItem({
           size="icon-sm"
           aria-label="复制字幕"
           onClick={onCopy}
-          className="absolute right-3 top-3 text-ink-faint hover:text-ink"
+          className="absolute right-3 top-3 text-ink-faint opacity-100 transition-opacity duration-150 hover:text-ink md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100 md:focus-visible:opacity-100"
         >
           <Copy aria-hidden="true" />
         </Button>
@@ -69,9 +72,9 @@ export function TranscriptItem({
       </div>
 
       <div className="min-w-0 space-y-1.5">
-        {segment.detectedLang || failed ? (
+        {(showLang && segment.detectedLang) || failed ? (
           <div className="flex flex-wrap items-center gap-2">
-            {segment.detectedLang ? (
+            {showLang && segment.detectedLang ? (
               <span className="rounded-md border border-line-strong bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] leading-4 text-ink-muted">
                 {segment.detectedLang.toUpperCase()}
               </span>

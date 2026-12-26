@@ -1,4 +1,5 @@
-import { AudioLines, LoaderCircle, Pause, Play, Square } from "lucide-react";
+import { LoaderCircle, Pause, Play, Square } from "lucide-react";
+import { PHASE_ICONS } from "@/lib/icons";
 import { ACTIVE_PHASES, PHASE_META } from "@/lib/pipeline-status";
 import { ASR_LABELS, TRANSLATION_LABELS } from "@/lib/providers";
 import { cn } from "@/lib/utils";
@@ -65,6 +66,7 @@ export function SessionDeck({
   audio,
 }: SessionDeckProps) {
   const meta = PHASE_META[state.phase];
+  const PhaseIcon = PHASE_ICONS[state.phase];
   const active = running && ACTIVE_PHASES[state.phase];
   const paused = running && state.phase === "paused";
   const controlsLocked = pending !== null || settings === undefined;
@@ -97,7 +99,7 @@ export function SessionDeck({
                 />
               ) : null}
               <span className="relative flex h-11 w-11 items-center justify-center rounded-full border border-line-strong bg-[var(--surface-2)]">
-                <AudioLines
+                <PhaseIcon
                   className={cn("h-5 w-5", running ? "text-primary" : "text-ink-faint")}
                   aria-hidden="true"
                 />
@@ -134,7 +136,7 @@ export function SessionDeck({
               <Button
                 size="lg"
                 className="min-w-[108px] rounded-full"
-                variant="default"
+                variant="outline"
                 onClick={paused ? onResume : onPause}
                 disabled={controlsLocked}
                 aria-busy={pending === "pause" || pending === "resume"}
@@ -151,7 +153,11 @@ export function SessionDeck({
             ) : null}
             <Button
               size="lg"
-              className="min-w-[118px] shrink-0 rounded-full"
+              className={cn(
+                "min-w-[118px] shrink-0 rounded-full",
+                running &&
+                  "hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive-text",
+              )}
               variant={running ? "outline" : "default"}
               onClick={onToggle}
               disabled={controlsLocked}
@@ -188,7 +194,6 @@ export function SessionDeck({
             segmentCount={segmentCount}
             averageLatency={averageLatency}
             elapsedSec={elapsedSec}
-            running={running}
             className="w-full sm:w-[310px] sm:shrink-0"
           />
           <LevelMeter

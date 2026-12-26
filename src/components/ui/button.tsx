@@ -9,9 +9,9 @@ export const buttonVariants = cva(
       variant: {
         default:
           "bg-primary text-primary-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_10px_26px_-12px_var(--accent-glow)] hover:brightness-105",
-        secondary: "bg-[var(--surface-3)] text-ink hover:bg-[var(--surface-3)]/80",
+        secondary: "bg-[var(--surface-3)] text-ink hover:bg-[color-mix(in_srgb,var(--surface-3)_80%,transparent)]",
         outline:
-          "border border-line-strong bg-[var(--surface-2)]/70 text-ink hover:bg-[var(--surface-3)]",
+          "border border-line-strong bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] text-ink hover:bg-[var(--surface-3)]",
         ghost: "text-ink-muted hover:bg-[var(--surface-2)] hover:text-ink",
         destructive:
           "bg-destructive text-destructive-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] hover:brightness-105",
