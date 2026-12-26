@@ -6,7 +6,6 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
-import { History, type LucideIcon } from "lucide-react";
 import { Toaster } from "sonner";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { onSettingsChanged, type UnlistenFn } from "@/lib/api/events";
@@ -14,55 +13,12 @@ import { appInfo } from "@/lib/api/session";
 import { getSettings } from "@/lib/api/settings";
 import { useTheme, type ResolvedTheme } from "@/lib/theme";
 import type { ThemeMode } from "@/types";
-import { TiltCard } from "@/components/glass/TiltCard";
-import { PageHeader } from "@/components/layout/PageHeader";
 import { Sidebar, type PageKey } from "@/components/layout/Sidebar";
-import { Card } from "@/components/ui/card";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { HistoryPage } from "@/features/history/HistoryPage";
 import { LivePage } from "@/features/live/LivePage";
 import { PipelineProvider } from "@/features/live/usePipeline";
 import { SettingsPage } from "@/features/settings/SettingsPage";
-
-interface PageMeta {
-  title: string;
-  description: string;
-  icon: LucideIcon;
-  emptyTitle: string;
-  emptyHint: string;
-}
-
-const PAGE_META: Record<"history", PageMeta> = {
-  history: {
-    title: "历史记录",
-    description: "回看已保存的会话并导出 Markdown。",
-    icon: History,
-    emptyTitle: "历史记录",
-    emptyHint: "完成一次翻译会话后，这里会列出会话摘要、逐行字幕与导出操作。",
-  },
-};
-
-function PlaceholderPage({ page }: { page: "history" }) {
-  const meta = PAGE_META[page];
-  const Icon = meta.icon;
-  return (
-    <div className="flex min-h-full flex-col gap-5">
-      <PageHeader icon={Icon} title={meta.title} description={meta.description} />
-      <TiltCard className="max-w-2xl">
-        <Card className="p-6">
-          <div className="flex items-start gap-4">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-primary/20 bg-primary/10 text-primary">
-              <Icon className="h-5 w-5" />
-            </div>
-            <div className="min-w-0 space-y-1.5">
-              <p className="text-sm font-medium text-foreground">{meta.emptyTitle}</p>
-              <p className="text-sm leading-relaxed text-muted-foreground">{meta.emptyHint}</p>
-            </div>
-          </div>
-        </Card>
-      </TiltCard>
-    </div>
-  );
-}
 
 function MainShell({ themeMode }: { themeMode: ThemeMode }) {
   const [page, setPage] = useState<PageKey>("live");
@@ -97,7 +53,7 @@ function MainShell({ themeMode }: { themeMode: ThemeMode }) {
                 ) : page === "settings" ? (
                   <SettingsPage />
                 ) : (
-                  <PlaceholderPage page="history" />
+                  <HistoryPage />
                 )}
               </motion.section>
             </AnimatePresence>
