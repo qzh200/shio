@@ -1,0 +1,180 @@
+import { act, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { IDLE_PIPELINE_STATE, makeSettings } from "@/test/fixtures";
+import { handleInvoke } from "@/test/tauri";
+import { renderWithProviders } from "@/test/render";
+import type { EngineReadiness, PipelineState, SubtitleSegment } from "@/types";
+import { LivePage } from "./LivePage";
+
+const invokeMock = vi.hoisted(() => vi.fn());
+// vi.hoisted 在静态 import 之前执行，只能用动态 import 复用测试辅助模块。
+const bus = await vi.hoisted(async () => (await import("@/test/tauri")).createEventMocks());
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock, convertFileSrc: (path: string) => `asset://${path}` }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@/lib/api/events", () => bus.api);
+
+const READY: EngineReadiness = {
+  asr: { ready: true, detail: "Whisper 模型已就绪" },
+  translation: { ready: true, detail: "Google 可用" },
+  issues: [],
+};
+
+const RUNNING_STATE: PipelineState = { running: true, sessionId: 1, phase: "listening", error: null };
+
+const SEGMENT: SubtitleSegment = {
+  id: 1,
+  sessionId: 1,
+  tsMs: 1_700_000_000_000,
+  original: "hello",
+  translated: "你好",
+  translatedSecondary: null,
+  detectedLang: "en",
+  targetLang: "zh-CN",
+  speaker: null,
+  durationMs: 900,
+  latencyMs: 200,
+};
+
+function setupInvoke(overrides: Record<string, unknown> = {}) {
+  invokeMock.mockImplementation(
+    handleInvoke({
+      get_settings: makeSettings(),
+      pipeline_state: IDLE_PIPELINE_STATE,
+      last_open_session: null,
+      list_audio_devices: [],
+      list_audio_processes: [],
+      engine_readiness: READY,
+      runtime_stats: { droppedSegments: 0, retryAttempts: 0, cacheHits: 0, cacheMisses: 0, cacheEntries: 0, reconnects: 0, micMuted: false },
+      start_session: RUNNING_STATE,
+      stop_session: IDLE_PIPELINE_STATE,
+      notify_user: undefined,
+      end_open_session: undefined,
+      ...overrides,
+    }),
+  );
+}
+
+beforeEach(() => {
+  invokeMock.mockReset();
+  bus.reset();
+  setupInvoke();
+});
+
+describe("LivePage", () => {
+  it("shows the idle empty state and starts a session", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LivePage />, { pipeline: true });
+
+    expect(await screen.findByText("等待音频")).toBeInTheDocument();
+    expect(screen.getByText("选择音频来源并点击「开始翻译」，识别与译文会实时出现在这里。")).toBeInTheDocument();
+    const startButton = screen.getByRole("button", { name: "开始翻译" });
+    await waitFor(() => expect(startButton).toBeEnabled());
+
+    await user.click(startButton);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_session", { resume: false }));
+    expect(await screen.findByRole("button", { name: "停止翻译" })).toBeInTheDocument();
+    expect(screen.getByText("监听中")).toBeInTheDocument();
+  });
+
+  it("renders subtitle events and interim placeholders", async () => {
+    renderWithProviders(<LivePage />, { pipeline: true });
+    await screen.findByText("等待音频");
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("get_settings"));
+
+    await act(async () => {
+      bus.emit("pipeline-state", RUNNING_STATE);
+      bus.emit("subtitle-interim", { sessionId: 1, interimId: 9, tsMs: Date.now(), original: "hello", detectedLang: "en", durationMs: 300 });
+    });
+    expect(await screen.findByTestId("interim-line-9")).toHaveTextContent("hello");
+    expect(screen.getByText("翻译中…")).toBeInTheDocument();
+
+    await act(async () => {
+      bus.emit("subtitle", SEGMENT);
+    });
+    await waitFor(() => expect(screen.queryByTestId("interim-line-9")).not.toBeInTheDocument());
+    expect(await screen.findByText("你好")).toBeInTheDocument();
+    expect(screen.getByText("hello")).toBeInTheDocument();
+    expect(screen.getByTestId("stat-segments")).toHaveTextContent("1");
+  });
+
+  it("shows the error banner and dropped-segment badge from pipeline events", async () => {
+    renderWithProviders(<LivePage />, { pipeline: true });
+    await screen.findByText("等待音频");
+
+    await act(async () => {
+      bus.emit("pipeline-error", { phase: "翻译", message: "provider failed" });
+      bus.emit("pipeline-dropped", { sessionId: 1, dropped: 3 });
+    });
+    expect(await screen.findByText("翻译出错")).toBeInTheDocument();
+    expect(screen.getByText("provider failed")).toBeInTheDocument();
+    expect(screen.getByTestId("dropped-segments-badge")).toHaveTextContent("已跳过 3 段");
+  });
+
+  it("shows readiness issues and navigates to the matching settings section", async () => {
+    const user = userEvent.setup();
+    const onOpenSettings = vi.fn();
+    setupInvoke({
+      engine_readiness: {
+        asr: { ready: false, detail: "未找到 Whisper 模型" },
+        translation: { ready: true, detail: "Google 可用" },
+        issues: ["语音识别模型未就绪"],
+      },
+    });
+    renderWithProviders(<LivePage onOpenSettings={onOpenSettings} />, { pipeline: true });
+
+    expect(await screen.findByText("开始前请先修复以下配置")).toBeInTheDocument();
+    expect(screen.getByText("语音识别模型未就绪")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "去检查设置" }));
+    expect(onOpenSettings).toHaveBeenCalledWith("asr");
+  });
+
+  it("offers to resume an open session from the backend", async () => {
+    const user = userEvent.setup();
+    setupInvoke({
+      last_open_session: {
+        id: 5,
+        startedAt: "2026-12-25T10:00:00+08:00",
+        endedAt: null,
+        sourceLang: "en",
+        targetLang: "zh-CN",
+        title: null,
+        favorite: false,
+        segmentCount: 2,
+        preview: "上次内容",
+      },
+    });
+    renderWithProviders(<LivePage />, { pipeline: true });
+
+    const banner = await screen.findByTestId("open-session-banner");
+    expect(banner).toHaveTextContent("未命名会话");
+    expect(banner).toHaveTextContent("上次会话尚未结束 · 2 段字幕");
+
+    await user.click(screen.getByRole("button", { name: "继续上次会话" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_session", { resume: true }));
+  });
+
+  it("dismisses an open session banner", async () => {
+    const user = userEvent.setup();
+    setupInvoke({
+      last_open_session: {
+        id: 5,
+        startedAt: "2026-12-25T10:00:00+08:00",
+        endedAt: null,
+        sourceLang: "en",
+        targetLang: "zh-CN",
+        title: "旧会话",
+        favorite: false,
+        segmentCount: 2,
+        preview: "上次内容",
+      },
+    });
+    renderWithProviders(<LivePage />, { pipeline: true });
+
+    await screen.findByTestId("open-session-banner");
+    await user.click(screen.getByRole("button", { name: "结束该会话" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("end_open_session"));
+    await waitFor(() => expect(screen.queryByTestId("open-session-banner")).not.toBeInTheDocument());
+  });
+});

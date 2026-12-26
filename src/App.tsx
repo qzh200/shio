@@ -23,7 +23,7 @@ function AppContent() {
     register(onModelDownload((payload) => {
       queryClient.setQueryData<Record<string, ModelDownloadPayload>>(MODEL_DOWNLOADS_QUERY_KEY, (previous) => ({ ...(previous ?? {}), [payload.name]: payload }));
       if (!payload.done) return;
-      void queryClient.invalidateQueries({ queryKey: ["whisper-models"] });
+      void queryClient.invalidateQueries({ queryKey: ["speech-models"] });
       void queryClient.invalidateQueries({ queryKey: ["engine-readiness"] });
     }), "model-download");
     return () => {

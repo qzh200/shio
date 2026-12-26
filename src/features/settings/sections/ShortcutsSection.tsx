@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { TriangleAlert } from "lucide-react";
 import { shortcutStatus } from "@/lib/api/app";
+import { useI18n } from "@/lib/i18n";
 import { GLOBAL_SHORTCUT_ACTIONS, WINDOW_SHORTCUTS, acceleratorFromEvent, formatAccelerator, validateShortcuts, type ShortcutAction } from "@/lib/shortcuts";
 import type { ShortcutSettings } from "@/types";
 import { Button } from "@/components/ui/button";
@@ -10,13 +11,14 @@ import { usePatchSettings } from "../useSettings";
 export interface ShortcutsSectionProps { value: ShortcutSettings }
 /** 全局快捷键录制/清除/校验 + 窗口内固定快捷键展示。 */
 export function ShortcutsSection({ value }: ShortcutsSectionProps) {
+  const { t } = useI18n();
   const patch = usePatchSettings();
   const [recording, setRecording] = useState<ShortcutAction | null>(null), [validationError, setValidationError] = useState<string | null>(null);
   const statusQuery = useQuery({ queryKey: ["shortcut-status"], queryFn: shortcutStatus });
   const failedShortcuts = (statusQuery.data ?? []).filter((entry) => entry.registered === false && entry.error !== null);
   useEffect(() => { setValidationError(null); }, [value]);
   const applyShortcut = (action: ShortcutAction, accelerator: string): boolean => {
-    const validation = validateShortcuts({ ...value, [action]: accelerator });
+    const validation = validateShortcuts({ ...value, [action]: accelerator }, t);
     if (validation !== null) { setValidationError(validation); return false; }
     setValidationError(null);
     void patch({ general: { shortcuts: { [action]: accelerator } } });
@@ -43,19 +45,19 @@ export function ShortcutsSection({ value }: ShortcutsSectionProps) {
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-1">
-        <span className="pb-1 text-[11px] font-medium text-ink-faint">全局</span>
+        <span className="pb-1 text-[11px] font-medium text-ink-faint">{t("全局")}</span>
         <div className="flex flex-col divide-y divide-line">
           {GLOBAL_SHORTCUT_ACTIONS.map((meta) => {
             const binding = value[meta.action], tokens = formatAccelerator(binding), isRecording = recording === meta.action;
             return (
-              <div key={meta.action} role="group" aria-label={meta.label} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-3 text-[12.5px] first:pt-0 last:pb-0">
-                <div className="min-w-0 space-y-0.5"><p className="text-ink">{meta.label}</p><p className="text-[11px] leading-relaxed text-ink-faint">{meta.description}</p></div>
+              <div key={meta.action} role="group" aria-label={t(meta.label)} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-3 text-[12.5px] first:pt-0 last:pb-0">
+                <div className="min-w-0 space-y-0.5"><p className="text-ink">{t(meta.label)}</p><p className="text-[11px] leading-relaxed text-ink-faint">{t(meta.description)}</p></div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="flex items-center gap-1">{tokens.length > 0 ? tokens.map((token, index) => <Kbd key={`${token}-${index}`}>{token}</Kbd>) : <span className="text-[11.5px] text-ink-faint">未绑定</span>}</span>
-                  <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" aria-pressed={isRecording} onClick={() => setRecording(isRecording ? null : meta.action)}>修改</Button>
-                  <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" disabled={binding.trim() === ""} onClick={() => { applyShortcut(meta.action, ""); if (isRecording) setRecording(null); }}>清除</Button>
+                  <span className="flex items-center gap-1">{tokens.length > 0 ? tokens.map((token, index) => <Kbd key={`${token}-${index}`}>{token}</Kbd>) : <span className="text-[11.5px] text-ink-faint">{t("未绑定")}</span>}</span>
+                  <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" aria-pressed={isRecording} onClick={() => setRecording(isRecording ? null : meta.action)}>{t("修改")}</Button>
+                  <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" disabled={binding.trim() === ""} onClick={() => { applyShortcut(meta.action, ""); if (isRecording) setRecording(null); }}>{t("清除")}</Button>
                 </div>
-                {isRecording ? <p className="w-full text-[11px] font-medium text-primary">请按下新的快捷键，按 Esc 取消</p> : null}
+                {isRecording ? <p className="w-full text-[11px] font-medium text-primary">{t("请按下新的快捷键，按 Esc 取消")}</p> : null}
               </div>
             );
           })}
@@ -63,17 +65,17 @@ export function ShortcutsSection({ value }: ShortcutsSectionProps) {
         {validationError ? <p role="alert" className="mt-2 break-words rounded-xl border border-destructive/25 bg-destructive/[0.07] px-3.5 py-2.5 text-xs text-destructive-text">{validationError}</p> : null}
         {failedShortcuts.length > 0 ? (
           <div role="alert" className="mt-2 rounded-xl border border-warning/25 bg-warning/[0.08] px-3.5 py-2.5 text-xs text-warning-text">
-            <p className="font-medium">部分全局快捷键未生效</p>
-            <ul aria-label="未生效的快捷键" className="mt-1.5 flex flex-col gap-1">
-              {failedShortcuts.map((entry) => <li key={entry.action} className="flex items-start gap-2 leading-relaxed"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>{entry.accelerator} 无法注册，可能已被其他程序占用</span></li>)}
+            <p className="font-medium">{t("部分全局快捷键未生效")}</p>
+            <ul aria-label={t("未生效的快捷键")} className="mt-1.5 flex flex-col gap-1">
+              {failedShortcuts.map((entry) => <li key={entry.action} className="flex items-start gap-2 leading-relaxed"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>{t("{accelerator} 无法注册，可能已被其他程序占用", { accelerator: entry.accelerator })}</span></li>)}
             </ul>
           </div>
         ) : null}
       </div>
       <div className="flex flex-col gap-2 border-t border-line pt-5">
-        <span className="text-[11px] font-medium text-ink-faint">窗口内</span>
+        <span className="text-[11px] font-medium text-ink-faint">{t("窗口内")}</span>
         <dl className="grid gap-x-8 gap-y-2.5 sm:grid-cols-2">
-          {WINDOW_SHORTCUTS.map((shortcut) => <div key={shortcut.keys} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[12.5px]"><dt className="text-ink-muted">{shortcut.label}</dt><dd><Kbd>{shortcut.keys}</Kbd></dd></div>)}
+          {WINDOW_SHORTCUTS.map((shortcut) => <div key={shortcut.keys} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[12.5px]"><dt className="text-ink-muted">{t(shortcut.label)}</dt><dd><Kbd>{shortcut.keys}</Kbd></dd></div>)}
         </dl>
       </div>
     </div>

@@ -10,6 +10,7 @@ export const PHASE_META: Record<PipelinePhase, PhaseMeta> = {
   recognizing: { label: "识别中", dot: "bg-warning" },
   translating: { label: "翻译中", dot: "bg-primary" },
   error: { label: "错误", dot: "bg-destructive" },
+  reconnecting: { label: "重连中", dot: "bg-warning" },
 };
 export const ACTIVE_PHASES: Record<PipelinePhase, boolean> = {
   idle: false,
@@ -18,4 +19,5 @@ export const ACTIVE_PHASES: Record<PipelinePhase, boolean> = {
   recognizing: true,
   translating: true,
   error: false,
+  reconnecting: true,
 };

@@ -2,8 +2,10 @@ import type {
   AudioLevelPayload,
   InterimSubtitle,
   ModelDownloadPayload,
+  PipelineDroppedPayload,
   PipelineErrorPayload,
   PipelineState,
+  RetranslateProgressPayload,
   Settings,
   SubtitleSegment,
   UpdateProgressPayload,
@@ -16,6 +18,9 @@ export const onSubtitle = (cb: (p: SubtitleSegment) => void) => subscribe("subti
 export const onSubtitleInterim = (cb: (p: InterimSubtitle) => void) => subscribe("subtitle-interim", cb);
 export const onPipelineState = (cb: (p: PipelineState) => void) => subscribe("pipeline-state", cb);
 export const onPipelineError = (cb: (p: PipelineErrorPayload) => void) => subscribe("pipeline-error", cb);
+export const onPipelineDropped = (cb: (p: PipelineDroppedPayload) => void) => subscribe("pipeline-dropped", cb);
+export const onRetranslateProgress = (cb: (p: RetranslateProgressPayload) => void) =>
+  subscribe("retranslate-progress", cb);
 export const onAudioLevel = (cb: (p: AudioLevelPayload) => void) => subscribe("audio-level", cb);
 export const onSettingsChanged = (cb: (p: Settings) => void) => subscribe("settings-changed", cb);
 export const onModelDownload = (cb: (p: ModelDownloadPayload) => void) => subscribe("model-download", cb);

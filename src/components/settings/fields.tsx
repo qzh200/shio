@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Eye, EyeOff, LoaderCircle, Trash2, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { ApiKeyField } from "@/types";
 import { Button, type ButtonProps } from "@/components/ui/button";
@@ -74,28 +75,31 @@ export function SwitchRow({ id, label, description, checked, onCheckedChange, di
 export function BusyButton({ icon: Icon, busy, disabled, children, ...props }: ButtonProps & { icon?: LucideIcon; busy?: boolean }) {
   return <Button {...props} disabled={disabled || busy} aria-busy={busy}>{busy ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : Icon ? <Icon aria-hidden="true" /> : null}{children}</Button>;
 }
-export function SecretField({ id, field, inputLabel = "API Key", onCommit, placeholder = "输入新的 API Key", disabled, className }: { id: string; field: ApiKeyField; inputLabel?: string; onCommit: (apiKey: string) => Promise<unknown | null> | void; placeholder?: string; disabled?: boolean; className?: string }) {
+export function SecretField({ id, field, inputLabel = "API Key", onCommit, placeholder, disabled, className }: { id: string; field: ApiKeyField; inputLabel?: string; onCommit: (apiKey: string) => Promise<unknown | null> | void; placeholder?: string; disabled?: boolean; className?: string }) {
+  const { t } = useI18n();
   const statusQuery = useSecretStatus(), clearApiKey = useClearApiKey();
   const [revealed, setRevealed] = useState(false), [clearing, setClearing] = useState(false);
   const configured = statusQuery.data?.[field] ?? false;
   const keyField = useDebouncedText({ value: "", onCommit, trim: true, resetOnCommit: true, allowEmptyCommit: false, disabled });
+  const resolvedPlaceholder = placeholder ?? t("输入新的 API Key");
   const handleClear = async () => {
     if (clearing || !configured) return;
     setClearing(true);
-    try { if (await clearApiKey(field)) toast.success("已清除 API Key"); } finally { setClearing(false); }
+    try { if (await clearApiKey(field)) toast.success(t("已清除 API Key")); } finally { setClearing(false); }
   };
   return (
     <div className={cn("flex flex-col gap-2", className)}>
       <div className="relative">
-        <Input id={id} type={revealed ? "text" : "password"} autoComplete="off" spellCheck={false} placeholder={placeholder} disabled={disabled} value={keyField.text} onChange={(event) => keyField.handleChange(event.target.value)} onFocus={keyField.handleFocus} onBlur={keyField.handleBlur} onKeyDown={keyField.handleKeyDown} className="pr-9" />
-        <button type="button" aria-label={revealed ? `隐藏 ${inputLabel}` : `显示 ${inputLabel}`} aria-pressed={revealed} title={revealed ? "隐藏" : "显示"} disabled={disabled} onClick={() => setRevealed((current) => !current)} className="absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-md text-ink-faint transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70 disabled:pointer-events-none disabled:opacity-50">{revealed ? <EyeOff className="h-3.5 w-3.5" aria-hidden="true" /> : <Eye className="h-3.5 w-3.5" aria-hidden="true" />}</button>
+        <Input id={id} type={revealed ? "text" : "password"} autoComplete="off" spellCheck={false} placeholder={resolvedPlaceholder} disabled={disabled} value={keyField.text} onChange={(event) => keyField.handleChange(event.target.value)} onFocus={keyField.handleFocus} onBlur={keyField.handleBlur} onKeyDown={keyField.handleKeyDown} className="pr-9" />
+        <button type="button" aria-label={t(revealed ? "隐藏 {label}" : "显示 {label}", { label: inputLabel })} aria-pressed={revealed} title={revealed ? t("隐藏") : t("显示")} disabled={disabled} onClick={() => setRevealed((current) => !current)} className="absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-md text-ink-faint transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70 disabled:pointer-events-none disabled:opacity-50">{revealed ? <EyeOff className="h-3.5 w-3.5" aria-hidden="true" /> : <Eye className="h-3.5 w-3.5" aria-hidden="true" />}</button>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2"><span data-configured={configured ? "true" : "false"} className={cn("flex items-center gap-1.5 text-[11.5px]", configured ? "text-success-text" : "text-ink-faint")}><span aria-hidden="true" className={cn("h-1.5 w-1.5 rounded-full", configured ? "bg-success" : "bg-[var(--surface-3)] ring-1 ring-line-strong")} />{statusQuery.isLoading ? "读取密钥状态…" : configured ? "已保存" : "未配置"}</span><BusyButton variant="ghost" size="sm" className="h-7 px-2 text-xs text-ink-muted hover:text-ink" onClick={() => void handleClear()} disabled={disabled || !configured} busy={clearing} icon={Trash2}>清除</BusyButton></div>
+      <div className="flex flex-wrap items-center justify-between gap-2"><span data-configured={configured ? "true" : "false"} className={cn("flex items-center gap-1.5 text-[11.5px]", configured ? "text-success-text" : "text-ink-faint")}><span aria-hidden="true" className={cn("h-1.5 w-1.5 rounded-full", configured ? "bg-success" : "bg-[var(--surface-3)] ring-1 ring-line-strong")} />{statusQuery.isLoading ? t("读取密钥状态…") : configured ? t("已保存") : t("未配置")}</span><BusyButton variant="ghost" size="sm" className="h-7 px-2 text-xs text-ink-muted hover:text-ink" onClick={() => void handleClear()} disabled={disabled || !configured} busy={clearing} icon={Trash2}>{t("清除")}</BusyButton></div>
     </div>
   );
 }
 export function NumberSliderField({ id, label, value, min, max, step, onCommit, unit, decimals, hint, disabled = false, className }: { id?: string; label: string; value: number; min: number; max: number; step: number; onCommit: (value: number) => Promise<unknown> | void; unit?: string; decimals?: number; hint?: string; disabled?: boolean; className?: string }) {
-  const inputId = id ?? useId();
+  const generatedId = useId();
+  const inputId = id ?? generatedId;
   const format = (next: number) => (decimals !== undefined ? String(Number((Number.isFinite(next) ? next : min).toFixed(decimals))) : String(Number.isFinite(next) ? next : min));
   const clamp = (next: number) => { const bounded = Math.min(max, Math.max(min, next)); return decimals !== undefined ? Number(bounded.toFixed(decimals)) : bounded; };
   const [localValue, setLocalValue] = useState(value), [text, setTextState] = useState(() => format(value));
@@ -170,6 +174,40 @@ export function NumberSliderField({ id, label, value, min, max, step, onCommit, 
     </div>
   );
 }
+export function NumberField({ id, label, value, min, max, step = 1, onCommit, unit, hint, disabled = false, className }: { id?: string; label: string; value: number; min: number; max: number; step?: number; onCommit: (value: number) => Promise<unknown> | void; unit?: string; hint?: string; disabled?: boolean; className?: string }) {
+  const generatedId = useId();
+  const inputId = id ?? generatedId;
+  const [text, setText] = useState(() => String(value));
+  const editingRef = useRef(false), skipBlurRef = useRef(false);
+  useEffect(() => { if (!editingRef.current) setText(String(value)); }, [value]);
+  const commit = () => {
+    editingRef.current = false;
+    const parsed = Number.parseFloat(text);
+    const bounded = Math.min(max, Math.max(min, Number.isFinite(parsed) ? parsed : value));
+    const next = Number.isInteger(step) ? Math.round(bounded) : bounded;
+    setText(String(next));
+    if (!disabled && next !== value) void onCommit(next);
+  };
+  return (
+    <div className={cn("flex flex-col gap-2", className)}>
+      <Label htmlFor={inputId}>{label}</Label>
+      <div className="flex items-center gap-2">
+        <Input id={inputId} type="number" inputMode="numeric" aria-label={label} min={min} max={max} step={step} disabled={disabled} value={text}
+          onChange={(event) => { editingRef.current = true; setText(event.target.value); }}
+          onFocus={() => { editingRef.current = true; }}
+          onBlur={() => { if (skipBlurRef.current) { skipBlurRef.current = false; editingRef.current = false; return; } commit(); }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
+            else if (event.key === "Escape") { skipBlurRef.current = true; setText(String(value)); event.currentTarget.blur(); }
+          }}
+          className="h-8 w-28 px-2 text-right font-mono text-[12px] tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
+        {unit ? <span className="text-[11px] text-ink-faint">{unit}</span> : null}
+      </div>
+      {hint ? <p className="text-[11px] leading-relaxed text-ink-faint">{hint}</p> : null}
+    </div>
+  );
+}
 export function Field({ id, label, className, children }: { id: string; label: string; className?: string; children: ReactNode }) {
   return <div className={cn("flex flex-col gap-2", className)}><Label htmlFor={id}>{label}</Label>{children}</div>;
 }
@@ -186,12 +224,13 @@ export function SubHeading({ children }: { children: ReactNode }) {
   return <span className="text-xs font-medium text-ink-muted">{children}</span>;
 }
 export function ConfirmDialog({ open, title, description, confirmLabel, icon: Icon, busy, disabled, error, onCancel, onConfirm }: { open: boolean; title: string; description: ReactNode; confirmLabel: string; icon: LucideIcon; busy: boolean; disabled?: boolean; error?: string | null; onCancel: () => void; onConfirm: () => Promise<void> | void }) {
+  const { t } = useI18n();
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onCancel(); }}>
       <DialogContent>
         <DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>{description}</DialogDescription></DialogHeader>
         {error ? <p role="alert" className="break-words text-xs text-destructive-text">{error}</p> : null}
-        <DialogFooter><Button variant="outline" size="sm" onClick={onCancel} disabled={busy}>取消</Button><Button variant="destructive" size="sm" onClick={() => void onConfirm()} disabled={busy || disabled} aria-busy={busy}>{busy ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Icon aria-hidden="true" />}{confirmLabel}</Button></DialogFooter>
+        <DialogFooter><Button variant="outline" size="sm" onClick={onCancel} disabled={busy}>{t("取消")}</Button><Button variant="destructive" size="sm" onClick={() => void onConfirm()} disabled={busy || disabled} aria-busy={busy}>{busy ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Icon aria-hidden="true" />}{confirmLabel}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   );

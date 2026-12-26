@@ -1,16 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
-import { LoaderCircle, RefreshCw } from "lucide-react";
-import { toErrorMessage } from "@/lib/api/errors";
-import { listAudioDevices } from "@/lib/api/session";
 import { AUDIO_SOURCE_OPTIONS } from "@/lib/icons";
+import { useI18n } from "@/lib/i18n";
 import type { AudioSettings, AudioSourceKind } from "@/types";
-import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { NumberSliderField } from "@/components/settings/fields";
+import { NumberSliderField, SwitchRow } from "@/components/settings/fields";
 import { SegmentedField } from "@/components/settings/SegmentedField";
+import { AudioDeviceSelect, AudioProcessSelect } from "@/components/settings/AudioSourceFields";
 import { usePatchSettings } from "../useSettings";
-const DEFAULT_DEVICE_VALUE = "default";
 const VAD_FIELDS: ReadonlyArray<{ key: "silenceMs" | "minSpeechMs" | "maxSegmentMs" | "threshold"; label: string; min: number; max: number; step: number; unit?: string; decimals?: number; hint: string }> = [
   { key: "silenceMs", label: "静音结束时长", min: 150, max: 3000, step: 50, unit: "ms", hint: "静音持续超过该时长后，判定一段语音结束。" },
   { key: "minSpeechMs", label: "最短语音时长", min: 100, max: 3000, step: 50, unit: "ms", hint: "短于该时长的语音片段会被忽略，用于过滤噪声。" },
@@ -18,38 +12,35 @@ const VAD_FIELDS: ReadonlyArray<{ key: "silenceMs" | "minSpeechMs" | "maxSegment
   { key: "threshold", label: "语音检测阈值", min: 0.001, max: 0.2, step: 0.001, decimals: 3, hint: "音量低于该阈值视为静音；环境噪声较大时可适当调高。" },
 ];
 export interface AudioSectionProps { value: AudioSettings }
+/** 音频输入与语音分段配置：系统声音 / 麦克风 / 混音 / 指定应用，修改自动保存。 */
 export function AudioSection({ value }: AudioSectionProps) {
+  const { t } = useI18n();
   const patch = usePatchSettings();
-  const devicesQuery = useQuery({ queryKey: ["audio-devices", value.source], queryFn: () => listAudioDevices(value.source) });
-  const devices = devicesQuery.data ?? [];
-  const configuredMissing = value.deviceId !== null && !devicesQuery.isLoading && !devicesQuery.isError && !devices.some((device) => device.id === value.deviceId);
-  const handleSourceChange = (source: AudioSourceKind) => void patch({ audio: { source, deviceId: null } });
-  const handleDeviceChange = (next: string) => {
-    const deviceId = next === DEFAULT_DEVICE_VALUE ? null : next;
-    if (deviceId !== value.deviceId) void patch({ audio: { deviceId } });
-  };
+  const handleSourceChange = (source: AudioSourceKind) => { if (source !== value.source) void patch({ audio: { source, deviceId: null } }); };
   return (
     <div className="flex flex-col gap-5">
       <div className="grid gap-4 sm:grid-cols-2">
-        <SegmentedField label="音频来源" labelId="settings-audio-source-label" value={value.source} options={AUDIO_SOURCE_OPTIONS} onChange={handleSourceChange} />
-        <div className="flex flex-col gap-2">
-          <Label htmlFor="settings-audio-device">输入设备</Label>
-          <Select value={value.deviceId ?? DEFAULT_DEVICE_VALUE} disabled={devicesQuery.isLoading || devicesQuery.isError} onValueChange={handleDeviceChange}>
-            <SelectTrigger id="settings-audio-device" aria-label="输入设备"><SelectValue placeholder="选择输入设备" /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value={DEFAULT_DEVICE_VALUE}>系统默认设备</SelectItem>
-              {configuredMissing && value.deviceId ? <SelectItem value={value.deviceId} disabled>原设备不可用</SelectItem> : null}
-              {devices.map((device) => <SelectItem key={device.id} value={device.id}>{device.name}{device.isDefault ? "（默认）" : ""}</SelectItem>)}
-            </SelectContent>
-          </Select>
-          {devicesQuery.isLoading ? <p className="flex items-center gap-1.5 text-[11.5px] text-ink-faint"><LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />正在读取音频设备…</p> : devicesQuery.isError ? (
-            <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-destructive-text"><span>读取音频设备失败：{toErrorMessage(devicesQuery.error)}</span><Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => void devicesQuery.refetch()}><RefreshCw aria-hidden="true" />重试</Button></div>
-          ) : devices.length === 0 ? <p className="text-[11.5px] text-ink-faint">未检测到可用设备，将使用系统默认设备。</p> : null}
-        </div>
+        <SegmentedField label={t("音频来源")} labelId="settings-audio-source-label" value={value.source} options={AUDIO_SOURCE_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} onChange={handleSourceChange} className="sm:col-span-2" />
+        {value.source === "mix" ? (
+          <>
+            <AudioDeviceSelect id="settings-audio-device" label={t("系统声音设备")} kind="loopback" value={value.deviceId} onChange={(deviceId) => void patch({ audio: { deviceId } })} />
+            <AudioDeviceSelect id="settings-audio-mic-device" label={t("麦克风设备")} kind="microphone" value={value.micDeviceId} onChange={(micDeviceId) => void patch({ audio: { micDeviceId } })} />
+            <NumberSliderField className="sm:col-span-2" label={t("麦克风增益")} value={value.micGain} min={0} max={2} step={0.05} decimals={2} hint={t("0 表示静音麦克风，1 为原始音量，最大可放大到 2 倍。")} onCommit={(micGain) => void patch({ audio: { micGain } })} />
+          </>
+        ) : value.source === "process" ? (
+          <AudioProcessSelect id="settings-audio-process" label={t("目标应用")} value={value.processName} onChange={(processName) => void patch({ audio: { processName } })} />
+        ) : (
+          <AudioDeviceSelect id="settings-audio-device" label={t("输入设备")} kind={value.source} value={value.deviceId} onChange={(deviceId) => void patch({ audio: { deviceId } })} />
+        )}
       </div>
       <div className="grid gap-x-8 gap-y-5 border-t border-line pt-5 sm:grid-cols-2">
-        {VAD_FIELDS.map((field) => <NumberSliderField key={field.key} label={field.label} value={value[field.key]} min={field.min} max={field.max} step={field.step} unit={field.unit} decimals={field.decimals} hint={field.hint} onCommit={(next) => void patch({ audio: { [field.key]: next } as Partial<AudioSettings> })} />)}
+        <SwitchRow id="settings-audio-auto-reconnect" label={t("自动重连")} description={t("音频采集中断时自动重试连接，最多尝试约 10 次。")} checked={value.autoReconnect} onCheckedChange={(autoReconnect) => void patch({ audio: { autoReconnect } })} />
+        <NumberSliderField label={t("分段队列容量")} value={value.queueCapacity} min={2} max={32} step={1} unit={t("段")} hint={t("采集与识别之间的缓冲队列长度；溢出时会丢弃最旧的音频分段。")} onCommit={(queueCapacity) => void patch({ audio: { queueCapacity } })} />
       </div>
+      <div className="grid gap-x-8 gap-y-5 border-t border-line pt-5 sm:grid-cols-2">
+        {VAD_FIELDS.map((field) => <NumberSliderField key={field.key} label={t(field.label)} value={value[field.key]} min={field.min} max={field.max} step={field.step} unit={field.unit} decimals={field.decimals} hint={t(field.hint)} onCommit={(next) => void patch({ audio: { [field.key]: next } as Partial<AudioSettings> })} />)}
+      </div>
+      <p className="border-t border-line pt-5 text-[11.5px] leading-relaxed text-ink-faint">{t("音频来源与分段参数在运行中修改即时生效（音频来源切换仍会重启会话）。")}</p>
     </div>
   );
 }

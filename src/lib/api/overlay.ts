@@ -9,3 +9,7 @@ export const setOverlayClickThrough = (enabled: boolean) =>
 export const resetOverlayPosition = () => invoke<Settings>("reset_overlay_position");
 export const setOverlayPreset = (preset: OverlayPreset) => invoke<Settings>("set_overlay_preset", { preset });
 export const toggleOverlayShowOriginal = () => invoke<Settings>("toggle_overlay_show_original");
+export const toggleOverlayShowTranslation = () => invoke<Settings>("toggle_overlay_show_translation");
+export const notifyUser = (title: string, body: string) => invoke<void>("notify_user", { title, body });
+export const cycleTargetLanguage = () => invoke<Settings>("cycle_target_language");
+export const cycleScenePreset = () => invoke<Settings>("cycle_scene_preset");

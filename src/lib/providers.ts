@@ -2,6 +2,7 @@ import type { AsrProviderKind, TranslationProviderKind } from "@/types";
 export const ASR_LABELS: Record<AsrProviderKind, string> = {
   whisper_local: "本地 Whisper",
   openai: "OpenAI 兼容",
+  sherpa: "Sherpa 流式",
 };
 export const TRANSLATION_LABELS: Record<TranslationProviderKind, string> = {
   google: "Google 翻译",

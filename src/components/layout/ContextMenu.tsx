@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { LucideIcon } from "lucide-react";
+import { useI18n } from "@/lib/i18n";
 export interface ContextMenuItem {
   label: string;
   icon?: LucideIcon;
@@ -19,6 +20,7 @@ export function useContextMenu() {
 }
 /** 自定义右键菜单：固定在视口内、自动避让边缘，点击外部或按 Esc 关闭。 */
 export function ContextMenu({ state, onClose }: { state: ContextMenuState | null; onClose: () => void }) {
+  const { t } = useI18n();
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   useLayoutEffect(() => {
@@ -48,7 +50,7 @@ export function ContextMenu({ state, onClose }: { state: ContextMenuState | null
   if (!state) return null;
   const left = pos?.left ?? state.x, top = pos?.top ?? state.y;
   return (
-    <div ref={ref} role="menu" aria-label="右键菜单" style={{ left, top }} className="fixed z-[100] min-w-[176px] max-w-[260px] rounded-lg border border-line-strong bg-[var(--surface-1)] p-1 text-xs text-ink shadow-lift">
+    <div ref={ref} role="menu" aria-label={t("右键菜单")} style={{ left, top }} className="fixed z-[100] min-w-[176px] max-w-[260px] rounded-lg border border-line-strong bg-[var(--surface-1)] p-1 text-xs text-ink shadow-lift">
       {state.items.map((item, index) => item.separator ? (
         <div key={`separator-${index}`} role="separator" className="my-1 h-px bg-line" />
       ) : (

@@ -1,15 +1,17 @@
-export type PageKey = "live" | "history" | "settings";
+export type PageKey = "live" | "history" | "stats" | "settings";
 export interface PageMeta {
   key: PageKey;
   label: string;
   shortcut: string;
+  description?: string;
 }
 export const PAGES: ReadonlyArray<PageMeta> = [
   { key: "live", label: "实时翻译", shortcut: "1" },
   { key: "history", label: "历史记录", shortcut: "2" },
   { key: "settings", label: "设置", shortcut: "3" },
+  { key: "stats", label: "统计", shortcut: "4", description: "用量与会话统计" },
 ];
-export const SHORTCUT_PAGES: Record<string, PageKey> = { "1": "live", "2": "history", "3": "settings" };
+export const SHORTCUT_PAGES: Record<string, PageKey> = { "1": "live", "2": "history", "3": "settings", "4": "stats" };
 export function isPageKey(value: string): value is PageKey {
   return PAGES.some((page) => page.key === value);
 }
@@ -47,6 +49,7 @@ export function isSettingsSectionId(value: string): value is SettingsSectionId {
 export type Route =
   | { page: "live" }
   | { page: "history" }
+  | { page: "stats" }
   | { page: "settings"; section: SettingsSectionId };
 export function routeTitle(route: Route): string {
   return PAGES.find((page) => page.key === route.page)?.label ?? "";

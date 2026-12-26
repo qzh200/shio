@@ -1,3 +1,4 @@
+import { formatDateTime as formatDateTimeLocalized, type Locale } from "@/lib/i18n";
 const pad = (value: number) => String(value).padStart(2, "0");
 export function formatClock(tsMs: number): string {
   const date = new Date(tsMs);
@@ -5,10 +6,8 @@ export function formatClock(tsMs: number): string {
     ? "--:--:--"
     : `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
-export function formatDateTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value || "未知时间";
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+export function formatDateTime(value: string, locale: Locale = "zh"): string {
+  return formatDateTimeLocalized(locale, value);
 }
 export function formatElapsed(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));

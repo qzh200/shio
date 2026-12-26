@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { onAudioLevel, onPipelineState, onSettingsChanged, onSubtitle, onSubtitleInterim, type UnlistenFn } from "@/lib/api/events";
 import { toErrorMessage } from "@/lib/api/errors";
-import { hideOverlay, showMainWindow, toggleOverlayShowOriginal } from "@/lib/api/overlay";
+import { hideOverlay, showMainWindow, toggleOverlayShowOriginal, toggleOverlayShowTranslation } from "@/lib/api/overlay";
 import { getPipelineState, startSession, stopSession } from "@/lib/api/session";
 import { getSettings, patchSettings } from "@/lib/api/settings";
 import type { InterimSubtitle, OverlaySettings, PipelineState, Settings, SubtitleSegment } from "@/types";
@@ -76,8 +76,11 @@ export function useOverlay() {
   const toggleShowOriginal = useCallback(() => {
     patchQueueRef.current = patchQueueRef.current.then(() => run(async () => setSettings(await toggleOverlayShowOriginal())));
   }, [run]);
+  const toggleShowTranslation = useCallback(() => {
+    patchQueueRef.current = patchQueueRef.current.then(() => run(async () => setSettings(await toggleOverlayShowTranslation())));
+  }, [run]);
   const patchOverlay = useCallback((patch: Partial<OverlaySettings>) => {
     patchQueueRef.current = patchQueueRef.current.then(() => run(async () => setSettings(await patchSettings({ overlay: patch }))));
   }, [run]);
-  return { settings, lines, interim, state, level, start, stop, hide, openMain, toggleShowOriginal, patchOverlay };
+  return { settings, lines, interim, state, level, start, stop, hide, openMain, toggleShowOriginal, toggleShowTranslation, patchOverlay };
 }
