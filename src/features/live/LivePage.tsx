@@ -104,6 +104,7 @@ export function LivePage() {
     error,
     segmentCount,
     averageLatency,
+    elapsedSec,
     start,
     stop,
     clearError,
@@ -271,6 +272,7 @@ export function LivePage() {
             <SessionStats
               segmentCount={segmentCount}
               averageLatency={averageLatency}
+              elapsedSec={elapsedSec}
               running={running}
             />
           </Card>

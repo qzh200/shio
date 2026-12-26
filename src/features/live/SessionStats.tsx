@@ -1,4 +1,3 @@
-import { useEffect, useRef, useState } from "react";
 import { Gauge } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -7,6 +6,8 @@ export interface SessionStatsProps {
   segmentCount: number;
   /** 当前会话全部字幕的平均延迟（毫秒），无字幕时为 null。 */
   averageLatency: number | null;
+  /** 会话已持续秒数（由 Provider 内的会话时钟维护，跨页面切换保持连续）。 */
+  elapsedSec: number;
   running: boolean;
   className?: string;
 }
@@ -21,21 +22,10 @@ function formatElapsed(totalSeconds: number): string {
 export function SessionStats({
   segmentCount,
   averageLatency,
+  elapsedSec,
   running,
   className,
 }: SessionStatsProps) {
-  const [elapsedSec, setElapsedSec] = useState(0);
-  const wasRunningRef = useRef(false);
-
-  useEffect(() => {
-    const wasRunning = wasRunningRef.current;
-    wasRunningRef.current = running;
-    if (!running) return;
-    if (!wasRunning) setElapsedSec(0);
-    const timer = window.setInterval(() => setElapsedSec((prev) => prev + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, [running]);
-
   return (
     <div className={cn("flex flex-col gap-3", className)}>
       <div className="flex items-center gap-2.5">

@@ -43,6 +43,10 @@ export interface UsePipelineResult {
   segmentCount: number;
   /** 当前会话全部字幕的平均延迟（毫秒），无字幕时为 null。 */
   averageLatency: number | null;
+  /** 当前运行会话的开始时间戳（毫秒）；未运行时为 null。 */
+  sessionStartedAt: number | null;
+  /** 当前（或刚结束的）会话已持续秒数；新会话开始时归零，停止后保持最终值。 */
+  elapsedSec: number;
   start: () => Promise<void>;
   stop: () => Promise<void>;
   clearError: () => void;
@@ -63,10 +67,40 @@ function usePipelineState(): UsePipelineResult {
   const [state, setState] = useState<PipelineState>(IDLE_STATE);
   const [subtitles, setSubtitles] = useState<SubtitleSegment[]>([]);
   const [totals, setTotals] = useState<SessionTotals>(EMPTY_TOTALS);
+  const [sessionStartedAt, setSessionStartedAt] = useState<number | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [level, setLevel] = useState(0);
   const [error, setError] = useState<PipelineErrorPayload | null>(null);
   const receivedStateRef = useRef(false);
   const runningRef = useRef(false);
+  const sessionClockRef = useRef<{ sessionId: number | null; startedAt: number } | null>(null);
+
+  // 会话时钟保存在 Provider 内：切换页面导致 LivePage 卸载后计时仍持续，
+  // 切回时从原开始时间继续，而不是重新从 00:00 开始。
+  const syncSession = useCallback((next: PipelineState) => {
+    if (!next.running) {
+      sessionClockRef.current = null;
+      setSessionStartedAt(null);
+      return;
+    }
+    const current = sessionClockRef.current;
+    if (current === null || current.sessionId !== next.sessionId) {
+      const startedAt = Date.now();
+      sessionClockRef.current = { sessionId: next.sessionId, startedAt };
+      setSessionStartedAt(startedAt);
+      setElapsedSec(0);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (sessionStartedAt === null) return;
+    const update = () => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - sessionStartedAt) / 1000)));
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [sessionStartedAt]);
 
   useEffect(() => {
     let disposed = false;
@@ -99,6 +133,7 @@ function usePipelineState(): UsePipelineResult {
       onPipelineState((next) => {
         receivedStateRef.current = true;
         runningRef.current = next.running;
+        syncSession(next);
         setState(next);
         if (!next.running) setLevel(0);
       }),
@@ -120,6 +155,7 @@ function usePipelineState(): UsePipelineResult {
       .then((current) => {
         if (disposed || receivedStateRef.current) return;
         runningRef.current = current.running;
+        syncSession(current);
         setState(current);
         if (!current.running) setLevel(0);
       })
@@ -132,26 +168,30 @@ function usePipelineState(): UsePipelineResult {
       disposed = true;
       for (const unlisten of unlisteners) unlisten();
     };
-  }, []);
+  }, [syncSession]);
 
   const start = useCallback(async () => {
     const next = await startSession();
     receivedStateRef.current = true;
     runningRef.current = next.running;
+    // 新会话强制重置时钟（即使后端复用了会话 id）。
+    sessionClockRef.current = null;
+    syncSession(next);
     setSubtitles([]);
     setTotals(EMPTY_TOTALS);
     setLevel(0);
     setError(null);
     setState(next);
-  }, []);
+  }, [syncSession]);
 
   const stop = useCallback(async () => {
     const next = await stopSession();
     receivedStateRef.current = true;
     runningRef.current = next.running;
+    syncSession(next);
     setState(next);
     setLevel(0);
-  }, []);
+  }, [syncSession]);
 
   const clearError = useCallback(() => setError(null), []);
 
@@ -165,6 +205,8 @@ function usePipelineState(): UsePipelineResult {
       totals.segmentCount === 0
         ? null
         : Math.round(totals.totalLatencyMs / totals.segmentCount),
+    sessionStartedAt,
+    elapsedSec,
     start,
     stop,
     clearError,

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -514,6 +514,45 @@ test("keeps subtitles and session totals across page switches", async () => {
   const feed = screen.getByRole("log", { name: "字幕流" });
   expect(within(feed).getByText("page one")).toBeInTheDocument();
   expect(within(feed).getByText("hidden page")).toBeInTheDocument();
+});
+
+test("session elapsed time continues across page switches mid-session", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 25, 12, 0, 0));
+  try {
+    renderWithProviders(<LiveShellHarness />);
+
+    await emitState(RUNNING_STATE);
+    expect(screen.getByTestId("stat-duration")).toHaveTextContent("00:00");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(screen.getByTestId("stat-duration")).toHaveTextContent("00:02");
+
+    fireEvent.click(screen.getByRole("button", { name: "切换页面" }));
+    expect(screen.getByText("设置页占位")).toBeInTheDocument();
+
+    // 页面隐藏期间 Provider 内的会话时钟继续计时。
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "切换页面" }));
+    expect(screen.getByTestId("stat-duration")).toHaveTextContent("00:05");
+
+    // 停止后保留最终时长，新会话重新从 00:00 计时。
+    await emitState(IDLE_STATE);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(screen.getByTestId("stat-duration")).toHaveTextContent("00:05");
+
+    await emitState(RUNNING_STATE);
+    expect(screen.getByTestId("stat-duration")).toHaveTextContent("00:00");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("subscribes to pipeline events on mount and unlistens on unmount", async () => {
