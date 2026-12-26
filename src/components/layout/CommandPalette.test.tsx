@@ -11,18 +11,21 @@ import {
   toggleOverlay,
   toggleOverlayShowOriginal,
 } from "@/lib/api/overlay";
-import { getSettings, saveSettings } from "@/lib/api/settings";
+import { checkUpdate, exportDiagnostics } from "@/lib/api/app";
+import { getSettings, patchSettings } from "@/lib/api/settings";
 import {
   getPipelineState,
+  openDataDir,
   pauseSession,
   resumeSession,
   startSession,
   stopSession,
 } from "@/lib/api/session";
 import type { PageKey } from "@/lib/navigation";
-import type { PipelineState, Settings } from "@/types";
+import type { PipelineState, Settings, SettingsPatch } from "@/types";
 
 vi.mock("@/lib/api/events", () => ({
+  onNavigate: vi.fn(() => Promise.resolve(vi.fn())),
   onSettingsChanged: vi.fn(() => Promise.resolve(vi.fn())),
   onModelDownload: vi.fn(() => Promise.resolve(vi.fn())),
   onSubtitle: vi.fn(() => Promise.resolve(vi.fn())),
@@ -30,6 +33,7 @@ vi.mock("@/lib/api/events", () => ({
   onPipelineState: vi.fn(() => Promise.resolve(vi.fn())),
   onPipelineError: vi.fn(() => Promise.resolve(vi.fn())),
   onAudioLevel: vi.fn(() => Promise.resolve(vi.fn())),
+  onUpdateProgress: vi.fn(() => Promise.resolve(vi.fn())),
 }));
 
 vi.mock("@/lib/api/session", () => ({
@@ -47,8 +51,21 @@ vi.mock("@/lib/api/session", () => ({
 
 vi.mock("@/lib/api/settings", () => ({
   getSettings: vi.fn(),
-  saveSettings: vi.fn(),
+  patchSettings: vi.fn(),
   resetSettings: vi.fn(),
+  resetSettingsSection: vi.fn(),
+  secretStatus: vi.fn(),
+  clearApiKey: vi.fn(),
+}));
+
+vi.mock("@/lib/api/app", () => ({
+  shortcutStatus: vi.fn(),
+  checkUpdate: vi.fn(),
+  installUpdate: vi.fn(),
+  exportDiagnostics: vi.fn(),
+  dataStats: vi.fn(),
+  openLogsDir: vi.fn(),
+  UPDATE_INFO_QUERY_KEY: ["update-info"],
 }));
 
 vi.mock("@/lib/api/overlay", () => ({
@@ -221,9 +238,20 @@ beforeEach(() => {
   vi.mocked(pauseSession).mockReset().mockResolvedValue(PAUSED_STATE);
   vi.mocked(resumeSession).mockReset().mockResolvedValue(RUNNING_STATE);
   vi.mocked(getSettings).mockReset().mockResolvedValue(buildSettings());
-  vi.mocked(saveSettings)
+  vi.mocked(patchSettings)
     .mockReset()
-    .mockImplementation(async (next) => next);
+    .mockImplementation(async (patch: SettingsPatch): Promise<Settings> => {
+      const base = buildSettings();
+      return {
+        ...base,
+        audio: { ...base.audio, ...(patch.audio ?? {}) },
+        overlay: { ...base.overlay, ...(patch.overlay ?? {}) },
+        general: { ...base.general, ...(patch.general ?? {}) } as Settings["general"],
+      };
+    });
+  vi.mocked(checkUpdate).mockReset().mockResolvedValue(null);
+  vi.mocked(openDataDir).mockReset().mockResolvedValue(undefined);
+  vi.mocked(exportDiagnostics).mockReset().mockResolvedValue(null);
   vi.mocked(toggleOverlay).mockReset().mockResolvedValue(undefined);
   vi.mocked(setOverlayClickThrough)
     .mockReset()
@@ -263,7 +291,7 @@ afterEach(() => {
   window.localStorage.removeItem("shio.palette.mru");
 });
 
-test("microphone command saves audio source with cleared device and updates cache", async () => {
+test("microphone command patches audio source with cleared device and updates cache", async () => {
   const settings = buildSettings();
   settings.audio.deviceId = "spk-1";
   await renderPalette(settings);
@@ -271,10 +299,10 @@ test("microphone command saves audio source with cleared device and updates cach
 
   await runCommand(user, "麦克风", /音频来源：麦克风/);
 
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  const next = vi.mocked(saveSettings).mock.calls[0][0];
-  expect(next.audio.source).toBe("microphone");
-  expect(next.audio.deviceId).toBeNull();
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(patchSettings).mock.calls[0][0]).toEqual({
+    audio: { source: "microphone", deviceId: null },
+  });
   expect(queryClient?.getQueryData<Settings>(["settings"])?.audio.source).toBe("microphone");
   await waitFor(() =>
     expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("麦克风")),
@@ -294,7 +322,7 @@ test("audio source command refuses to switch while session is running", async ()
   await waitFor(() =>
     expect(toast.error).toHaveBeenCalledWith("会话进行中，请先停止再切换音频来源"),
   );
-  expect(saveSettings).not.toHaveBeenCalled();
+  expect(patchSettings).not.toHaveBeenCalled();
 });
 
 test("click-through command uses returned settings and updates cache", async () => {
@@ -314,14 +342,15 @@ test("click-through command uses returned settings and updates cache", async () 
   );
 });
 
-test("lock command toggles overlay locked through saveSettings", async () => {
+test("lock command toggles overlay locked through patch", async () => {
   await renderPalette();
   const user = userEvent.setup();
 
   await runCommand(user, "锁定悬浮窗", /锁定悬浮窗位置/);
 
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  expect(vi.mocked(saveSettings).mock.calls[0][0].overlay.locked).toBe(true);
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(patchSettings).mock.calls[0][0]).toEqual({ overlay: { locked: true } });
+  expect(queryClient?.getQueryData<Settings>(["settings"])?.overlay.locked).toBe(true);
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已锁定悬浮窗位置"));
 });
 
@@ -333,8 +362,9 @@ test("lock command offers unlock label when overlay is already locked", async ()
 
   await runCommand(user, "解锁悬浮窗", /解锁悬浮窗位置/);
 
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  expect(vi.mocked(saveSettings).mock.calls[0][0].overlay.locked).toBe(false);
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(patchSettings).mock.calls[0][0]).toEqual({ overlay: { locked: false } });
+  expect(queryClient?.getQueryData<Settings>(["settings"])?.overlay.locked).toBe(false);
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已解锁悬浮窗位置"));
 });
 
@@ -359,7 +389,9 @@ test("settings jump commands navigate to their sections", async () => {
     ["打开语音识别设置", /打开语音识别设置/, "asr"],
     ["打开翻译服务设置", /打开翻译服务设置/, "translation"],
     ["打开悬浮窗设置", /打开悬浮窗设置/, "overlay"],
-    ["打开通用设置", /打开通用设置/, "general"],
+    ["打开外观与行为设置", /打开外观与行为设置/, "appearance"],
+    ["打开快捷键设置", /打开快捷键设置/, "shortcuts"],
+    ["打开数据与关于设置", /打开数据与关于设置/, "about"],
   ];
 
   for (let index = 0; index < jumps.length; index += 1) {
@@ -533,6 +565,9 @@ test("executing a command records MRU and restores it on reopen", async () => {
   const user = userEvent.setup();
 
   await runCommand(user, "浅色", /主题：浅色/);
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({ general: { theme: "light" } }),
+  );
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("外观已切换：浅色"));
   expect(JSON.parse(window.localStorage.getItem("shio.palette.mru") ?? "[]")).toEqual([
     "theme-light",
@@ -549,4 +584,82 @@ test("executing a command records MRU and restores it on reopen", async () => {
   expect(screen.getByText("最近使用")).toBeInTheDocument();
   const options = await screen.findAllByRole("option");
   expect(options[0]).toHaveTextContent("主题：浅色");
+});
+
+test("check update command reports latest, available, and failure", async () => {
+  await renderPalette();
+  const user = userEvent.setup();
+
+  vi.mocked(checkUpdate).mockResolvedValueOnce(null);
+  await runCommand(user, "检查更新", /检查更新/);
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已是最新版本"));
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  vi.mocked(checkUpdate).mockResolvedValueOnce({
+    version: "0.3.0",
+    currentVersion: "0.2.0",
+    date: null,
+    body: null,
+  });
+  await runCommand(user, "检查更新", /检查更新/);
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("发现新版本 v0.3.0"));
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  vi.mocked(checkUpdate).mockRejectedValueOnce(new Error("network down"));
+  await runCommand(user, "检查更新", /检查更新/);
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("检查更新失败")),
+  );
+});
+
+test("open data dir command opens directory and reports failure", async () => {
+  await renderPalette();
+  const user = userEvent.setup();
+
+  await runCommand(user, "打开数据目录", /打开数据目录/);
+  await waitFor(() => expect(openDataDir).toHaveBeenCalledTimes(1));
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  vi.mocked(openDataDir).mockRejectedValueOnce(new Error("denied"));
+  await runCommand(user, "打开数据目录", /打开数据目录/);
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("打开数据目录失败")),
+  );
+});
+
+test("export diagnostics command reports path, cancel, and failure", async () => {
+  await renderPalette();
+  const user = userEvent.setup();
+
+  vi.mocked(exportDiagnostics).mockResolvedValueOnce("C:\\Shio\\diagnostics.json");
+  await runCommand(user, "导出诊断信息", /导出诊断信息/);
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith(
+      "诊断信息已导出至 C:\\Shio\\diagnostics.json",
+    ),
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  vi.mocked(exportDiagnostics).mockResolvedValueOnce(null);
+  await runCommand(user, "导出诊断信息", /导出诊断信息/);
+  await waitFor(() =>
+    expect(toast.message).toHaveBeenCalledWith("已取消导出诊断信息"),
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  vi.mocked(exportDiagnostics).mockRejectedValueOnce(new Error("disk full"));
+  await runCommand(user, "导出诊断信息", /导出诊断信息/);
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("导出诊断信息失败")),
+  );
 });

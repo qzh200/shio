@@ -4,6 +4,8 @@ import {
   Check,
   Eye,
   EyeOff,
+  FileDown,
+  FolderOpen,
   Keyboard,
   Lock,
   Monitor,
@@ -12,6 +14,7 @@ import {
   Move,
   Pause,
   Play,
+  RefreshCw,
   Search,
   Sparkles,
   Square,
@@ -21,6 +24,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
+import { checkUpdate, exportDiagnostics, UPDATE_INFO_QUERY_KEY } from "@/lib/api/app";
 import {
   resetOverlayPosition,
   setOverlayClickThrough,
@@ -28,17 +32,14 @@ import {
   toggleOverlay,
   toggleOverlayShowOriginal,
 } from "@/lib/api/overlay";
-import { getSettings, saveSettings } from "@/lib/api/settings";
-import { PAGES, type PageKey } from "@/lib/navigation";
-import {
-  AUDIO_SOURCE_ICONS,
-  PAGE_ICONS,
-  SETTINGS_SECTION_ICONS,
-  type SettingsSectionId,
-} from "@/lib/icons";
+import { getSettings } from "@/lib/api/settings";
+import { openDataDir } from "@/lib/api/session";
+import { PAGES, type PageKey, type SettingsSectionId } from "@/lib/navigation";
+import { AUDIO_SOURCE_ICONS, PAGE_ICONS, SETTINGS_SECTION_ICONS } from "@/lib/icons";
 import { cn } from "@/lib/utils";
 import type { AudioSourceKind, OverlayPreset, Settings, ThemeMode } from "@/types";
 import { usePipeline } from "@/features/live/usePipeline";
+import { SETTINGS_QUERY_KEY, usePatchSettings } from "@/features/settings/useSettings";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 
@@ -168,10 +169,22 @@ const SETTINGS_SECTION_COMMANDS: ReadonlyArray<{
     keywords: "overlay opacity font 悬浮窗 外观 设置",
   },
   {
-    id: "settings-general",
-    label: "打开通用设置",
-    section: "general",
-    keywords: "general theme shortcuts data dir 通用 主题 快捷键 数据目录 设置",
+    id: "settings-appearance",
+    label: "打开外观与行为设置",
+    section: "appearance",
+    keywords: "appearance theme window close behavior startup 外观 行为 主题 窗口 设置",
+  },
+  {
+    id: "settings-shortcuts",
+    label: "打开快捷键设置",
+    section: "shortcuts",
+    keywords: "shortcuts keyboard hotkey 快捷键 按键 设置",
+  },
+  {
+    id: "settings-about",
+    label: "打开数据与关于设置",
+    section: "about",
+    keywords: "about data update diagnostics logs 关于 数据 版本 更新 诊断 目录 设置",
   },
 ];
 
@@ -207,9 +220,10 @@ export function CommandPalette({
   onOpenShortcutHelp,
 }: CommandPaletteProps) {
   const queryClient = useQueryClient();
+  const patchSettings = usePatchSettings();
   const { state, start, stop, pause, resume } = usePipeline();
   const { data: settings } = useQuery({
-    queryKey: ["settings"],
+    queryKey: SETTINGS_QUERY_KEY,
     queryFn: getSettings,
     staleTime: 10_000,
   });
@@ -229,18 +243,13 @@ export function CommandPalette({
 
   const commands = useMemo<PaletteCommand[]>(() => {
     const loadSettings = async (): Promise<Settings> =>
-      queryClient.getQueryData<Settings>(["settings"]) ?? settings ?? (await getSettings());
+      queryClient.getQueryData<Settings>(SETTINGS_QUERY_KEY) ??
+      settings ??
+      (await getSettings());
 
     const applyTheme = async (mode: ThemeMode, label: string) => {
-      try {
-        const cached = await loadSettings();
-        const next: Settings = { ...cached, general: { ...cached.general, theme: mode } };
-        const saved = await saveSettings(next);
-        queryClient.setQueryData(["settings"], saved);
-        toast.success(`外观已切换：${label}`);
-      } catch (error) {
-        toast.error(`切换主题失败：${toErrorMessage(error)}`);
-      }
+      const saved = await patchSettings({ general: { theme: mode } });
+      if (saved) toast.success(`外观已切换：${label}`);
     };
 
     const toggleSession = async () => {
@@ -287,7 +296,7 @@ export function CommandPalette({
     const toggleShowOriginal = async () => {
       try {
         const saved = await toggleOverlayShowOriginal();
-        queryClient.setQueryData(["settings"], saved);
+        queryClient.setQueryData(SETTINGS_QUERY_KEY, saved);
         toast.success(saved.overlay.showOriginal ? "已显示原文" : "已隐藏原文");
       } catch (error) {
         toast.error(`切换原文显示失败：${toErrorMessage(error)}`);
@@ -297,7 +306,7 @@ export function CommandPalette({
     const applyOverlayPreset = async (preset: OverlayPreset, label: string) => {
       try {
         const saved = await setOverlayPreset(preset);
-        queryClient.setQueryData(["settings"], saved);
+        queryClient.setQueryData(SETTINGS_QUERY_KEY, saved);
         toast.success(`悬浮窗位置已调整为${label}`);
       } catch (error) {
         toast.error(`设置悬浮窗位置失败：${toErrorMessage(error)}`);
@@ -309,24 +318,15 @@ export function CommandPalette({
         toast.error("会话进行中，请先停止再切换音频来源");
         return;
       }
-      try {
-        const current = await loadSettings();
-        const saved = await saveSettings({
-          ...current,
-          audio: { ...current.audio, source, deviceId: null },
-        });
-        queryClient.setQueryData(["settings"], saved);
-        toast.success(`音频来源已切换：${label}`);
-      } catch (error) {
-        toast.error(`切换音频来源失败：${toErrorMessage(error)}`);
-      }
+      const saved = await patchSettings({ audio: { source, deviceId: null } });
+      if (saved) toast.success(`音频来源已切换：${label}`);
     };
 
     const toggleClickThrough = async () => {
       try {
         const current = await loadSettings();
         const saved = await setOverlayClickThrough(!current.overlay.clickThrough);
-        queryClient.setQueryData(["settings"], saved);
+        queryClient.setQueryData(SETTINGS_QUERY_KEY, saved);
         toast.success(
           saved.overlay.clickThrough
             ? "已开启点击穿透，使用全局快捷键或托盘菜单关闭"
@@ -338,27 +338,54 @@ export function CommandPalette({
     };
 
     const toggleOverlayLocked = async () => {
-      try {
-        const current = await loadSettings();
-        const locked = !current.overlay.locked;
-        const saved = await saveSettings({
-          ...current,
-          overlay: { ...current.overlay, locked },
-        });
-        queryClient.setQueryData(["settings"], saved);
-        toast.success(locked ? "已锁定悬浮窗位置" : "已解锁悬浮窗位置");
-      } catch (error) {
-        toast.error(`切换悬浮窗锁定失败：${toErrorMessage(error)}`);
-      }
+      const current = await loadSettings();
+      const locked = !current.overlay.locked;
+      const saved = await patchSettings({ overlay: { locked } });
+      if (saved) toast.success(locked ? "已锁定悬浮窗位置" : "已解锁悬浮窗位置");
     };
 
     const resetPosition = async () => {
       try {
         const saved = await resetOverlayPosition();
-        queryClient.setQueryData(["settings"], saved);
+        queryClient.setQueryData(SETTINGS_QUERY_KEY, saved);
         toast.success("悬浮窗位置已重置");
       } catch (error) {
         toast.error(`重置悬浮窗位置失败：${toErrorMessage(error)}`);
+      }
+    };
+
+    const checkForUpdate = async () => {
+      try {
+        const info = await checkUpdate();
+        queryClient.setQueryData(UPDATE_INFO_QUERY_KEY, info);
+        if (info) {
+          toast.success(`发现新版本 v${info.version}`);
+        } else {
+          toast.success("已是最新版本");
+        }
+      } catch (error) {
+        toast.error(`检查更新失败：${toErrorMessage(error)}`);
+      }
+    };
+
+    const openDataDirectory = async () => {
+      try {
+        await openDataDir();
+      } catch (error) {
+        toast.error(`打开数据目录失败：${toErrorMessage(error)}`);
+      }
+    };
+
+    const exportDiagnosticsInfo = async () => {
+      try {
+        const path = await exportDiagnostics();
+        if (path) {
+          toast.success(`诊断信息已导出至 ${path}`);
+        } else {
+          toast.message("已取消导出诊断信息");
+        }
+      } catch (error) {
+        toast.error(`导出诊断信息失败：${toErrorMessage(error)}`);
       }
     };
 
@@ -475,6 +502,30 @@ export function CommandPalette({
         run: () => onNavigate("settings", item.section),
       })),
       {
+        id: "app-check-update",
+        section: "设置",
+        label: "检查更新",
+        keywords: "check update version upgrade 检查 更新 版本 升级",
+        icon: RefreshCw,
+        run: checkForUpdate,
+      },
+      {
+        id: "app-open-data-dir",
+        section: "设置",
+        label: "打开数据目录",
+        keywords: "open data dir folder logs 打开 数据目录 文件夹 日志",
+        icon: FolderOpen,
+        run: openDataDirectory,
+      },
+      {
+        id: "app-export-diagnostics",
+        section: "设置",
+        label: "导出诊断信息",
+        keywords: "export diagnostics log 导出 诊断 信息 日志",
+        icon: FileDown,
+        run: exportDiagnosticsInfo,
+      },
+      {
         id: "onboarding-reopen",
         section: "设置",
         label: "重新打开使用引导",
@@ -498,6 +549,7 @@ export function CommandPalette({
     onOpenOnboarding,
     onOpenShortcutHelp,
     pause,
+    patchSettings,
     queryClient,
     resume,
     settings,

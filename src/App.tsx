@@ -7,10 +7,11 @@ import {
 } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { onSettingsChanged, type UnlistenFn } from "@/lib/api/events";
+import { onModelDownload, onSettingsChanged, type UnlistenFn } from "@/lib/api/events";
 import { getSettings } from "@/lib/api/settings";
+import { MODEL_DOWNLOADS_QUERY_KEY } from "@/features/settings/useSettings";
 import { useTheme, type ResolvedTheme } from "@/lib/theme";
-import type { ThemeMode } from "@/types";
+import type { ModelDownloadPayload, ThemeMode } from "@/types";
 import { AppShell } from "@/components/layout/AppShell";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { OverlayApp } from "@/features/overlay/OverlayApp";
@@ -41,6 +42,36 @@ function AppContent() {
       .catch((error: unknown) => {
         // 事件订阅失败不应阻塞界面渲染；设置仍可通过查询刷新。
         console.error("订阅 settings-changed 事件失败", error);
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [queryClient]);
+
+  // 模型下载进度提升到查询缓存：离开设置页后再回来仍能看到进度并收到完成通知。
+  useEffect(() => {
+    let unlisten: UnlistenFn | undefined;
+    let disposed = false;
+    onModelDownload((payload) => {
+      queryClient.setQueryData<Record<string, ModelDownloadPayload>>(
+        MODEL_DOWNLOADS_QUERY_KEY,
+        (previous) => ({ ...(previous ?? {}), [payload.name]: payload }),
+      );
+      if (payload.done) {
+        void queryClient.invalidateQueries({ queryKey: ["whisper-models"] });
+        void queryClient.invalidateQueries({ queryKey: ["engine-readiness"] });
+      }
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch((error: unknown) => {
+        console.error("订阅 model-download 事件失败", error);
       });
     return () => {
       disposed = true;

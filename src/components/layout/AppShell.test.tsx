@@ -4,11 +4,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AppShell } from "./AppShell";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { checkUpdate, installUpdate } from "@/lib/api/app";
 import { appInfo, getPipelineState } from "@/lib/api/session";
-import { getSettings, saveSettings } from "@/lib/api/settings";
-import type { PipelineState, Settings } from "@/types";
+import { onNavigate, type UnlistenFn } from "@/lib/api/events";
+import { getSettings, patchSettings } from "@/lib/api/settings";
+import type { PipelineState, Settings, SettingsPatch, UpdateInfo } from "@/types";
 
 vi.mock("@/lib/api/events", () => ({
+  onNavigate: vi.fn(() => Promise.resolve(vi.fn())),
   onSettingsChanged: vi.fn(() => Promise.resolve(vi.fn())),
   onModelDownload: vi.fn(() => Promise.resolve(vi.fn())),
   onSubtitle: vi.fn(() => Promise.resolve(vi.fn())),
@@ -16,6 +19,17 @@ vi.mock("@/lib/api/events", () => ({
   onPipelineState: vi.fn(() => Promise.resolve(vi.fn())),
   onPipelineError: vi.fn(() => Promise.resolve(vi.fn())),
   onAudioLevel: vi.fn(() => Promise.resolve(vi.fn())),
+  onUpdateProgress: vi.fn(() => Promise.resolve(vi.fn())),
+}));
+
+vi.mock("@/lib/api/app", () => ({
+  shortcutStatus: vi.fn(),
+  checkUpdate: vi.fn(),
+  installUpdate: vi.fn(),
+  exportDiagnostics: vi.fn(),
+  dataStats: vi.fn(),
+  openLogsDir: vi.fn(),
+  UPDATE_INFO_QUERY_KEY: ["update-info"],
 }));
 
 vi.mock("@/lib/api/session", () => ({
@@ -37,8 +51,11 @@ vi.mock("@/lib/api/history", () => ({
 
 vi.mock("@/lib/api/settings", () => ({
   getSettings: vi.fn(),
-  saveSettings: vi.fn(),
+  patchSettings: vi.fn(),
   resetSettings: vi.fn(),
+  resetSettingsSection: vi.fn(),
+  secretStatus: vi.fn(),
+  clearApiKey: vi.fn(),
 }));
 
 vi.mock("@/lib/api/overlay", () => ({
@@ -64,7 +81,23 @@ vi.mock("sonner", () => ({
 }));
 
 vi.mock("@/features/live/LivePage", () => ({
-  LivePage: () => <div>live-page</div>,
+  LivePage: ({
+    onOpenHistory,
+    onOpenSettings,
+  }: {
+    onOpenHistory?: () => void;
+    onOpenSettings?: (section?: string) => void;
+  }) => (
+    <div>
+      live-page
+      <button type="button" onClick={() => onOpenHistory?.()}>
+        打开历史记录
+      </button>
+      <button type="button" onClick={() => onOpenSettings?.("asr")}>
+        检查语音识别设置
+      </button>
+    </div>
+  ),
 }));
 
 vi.mock("@/features/history/HistoryPage", () => ({
@@ -72,12 +105,8 @@ vi.mock("@/features/history/HistoryPage", () => ({
 }));
 
 vi.mock("@/features/settings/SettingsPage", () => ({
-  SettingsPage: ({
-    focusSection,
-  }: {
-    focusSection?: { section: string; nonce: number } | null;
-  }) => (
-    <div data-testid="settings-page" data-focus={focusSection?.section ?? ""}>
+  SettingsPage: ({ section }: { section: string }) => (
+    <div data-testid="settings-page" data-section={section}>
       settings-page
     </div>
   ),
@@ -207,9 +236,21 @@ beforeEach(() => {
     .mockResolvedValue({ version: "0.2.0", dataDir: "C:\\Shio" });
   vi.mocked(getPipelineState).mockReset().mockResolvedValue(IDLE_STATE);
   vi.mocked(getSettings).mockReset().mockResolvedValue(buildSettings(true));
-  vi.mocked(saveSettings)
+  vi.mocked(patchSettings)
     .mockReset()
-    .mockImplementation(async (next) => next);
+    .mockImplementation(async (patch: SettingsPatch): Promise<Settings> => {
+      const base = buildSettings(true);
+      return {
+        ...base,
+        general: { ...base.general, ...(patch.general ?? {}) } as Settings["general"],
+        overlay: { ...base.overlay, ...(patch.overlay ?? {}) },
+      };
+    });
+  vi.mocked(onNavigate)
+    .mockReset()
+    .mockImplementation(() => Promise.resolve(vi.fn()) as Promise<UnlistenFn>);
+  vi.mocked(checkUpdate).mockReset().mockResolvedValue(null);
+  vi.mocked(installUpdate).mockReset().mockResolvedValue(undefined);
   vi.mocked(toast.error).mockReset();
   vi.mocked(toast.success).mockReset();
   vi.mocked(toast.message).mockReset();
@@ -316,7 +357,7 @@ test("Escape closes the shortcut help dialog", async () => {
   );
 });
 
-test("shortcut help edit button navigates to settings general and closes", async () => {
+test("shortcut help edit button navigates to settings shortcuts and closes", async () => {
   renderShell();
   await waitForSettingsLoaded();
   const user = userEvent.setup();
@@ -332,7 +373,7 @@ test("shortcut help edit button navigates to settings general and closes", async
   const settingsPage = await screen.findByTestId("settings-page", undefined, {
     timeout: 3000,
   });
-  expect(settingsPage).toHaveAttribute("data-focus", "general");
+  expect(settingsPage).toHaveAttribute("data-section", "shortcuts");
 });
 
 test("Ctrl+K and Ctrl+2 shortcuts keep working", async () => {
@@ -380,9 +421,48 @@ test("reopen onboarding palette command persists onboarded false and shows dialo
   await user.type(search, "重新打开使用引导");
   await user.click(await screen.findByRole("option", { name: /重新打开使用引导/ }));
 
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  expect(vi.mocked(saveSettings).mock.calls[0][0].general.onboarded).toBe(false);
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(patchSettings).mock.calls[0][0]).toEqual({
+    general: { onboarded: false },
+  });
   expect(await screen.findByRole("dialog", { name: "使用引导" })).toBeInTheDocument();
+});
+
+test("navigate event switches pages and ignores invalid payloads", async () => {
+  renderShell();
+  await waitForSettingsLoaded();
+
+  const handler = vi.mocked(onNavigate).mock.calls.at(-1)?.[0];
+  expect(handler).toBeTypeOf("function");
+
+  act(() => handler?.("settings"));
+  expect(await screen.findByTestId("settings-page")).toHaveAttribute("data-section", "audio");
+
+  act(() => handler?.("history"));
+  expect(await screen.findByText("history-page")).toBeInTheDocument();
+
+  act(() => handler?.("bogus"));
+  expect(screen.getByText("history-page")).toBeInTheDocument();
+  expect(screen.queryByTestId("settings-page")).not.toBeInTheDocument();
+
+  act(() => handler?.("live"));
+  expect(await screen.findByText("live-page")).toBeInTheDocument();
+});
+
+test("live page callbacks open history and settings section", async () => {
+  renderShell();
+  await waitForSettingsLoaded();
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole("button", { name: "打开历史记录" }));
+  expect(await screen.findByText("history-page")).toBeInTheDocument();
+
+  fireEvent.keyDown(window, { key: "1", ctrlKey: true });
+  await screen.findByText("live-page");
+
+  await user.click(screen.getByRole("button", { name: "检查语音识别设置" }));
+  const settingsPage = await screen.findByTestId("settings-page");
+  expect(settingsPage).toHaveAttribute("data-section", "asr");
 });
 
 test("sidebar collapses, persists across remount, and keeps nav accessible names", async () => {
@@ -423,4 +503,148 @@ test("sidebar collapses, persists across remount, and keeps nav accessible names
   expect(
     within(sidebar!).getByRole("button", { name: "展开侧边栏" }),
   ).toBeInTheDocument();
+});
+
+test("top bar shows the current page title", async () => {
+  renderShell();
+  await waitForSettingsLoaded();
+  const user = userEvent.setup();
+  const sidebar = document.getElementById("app-sidebar")!;
+
+  expect(screen.getByRole("heading", { level: 1, name: "实时翻译" })).toBeInTheDocument();
+
+  await user.click(within(sidebar).getByRole("button", { name: "历史记录" }));
+  expect(
+    await screen.findByRole("heading", { level: 1, name: "历史记录" }),
+  ).toBeInTheDocument();
+
+  fireEvent.keyDown(window, { key: "3", ctrlKey: true });
+  expect(
+    await screen.findByRole("heading", { level: 1, name: "设置" }),
+  ).toBeInTheDocument();
+});
+
+test("settings expands nested section routes and remembers last section", async () => {
+  renderShell();
+  await waitForSettingsLoaded();
+  const user = userEvent.setup();
+  const sidebar = document.getElementById("app-sidebar")!;
+
+  expect(within(sidebar).queryByRole("button", { name: "音频" })).not.toBeInTheDocument();
+
+  await user.click(within(sidebar).getByRole("button", { name: "设置" }));
+  expect(await screen.findByTestId("settings-page")).toHaveAttribute("data-section", "audio");
+
+  const sections = within(sidebar).getByTestId("sidebar-settings-sections");
+  for (const label of ["识别与翻译", "外观与系统", "数据与关于"]) {
+    expect(within(sections).getByText(label)).toBeInTheDocument();
+  }
+  for (const name of [
+    "音频",
+    "语音识别",
+    "翻译服务",
+    "悬浮窗",
+    "外观与行为",
+    "快捷键",
+    "关于与数据",
+  ]) {
+    expect(within(sections).getByRole("button", { name })).toBeInTheDocument();
+  }
+  expect(within(sections).getByRole("button", { name: "音频" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+
+  await user.click(within(sections).getByRole("button", { name: "语音识别" }));
+  await waitFor(() =>
+    expect(screen.getByTestId("settings-page")).toHaveAttribute("data-section", "asr"),
+  );
+  expect(within(sections).getByRole("button", { name: "语音识别" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  expect(within(sections).getByRole("button", { name: "音频" })).not.toHaveAttribute(
+    "aria-current",
+  );
+
+  fireEvent.keyDown(window, { key: "1", ctrlKey: true });
+  await screen.findByText("live-page");
+  expect(within(sidebar).queryByTestId("sidebar-settings-sections")).not.toBeInTheDocument();
+
+  fireEvent.keyDown(window, { key: "3", ctrlKey: true });
+  await waitFor(() =>
+    expect(screen.getByTestId("settings-page")).toHaveAttribute("data-section", "asr"),
+  );
+});
+
+test("collapsed sidebar hides nested settings sections", async () => {
+  renderShell();
+  await waitForSettingsLoaded();
+  const user = userEvent.setup();
+  fireEvent.keyDown(window, { key: "3", ctrlKey: true });
+  await screen.findByTestId("settings-page");
+
+  let sidebar = document.getElementById("app-sidebar")!;
+  expect(within(sidebar).getByTestId("sidebar-settings-sections")).toBeInTheDocument();
+
+  await user.click(within(sidebar).getByRole("button", { name: "收起侧边栏" }));
+  sidebar = document.getElementById("app-sidebar")!;
+  expect(sidebar).toHaveAttribute("data-collapsed", "true");
+  expect(within(sidebar).queryByTestId("sidebar-settings-sections")).not.toBeInTheDocument();
+  for (const name of ["实时翻译", "历史记录", "设置"]) {
+    expect(within(sidebar).getByRole("button", { name })).toBeInTheDocument();
+  }
+});
+
+test("version sits in the brand area when no update is available", async () => {
+  renderShell();
+  await waitForSettingsLoaded();
+  await waitFor(() => expect(checkUpdate).toHaveBeenCalledTimes(1));
+
+  const sidebar = document.getElementById("app-sidebar")!;
+  expect(within(sidebar).getByText("v0.2.0")).toBeInTheDocument();
+  expect(within(sidebar).queryByRole("button", { name: "点击更新" })).not.toBeInTheDocument();
+});
+
+test("update badge replaces the version and installs the update on click", async () => {
+  const update: UpdateInfo = {
+    version: "0.3.0",
+    currentVersion: "0.2.0",
+    date: null,
+    body: null,
+  };
+  vi.mocked(checkUpdate).mockResolvedValue(update);
+  renderShell();
+  await waitForSettingsLoaded();
+
+  const sidebar = document.getElementById("app-sidebar")!;
+  const user = userEvent.setup();
+  const updateButton = await within(sidebar).findByRole("button", { name: "点击更新" });
+  expect(within(sidebar).queryByText("v0.2.0")).not.toBeInTheDocument();
+  await user.click(updateButton);
+  await waitFor(() => expect(installUpdate).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith("更新已安装，应用即将重启"),
+  );
+  expect(within(sidebar).getByRole("button", { name: "点击更新" })).toBeInTheDocument();
+});
+
+test("update failure shows an error toast and keeps the update button", async () => {
+  vi.mocked(checkUpdate).mockResolvedValue({
+    version: "0.3.0",
+    currentVersion: "0.2.0",
+    date: null,
+    body: null,
+  });
+  vi.mocked(installUpdate).mockRejectedValue(new Error("网络不可用"));
+  renderShell();
+  await waitForSettingsLoaded();
+  const user = userEvent.setup();
+  const sidebar = document.getElementById("app-sidebar")!;
+
+  await user.click(await within(sidebar).findByRole("button", { name: "点击更新" }));
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("安装更新失败")),
+  );
+  expect(within(sidebar).getByRole("button", { name: "点击更新" })).toBeInTheDocument();
 });

@@ -1,17 +1,33 @@
-import { useRef, useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AudioLines, LoaderCircle, RefreshCw, TriangleAlert } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  AudioLines,
+  Cloud,
+  HardDrive,
+  LoaderCircle,
+  RefreshCw,
+  TriangleAlert,
+} from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { engineReadiness } from "@/lib/api/providers";
 import { listAudioDevices } from "@/lib/api/session";
-import { saveSettings } from "@/lib/api/settings";
 import { AUDIO_SOURCE_OPTIONS } from "@/lib/icons";
-import { ASR_LABELS, TRANSLATION_LABELS } from "@/lib/providers";
+import {
+  ASR_LABELS,
+  ASR_PROVIDER_OPTIONS,
+  TRANSLATION_LABELS,
+  TRANSLATION_PROVIDER_OPTIONS,
+} from "@/lib/providers";
 import { formatAccelerator, GLOBAL_SHORTCUT_ACTIONS } from "@/lib/shortcuts";
 import type { PageKey } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
-import type { AudioSourceKind, Settings } from "@/types";
+import type {
+  AudioSourceKind,
+  Settings,
+  SettingsPatch,
+  TranslationProviderKind,
+} from "@/types";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -29,6 +45,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { AsrOpenAiFields } from "@/components/settings/AsrOpenAiFields";
+import { SegmentedField } from "@/components/settings/SegmentedField";
+import { TranslationProviderFields } from "@/components/settings/TranslationProviderFields";
+import { ModelManager } from "@/features/settings/ModelManager";
+import { usePatchSettings } from "@/features/settings/useSettings";
 
 const DEFAULT_DEVICE_VALUE = "default";
 
@@ -70,9 +91,7 @@ function ReadinessRow({
           <span
             className={cn(
               "rounded-full px-2 py-0.5 text-[10.5px] font-medium",
-              ready
-                ? "bg-success/12 text-success-text"
-                : "bg-warning/12 text-warning-text",
+              ready ? "bg-success/12 text-success-text" : "bg-warning/12 text-warning-text",
             )}
           >
             {ready ? "已就绪" : "未就绪"}
@@ -93,15 +112,19 @@ function ReadinessRow({
 }
 
 /**
- * 首次使用引导：① 选择音频来源 → ② 检查引擎就绪 → ③ 认识全局快捷键。
- * 完成、跳过或关闭都会持久化 `general.onboarded = true`。
+ * 首次使用引导：① 选择音频来源 → ② 配置引擎（识别/翻译）并检查就绪 → ③ 认识全局快捷键。
+ * 所有修改通过补丁立即保存；完成、跳过或关闭都会持久化 `general.onboarded = true`。
  */
 export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps) {
-  const queryClient = useQueryClient();
-  const [draft, setDraft] = useState<Settings>(settings);
+  const patch = usePatchSettings();
+  const [current, setCurrent] = useState<Settings>(settings);
   const [step, setStep] = useState(0);
   const [pending, setPending] = useState<PendingAction>(null);
   const pendingRef = useRef<PendingAction>(null);
+
+  useEffect(() => {
+    setCurrent(settings);
+  }, [settings]);
 
   const begin = (next: Exclude<PendingAction, null>): boolean => {
     if (pendingRef.current !== null) return false;
@@ -115,53 +138,57 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
     setPending(null);
   };
 
+  const applyPatch = useCallback(
+    async (body: SettingsPatch): Promise<Settings | null> => {
+      const saved = await patch(body);
+      if (saved) setCurrent(saved);
+      return saved;
+    },
+    [patch],
+  );
+
   const devicesQuery = useQuery({
-    queryKey: ["audio-devices", draft.audio.source],
-    queryFn: () => listAudioDevices(draft.audio.source),
+    queryKey: ["audio-devices", current.audio.source],
+    queryFn: () => listAudioDevices(current.audio.source),
   });
   const devices = devicesQuery.data ?? [];
-  const selectedDeviceValue = draft.audio.deviceId ?? DEFAULT_DEVICE_VALUE;
+  const selectedDeviceValue = current.audio.deviceId ?? DEFAULT_DEVICE_VALUE;
   const configuredMissing =
-    draft.audio.deviceId !== null &&
+    current.audio.deviceId !== null &&
     !devicesQuery.isLoading &&
     !devicesQuery.isError &&
-    !devices.some((device) => device.id === draft.audio.deviceId);
+    !devices.some((device) => device.id === current.audio.deviceId);
   const deviceSelectDisabled =
-    pending !== null || devicesQuery.isLoading || devicesQuery.isError ||
+    pending !== null ||
+    devicesQuery.isLoading ||
+    devicesQuery.isError ||
     devicesQuery.isFetching;
 
   const readinessQuery = useQuery({
     queryKey: ["engine-readiness"],
-    queryFn: engineReadiness,
+    queryFn: () => engineReadiness(),
     enabled: step === 1,
   });
 
-  const saveAudio = async (nextAudio: Settings["audio"], successMessage: string) => {
+  const saveAudio = async (audioPatch: SettingsPatch["audio"], successMessage: string) => {
     if (!begin("audio")) return;
     try {
-      const saved = await saveSettings({ ...draft, audio: nextAudio });
-      setDraft(saved);
-      queryClient.setQueryData(["settings"], saved);
-      toast.success(successMessage);
-    } catch (error) {
-      toast.error(`保存音频设置失败：${toErrorMessage(error)}`);
+      const saved = await applyPatch({ audio: audioPatch });
+      if (saved) toast.success(successMessage);
     } finally {
       end();
     }
   };
 
   const handleSourceChange = (source: AudioSourceKind, label: string) => {
-    if (draft.audio.source === source || pending !== null) return;
-    void saveAudio(
-      { ...draft.audio, source, deviceId: null },
-      `音频来源已切换：${label}`,
-    );
+    if (current.audio.source === source || pending !== null) return;
+    void saveAudio({ source, deviceId: null }, `音频来源已切换：${label}`);
   };
 
   const handleDeviceChange = (value: string) => {
     const deviceId = value === DEFAULT_DEVICE_VALUE ? null : value;
-    if (deviceId === draft.audio.deviceId || pending !== null) return;
-    void saveAudio({ ...draft.audio, deviceId }, "输入设备已更新");
+    if (deviceId === current.audio.deviceId || pending !== null) return;
+    void saveAudio({ deviceId }, "输入设备已更新");
   };
 
   const markOnboarded = async (
@@ -170,15 +197,8 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
   ) => {
     if (!begin(target)) return;
     try {
-      const saved = await saveSettings({
-        ...draft,
-        general: { ...draft.general, onboarded: true },
-      });
-      setDraft(saved);
-      queryClient.setQueryData(["settings"], saved);
-      after?.();
-    } catch (error) {
-      toast.error(`保存引导状态失败：${toErrorMessage(error)}`);
+      const saved = await applyPatch({ general: { onboarded: true } });
+      if (saved) after?.();
     } finally {
       end();
     }
@@ -194,7 +214,17 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
   };
 
   const handleRecheck = () => {
-    void queryClient.invalidateQueries({ queryKey: ["engine-readiness"] });
+    void readinessQuery.refetch();
+  };
+
+  const handleAsrProviderChange = (provider: Settings["asr"]["provider"]) => {
+    if (provider === current.asr.provider) return;
+    void applyPatch({ asr: { provider } });
+  };
+
+  const handleTranslationProviderChange = (provider: TranslationProviderKind) => {
+    if (provider === current.translation.provider) return;
+    void applyPatch({ translation: { provider } });
   };
 
   const readiness = readinessQuery.data;
@@ -202,20 +232,16 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
 
   return (
     <Dialog open onOpenChange={handleDismiss}>
-      <DialogContent className="max-w-[540px] gap-4 p-5">
+      <DialogContent className="max-w-[600px] gap-4 p-5">
         <DialogHeader>
           <DialogTitle>
-            {step === 0
-              ? "欢迎使用 Shio"
-              : step === 1
-                ? "引擎就绪"
-                : "完成设置"}
+            {step === 0 ? "欢迎使用 Shio" : step === 1 ? "配置引擎" : "完成设置"}
           </DialogTitle>
           <DialogDescription>
             {step === 0
               ? "选择音频来源，Shio 会实时捕获声音并生成双语字幕。"
               : step === 1
-                ? "确认语音识别与翻译服务可用后再开始使用。"
+                ? "选择识别与翻译服务，配置模型或密钥后即可开始使用。"
                 : "记住这些全局快捷键，随时可以开始翻译。"}
           </DialogDescription>
         </DialogHeader>
@@ -259,7 +285,7 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
                   className="segmented w-fit"
                 >
                   {AUDIO_SOURCE_OPTIONS.map((option) => {
-                    const active = draft.audio.source === option.value;
+                    const active = current.audio.source === option.value;
                     const Icon = option.icon;
                     return (
                       <button
@@ -290,8 +316,8 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value={DEFAULT_DEVICE_VALUE}>系统默认设备</SelectItem>
-                    {configuredMissing && draft.audio.deviceId ? (
-                      <SelectItem value={draft.audio.deviceId} disabled>
+                    {configuredMissing && current.audio.deviceId ? (
+                      <SelectItem value={current.audio.deviceId} disabled>
                         原设备不可用
                       </SelectItem>
                     ) : null}
@@ -336,107 +362,178 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
         ) : null}
 
         {step === 1 ? (
-          <div className="flex flex-col gap-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-medium text-ink-muted">引擎状态</span>
-              <Button
-                variant="outline"
-                size="sm"
-                aria-label="重新检测"
-                onClick={handleRecheck}
-                disabled={readinessQuery.isFetching}
-                aria-busy={readinessQuery.isFetching}
-              >
-                <RefreshCw
-                  className={cn(readinessQuery.isFetching && "animate-spin")}
-                  aria-hidden="true"
+          <div className="flex max-h-[54vh] flex-col gap-4 overflow-y-auto pr-1">
+            <div className="panel-inset flex flex-col gap-3 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[13px] font-semibold text-ink">语音识别</p>
+                <span className="text-[11px] text-ink-faint">
+                  {ASR_LABELS[current.asr.provider]}
+                </span>
+              </div>
+              <SegmentedField
+                label="识别后端"
+                labelId="onboarding-asr-provider-label"
+                value={current.asr.provider}
+                options={ASR_PROVIDER_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: option.label,
+                  icon: option.value === "whisper_local" ? HardDrive : Cloud,
+                }))}
+                onChange={handleAsrProviderChange}
+              />
+              {current.asr.provider === "whisper_local" ? (
+                <ModelManager
+                  activeModelPath={current.asr.local.modelPath}
+                  downloadSource={current.asr.local.downloadSource}
+                  onSelectModel={(modelPath) => {
+                    void applyPatch({ asr: { local: { modelPath } } });
+                  }}
                 />
-                重新检测
-              </Button>
+              ) : (
+                <AsrOpenAiFields
+                  idPrefix="onboarding-asr-openai"
+                  value={current.asr.openai}
+                  labelPrefix="识别"
+                  onCommit={(openai) => applyPatch({ asr: { openai } })}
+                />
+              )}
             </div>
-            {readinessQuery.isLoading ? (
-              <p
-                className="panel-inset flex items-center gap-2 p-3.5 text-[13px] text-ink-muted"
-                aria-busy="true"
-              >
-                <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
-                正在检测引擎…
-              </p>
-            ) : readinessQuery.isError ? (
-              <p
-                role="alert"
-                className="panel-inset flex items-start gap-2 p-3.5 text-[13px] text-destructive-text"
-              >
-                <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                检测引擎失败：{toErrorMessage(readinessQuery.error)}
-              </p>
-            ) : readiness ? (
-              <>
-                <ReadinessRow
-                  title="语音识别"
-                  providerLabel={ASR_LABELS[draft.asr.provider]}
-                  ready={readiness.asr.ready}
-                  detail={readiness.asr.detail}
-                  action={
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      aria-label="前往设置：语音识别"
-                      onClick={() => goToSettings("asr")}
-                      disabled={pending !== null}
-                      aria-busy={pending === "settings"}
-                    >
-                      前往设置
-                    </Button>
+
+            <div className="panel-inset flex flex-col gap-3 p-4">
+              <p className="text-[13px] font-semibold text-ink">翻译服务</p>
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="onboarding-translation-provider">翻译服务</Label>
+                <Select
+                  value={current.translation.provider}
+                  onValueChange={(next) =>
+                    handleTranslationProviderChange(next as TranslationProviderKind)
                   }
-                />
-                <ReadinessRow
-                  title="翻译服务"
-                  providerLabel={TRANSLATION_LABELS[draft.translation.provider]}
-                  ready={readiness.translation.ready}
-                  detail={readiness.translation.detail}
-                  action={
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      aria-label="前往设置：翻译服务"
-                      onClick={() => goToSettings("translation")}
-                      disabled={pending !== null}
-                      aria-busy={pending === "settings"}
-                    >
-                      前往设置
-                    </Button>
-                  }
-                />
-                {issues.length > 0 ? (
-                  <ul
-                    aria-label="待解决问题"
-                    className="flex flex-col gap-1 text-[12px] leading-relaxed text-warning-text"
-                  >
-                    {issues.map((issue, index) => (
-                      <li key={`${index}-${issue}`} className="flex items-start gap-2">
-                        <span aria-hidden="true" className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-warning" />
-                        <span className="break-words">{issue}</span>
-                      </li>
+                >
+                  <SelectTrigger id="onboarding-translation-provider" aria-label="翻译服务">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {TRANSLATION_PROVIDER_OPTIONS.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
                     ))}
-                  </ul>
-                ) : readiness.asr.ready && readiness.translation.ready ? (
-                  <p className="text-[12px] text-ink-muted">一切就绪，可以开始翻译了。</p>
-                ) : null}
-              </>
-            ) : null}
+                  </SelectContent>
+                </Select>
+              </div>
+              <TranslationProviderFields
+                idPrefix="onboarding-translation"
+                value={current.translation}
+                labelPrefix="翻译"
+                onCommit={(translationPatch) => applyPatch({ translation: translationPatch })}
+              />
+            </div>
+
+            <div className="flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink-muted">引擎状态</span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label="重新检测"
+                  onClick={handleRecheck}
+                  disabled={readinessQuery.isFetching}
+                  aria-busy={readinessQuery.isFetching}
+                >
+                  <RefreshCw
+                    className={cn(readinessQuery.isFetching && "animate-spin")}
+                    aria-hidden="true"
+                  />
+                  重新检测
+                </Button>
+              </div>
+              {readinessQuery.isLoading ? (
+                <p
+                  className="panel-inset flex items-center gap-2 p-3.5 text-[13px] text-ink-muted"
+                  aria-busy="true"
+                >
+                  <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  正在检测引擎…
+                </p>
+              ) : readinessQuery.isError ? (
+                <p
+                  role="alert"
+                  className="panel-inset flex items-start gap-2 p-3.5 text-[13px] text-destructive-text"
+                >
+                  <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  检测引擎失败：{toErrorMessage(readinessQuery.error)}
+                </p>
+              ) : readiness ? (
+                <>
+                  <ReadinessRow
+                    title="语音识别"
+                    providerLabel={ASR_LABELS[current.asr.provider]}
+                    ready={readiness.asr.ready}
+                    detail={readiness.asr.detail}
+                    action={
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-label="前往设置：语音识别"
+                        onClick={() => goToSettings("asr")}
+                        disabled={pending !== null}
+                        aria-busy={pending === "settings"}
+                      >
+                        前往设置
+                      </Button>
+                    }
+                  />
+                  <ReadinessRow
+                    title="翻译服务"
+                    providerLabel={TRANSLATION_LABELS[current.translation.provider]}
+                    ready={readiness.translation.ready}
+                    detail={readiness.translation.detail}
+                    action={
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-label="前往设置：翻译服务"
+                        onClick={() => goToSettings("translation")}
+                        disabled={pending !== null}
+                        aria-busy={pending === "settings"}
+                      >
+                        前往设置
+                      </Button>
+                    }
+                  />
+                  {issues.length > 0 ? (
+                    <ul
+                      aria-label="待解决问题"
+                      className="flex flex-col gap-1 text-[12px] leading-relaxed text-warning-text"
+                    >
+                      {issues.map((issue, index) => (
+                        <li key={`${index}-${issue}`} className="flex items-start gap-2">
+                          <span
+                            aria-hidden="true"
+                            className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-warning"
+                          />
+                          <span className="break-words">{issue}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : readiness.asr.ready && readiness.translation.ready ? (
+                    <p className="text-[12px] text-ink-muted">一切就绪，可以开始翻译了。</p>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
           </div>
         ) : null}
 
         {step === 2 ? (
           <div className="flex flex-col gap-3">
             <p className="text-[13px] leading-relaxed text-ink-muted">
-              全局快捷键在任意窗口下生效；可随时在「设置 → 通用」中修改，按{" "}
-              <Kbd>?</Kbd> 再次查看快捷键帮助。
+              全局快捷键在任意窗口下生效；可随时在「设置 → 快捷键」中修改，按 <Kbd>?</Kbd>{" "}
+              再次查看快捷键帮助。
             </p>
             <dl className="panel-inset flex flex-col gap-2.5 p-4">
               {GLOBAL_SHORTCUT_ACTIONS.map((meta) => {
-                const tokens = formatAccelerator(draft.general.shortcuts[meta.action]);
+                const tokens = formatAccelerator(current.general.shortcuts[meta.action]);
                 return (
                   <div
                     key={meta.action}
@@ -474,7 +571,7 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => setStep((current) => Math.max(0, current - 1))}
+                onClick={() => setStep((currentStep) => Math.max(0, currentStep - 1))}
                 disabled={pending !== null}
               >
                 上一步
@@ -483,7 +580,7 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
             {step < 2 ? (
               <Button
                 size="sm"
-                onClick={() => setStep((current) => Math.min(2, current + 1))}
+                onClick={() => setStep((currentStep) => Math.min(2, currentStep + 1))}
                 disabled={pending !== null}
               >
                 下一步

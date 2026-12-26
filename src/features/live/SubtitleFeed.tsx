@@ -3,16 +3,24 @@ import { ArrowDown, AudioLines, Captions } from "lucide-react";
 import { formatClock } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { InterimSubtitle, SubtitleSegment } from "@/types";
+import { Button } from "@/components/ui/button";
 import { TranscriptItem } from "@/components/transcript/TranscriptItem";
+import { MAX_SUBTITLES } from "./usePipeline";
 
 export interface SubtitleFeedProps {
   subtitles: SubtitleSegment[];
   interims: InterimSubtitle[];
   running: boolean;
+  /** 当前会话累计段数；大于字幕流条数时提示仅保留最近的字幕。 */
+  segmentCount?: number;
   /** 翻译失败字幕的重试动作；提供时失败行显示「重试翻译」按钮。 */
   onRetry?: (segmentId: number) => void;
   /** 正在重试的字幕段 id 集合。 */
   retryingIds?: ReadonlySet<number>;
+  /** 单条字幕的复制动作；提供时每条字幕显示复制按钮。 */
+  onCopy?: (segment: SubtitleSegment) => void;
+  /** 截断提示中点击「查看历史记录」的回调；未提供时不显示该按钮。 */
+  onOpenHistory?: () => void;
   className?: string;
 }
 
@@ -76,8 +84,11 @@ export function SubtitleFeed({
   subtitles,
   interims,
   running,
+  segmentCount,
   onRetry,
   retryingIds,
+  onCopy,
+  onOpenHistory,
   className,
 }: SubtitleFeedProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -119,6 +130,20 @@ export function SubtitleFeed({
         </div>
       </header>
 
+      {segmentCount !== undefined && segmentCount > subtitles.length ? (
+        <div
+          data-testid="truncation-notice"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-[var(--surface-2)] px-4 py-2 text-[11.5px] text-ink-muted"
+        >
+          <span>仅显示最近 {MAX_SUBTITLES} 条字幕，完整记录已保存到历史记录</span>
+          {onOpenHistory ? (
+            <Button variant="outline" size="sm" className="shrink-0" onClick={onOpenHistory}>
+              查看历史记录
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="relative min-h-0 flex-1">
         <div
           ref={scrollRef}
@@ -141,6 +166,7 @@ export function SubtitleFeed({
                     index === 0 ||
                     segment.detectedLang !== subtitles[index - 1]?.detectedLang
                   }
+                  onCopy={onCopy ? () => onCopy(segment) : undefined}
                   onRetry={onRetry ? () => onRetry(segment.id) : undefined}
                   retrying={retryingIds?.has(segment.id) ?? false}
                 />

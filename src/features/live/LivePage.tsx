@@ -1,13 +1,21 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, TriangleAlert, X } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { History, LoaderCircle, TriangleAlert, X } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { engineReadiness } from "@/lib/api/providers";
 import { listAudioDevices } from "@/lib/api/session";
-import { getSettings, saveSettings } from "@/lib/api/settings";
-import type { AudioSettings, AudioSourceKind, Settings } from "@/types";
-import { PageHeader } from "@/components/layout/PageHeader";
+import { getSettings } from "@/lib/api/settings";
+import { copyToClipboard, formatSegmentForCopy } from "@/lib/clipboard";
+import { formatElapsed } from "@/lib/format";
+import type { SettingsSectionId } from "@/lib/navigation";
+import { usePatchSettings } from "@/features/settings/useSettings";
+import type {
+  AudioSettings,
+  AudioSourceKind,
+  EngineReadiness,
+  SubtitleSegment,
+} from "@/types";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -22,12 +30,31 @@ import { SubtitleFeed } from "./SubtitleFeed";
 import { usePipeline } from "./usePipeline";
 
 export interface LivePageProps {
-  /** 空闲预检发现问题时点击「去检查设置」的回调；未提供时不显示该按钮。 */
-  onOpenSettings?: () => void;
+  /** 预检问题或错误横幅中点击「去检查设置 / 检查设置」的回调；未提供时不显示对应按钮。 */
+  onOpenSettings?: (section?: SettingsSectionId) => void;
+  /** 会话结束汇总或截断提示中点击「查看历史记录」的回调；未提供时不显示对应按钮。 */
+  onOpenHistory?: () => void;
 }
 
-export function LivePage({ onOpenSettings }: LivePageProps = {}) {
-  const queryClient = useQueryClient();
+/** 错误阶段对应的设置分区：识别 → 语音识别，翻译 → 翻译服务，其余打开设置默认页。 */
+function errorSettingsSection(phase: string): SettingsSectionId | undefined {
+  if (phase === "识别") return "asr";
+  if (phase === "翻译") return "translation";
+  return undefined;
+}
+
+/** 根据就绪检查结果定位需要检查的设置分区。 */
+function readinessSettingsSection(readiness: EngineReadiness | undefined): SettingsSectionId | undefined {
+  if (!readiness) return undefined;
+  if (!readiness.asr.ready) return "asr";
+  if (!readiness.translation.ready) return "translation";
+  const issueText = readiness.issues.join("\n");
+  if (issueText.includes("翻译")) return "translation";
+  if (/语音识别|识别|Whisper|模型|麦克风|音频/.test(issueText)) return "asr";
+  return undefined;
+}
+
+export function LivePage({ onOpenSettings, onOpenHistory }: LivePageProps = {}) {
   const {
     state,
     subtitles,
@@ -37,13 +64,16 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
     segmentCount,
     averageLatency,
     elapsedSec,
+    summary,
     start,
     stop,
     pause,
     resume,
     retrySegment,
     clearError,
+    dismissSummary,
   } = usePipeline();
+  const patchSettings = usePatchSettings();
   const [pending, setPending] = useState<PipelinePending>(null);
   const [saving, setSaving] = useState(false);
   const [pendingSwitch, setPendingSwitch] = useState<Partial<AudioSettings> | null>(null);
@@ -64,8 +94,8 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
 
   const running = state.running;
   const readinessQuery = useQuery({
-    queryKey: ["engine-readiness", settings],
-    queryFn: engineReadiness,
+    queryKey: ["engine-readiness"],
+    queryFn: () => engineReadiness(),
     enabled: settings !== undefined && !running,
   });
   const readinessIssues = !running && settings ? (readinessQuery.data?.issues ?? []) : [];
@@ -79,13 +109,9 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
 
   const persistAudio = async (patch: Partial<AudioSettings>) => {
     if (!settings) return;
-    const next: Settings = { ...settings, audio: { ...settings.audio, ...patch } };
     setSaving(true);
     try {
-      const saved = await saveSettings(next);
-      queryClient.setQueryData(["settings"], saved);
-    } catch (err) {
-      toast.error(`保存设置失败：${toErrorMessage(err)}`);
+      await patchSettings({ audio: patch });
     } finally {
       setSaving(false);
     }
@@ -114,25 +140,18 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
   const handleConfirmSwitch = async () => {
     if (!pendingSwitch || !settings || pending !== null || saving) return;
     const patch = pendingSwitch;
-    let stage: "stop" | "save" | "start" = "stop";
+    let stage: "stop" | "start" = "stop";
     try {
       setPending("stop");
       await stop();
-      stage = "save";
-      const next: Settings = { ...settings, audio: { ...settings.audio, ...patch } };
-      const saved = await saveSettings(next);
-      queryClient.setQueryData(["settings"], saved);
+      const saved = await patchSettings({ audio: patch });
+      if (!saved) return;
       stage = "start";
       setPending("start");
       await start();
       setPendingSwitch(null);
     } catch (err) {
-      const label =
-        stage === "stop"
-          ? "停止当前会话失败"
-          : stage === "save"
-            ? "保存设置失败"
-            : "启动新会话失败";
+      const label = stage === "stop" ? "停止当前会话失败" : "启动新会话失败";
       toast.error(`${label}：${toErrorMessage(err)}`);
     } finally {
       setPending(null);
@@ -149,6 +168,18 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
     } catch (err) {
       const label = action === "start" ? "启动翻译失败" : "停止翻译失败";
       toast.error(`${label}：${toErrorMessage(err)}`);
+    } finally {
+      setPending(null);
+    }
+  };
+
+  const handleRestart = async () => {
+    if (pending) return;
+    setPending("start");
+    try {
+      await start();
+    } catch (err) {
+      toast.error(`启动翻译失败：${toErrorMessage(err)}`);
     } finally {
       setPending(null);
     }
@@ -198,6 +229,13 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
     }
   };
 
+  const handleCopy = (segment: SubtitleSegment) => {
+    void copyToClipboard(formatSegmentForCopy(segment));
+  };
+
+  const errorIsAudio = error?.phase === "音频";
+  const readinessSection = readinessSettingsSection(readinessQuery.data);
+
   const buttonLabel =
     pending === "start"
       ? "正在启动…"
@@ -209,12 +247,7 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <PageHeader
-        title="实时翻译"
-        description="捕获系统声音或麦克风，实时生成双语字幕；识别与翻译结果同步写入历史记录。"
-      />
-
-      <div className="flex min-h-0 flex-1 flex-col gap-4 px-6 pb-5">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 px-6 pb-5 pt-4">
         <SessionDeck
           state={state}
           hasError={hasError}
@@ -258,7 +291,12 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
               </ul>
             </div>
             {onOpenSettings ? (
-              <Button variant="outline" size="sm" className="shrink-0" onClick={onOpenSettings}>
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                onClick={() => onOpenSettings(readinessSection)}
+              >
                 去检查设置
               </Button>
             ) : null}
@@ -281,6 +319,26 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
                 {error.message}
               </p>
             </div>
+            {errorIsAudio ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                disabled={pending !== null}
+                onClick={() => void handleRestart()}
+              >
+                重新开始
+              </Button>
+            ) : onOpenSettings ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                onClick={() => onOpenSettings(errorSettingsSection(error.phase))}
+              >
+                检查设置
+              </Button>
+            ) : null}
             <Button
               variant="ghost"
               size="icon-sm"
@@ -293,12 +351,44 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
           </div>
         ) : null}
 
+        {summary ? (
+          <div
+            data-testid="session-summary"
+            className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-line bg-[var(--surface-2)] px-4 py-3"
+          >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-primary">
+              <History className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[13px] font-medium text-ink">会话已结束</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-ink-muted">
+                {`共 ${summary.segmentCount} 段字幕 · 平均延迟 ${
+                  summary.averageLatency === null ? "—" : `${summary.averageLatency} ms`
+                } · 时长 ${formatElapsed(summary.elapsedSec)} · 失败 ${summary.failedCount} 段`}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {onOpenHistory ? (
+                <Button variant="outline" size="sm" onClick={onOpenHistory}>
+                  查看历史记录
+                </Button>
+              ) : null}
+              <Button variant="ghost" size="sm" onClick={dismissSummary}>
+                关闭
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
         <SubtitleFeed
           subtitles={subtitles}
           interims={interims}
           running={running}
+          segmentCount={segmentCount}
           onRetry={(segmentId) => void handleRetry(segmentId)}
           retryingIds={retryingIds}
+          onCopy={handleCopy}
+          onOpenHistory={onOpenHistory}
         />
       </div>
 

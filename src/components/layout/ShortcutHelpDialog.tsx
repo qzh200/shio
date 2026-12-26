@@ -47,7 +47,7 @@ export function ShortcutHelpDialog({
 }: ShortcutHelpDialogProps) {
   const handleEditShortcuts = () => {
     onOpenChange(false);
-    onNavigate("settings", "general");
+    onNavigate("settings", "shortcuts");
   };
 
   return (

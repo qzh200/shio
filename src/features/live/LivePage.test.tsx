@@ -14,7 +14,14 @@ import {
   startSession,
   stopSession,
 } from "@/lib/api/session";
-import { getSettings, saveSettings } from "@/lib/api/settings";
+import {
+  clearApiKey,
+  getSettings,
+  patchSettings,
+  resetSettings,
+  resetSettingsSection,
+  secretStatus,
+} from "@/lib/api/settings";
 import type {
   AudioDeviceInfo,
   AudioLevelPayload,
@@ -67,6 +74,10 @@ vi.mock("@/lib/api/events", () => ({
     eventMocks.handlers.level = cb;
     return Promise.resolve(eventMocks.unlisten.level);
   }),
+  onNavigate: vi.fn(),
+  onModelDownload: vi.fn(),
+  onSettingsChanged: vi.fn(),
+  onUpdateProgress: vi.fn(),
 }));
 
 vi.mock("@/lib/api/providers", () => ({
@@ -90,7 +101,11 @@ vi.mock("@/lib/api/history", () => ({
 
 vi.mock("@/lib/api/settings", () => ({
   getSettings: vi.fn(),
-  saveSettings: vi.fn(),
+  patchSettings: vi.fn(),
+  resetSettings: vi.fn(),
+  resetSettingsSection: vi.fn(),
+  secretStatus: vi.fn(),
+  clearApiKey: vi.fn(),
 }));
 
 vi.mock("sonner", () => ({
@@ -316,10 +331,22 @@ beforeEach(() => {
     .mockImplementation(async (kind) => DEVICES[kind]);
   vi.mocked(getSettings).mockReset().mockResolvedValue(cloneSettings());
   vi.mocked(engineReadiness).mockReset().mockResolvedValue(READY_RESULT);
-  vi.mocked(saveSettings)
+  vi.mocked(patchSettings)
     .mockReset()
-    .mockImplementation(async (next) => next);
+    .mockImplementation(async (patch) => {
+      const current = queryClient?.getQueryData<Settings>(["settings"]) ?? cloneSettings();
+      return {
+        ...current,
+        ...patch,
+        audio: { ...current.audio, ...(patch.audio ?? {}) },
+      } as Settings;
+    });
+  vi.mocked(resetSettings).mockReset();
+  vi.mocked(resetSettingsSection).mockReset();
+  vi.mocked(secretStatus).mockReset();
+  vi.mocked(clearApiKey).mockReset();
   vi.mocked(toast.error).mockReset();
+  vi.mocked(toast.success).mockReset();
 });
 
 afterEach(() => {
@@ -567,6 +594,7 @@ test("shows idle readiness issues and opens settings from the warning card", asy
 
   await user.click(within(card).getByRole("button", { name: "去检查设置" }));
   expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  expect(onOpenSettings).toHaveBeenCalledWith("asr");
 });
 
 test("omits readiness card when engines are ready", async () => {
@@ -619,18 +647,16 @@ test("level meter reacts to audio level and resets when stopped", async () => {
   expect(levelPercent()).toBe("0");
 });
 
-test("changing source saves settings and resets device", async () => {
+test("changing source patches audio settings and resets device", async () => {
   await renderReady();
   const user = userEvent.setup();
 
   await user.click(screen.getByRole("button", { name: "麦克风" }));
 
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  const next = vi.mocked(saveSettings).mock.calls[0][0];
-  expect(next.audio.source).toBe("microphone");
-  expect(next.audio.deviceId).toBeNull();
-  expect(next.asr).toEqual(DEFAULT_SETTINGS.asr);
-  expect(next.translation).toEqual(DEFAULT_SETTINGS.translation);
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(patchSettings).mock.calls[0][0]).toEqual({
+    audio: { source: "microphone", deviceId: null },
+  });
 
   await waitFor(() => expect(listAudioDevices).toHaveBeenCalledWith("microphone"));
   await waitFor(() =>
@@ -641,17 +667,17 @@ test("changing source saves settings and resets device", async () => {
   );
 });
 
-test("changing device saves the selected device id", async () => {
+test("changing device patches the selected device id", async () => {
   await renderReady();
   const user = userEvent.setup();
 
   await user.click(screen.getByRole("combobox", { name: "输入设备" }));
   await user.keyboard("{ArrowDown}{Enter}");
 
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  const next = vi.mocked(saveSettings).mock.calls[0][0];
-  expect(next.audio.deviceId).toBe("spk-2");
-  expect(next.audio.source).toBe("loopback");
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(patchSettings).mock.calls[0][0]).toEqual({
+    audio: { deviceId: "spk-2" },
+  });
   await waitFor(() =>
     expect(screen.getByRole("combobox", { name: "输入设备" })).toHaveTextContent("显示器音频"),
   );
@@ -674,9 +700,10 @@ test("missing saved device surfaces placeholder and can be repaired from the dro
   const option = await screen.findByRole("option", { name: /扬声器 \(Realtek\)/ });
   await user.click(option);
 
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  const next = vi.mocked(saveSettings).mock.calls[0][0];
-  expect(next.audio.deviceId).toBe("spk-1");
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(patchSettings).mock.calls[0][0]).toEqual({
+    audio: { deviceId: "spk-1" },
+  });
   await waitFor(() =>
     expect(screen.getByRole("combobox", { name: "输入设备" })).toHaveTextContent("扬声器 (Realtek)"),
   );
@@ -684,7 +711,7 @@ test("missing saved device surfaces placeholder and can be repaired from the dro
 
 test("source change failure shows toast and keeps previous source", async () => {
   await renderReady();
-  vi.mocked(saveSettings).mockRejectedValueOnce({ kind: "validation", message: "设置无效" });
+  vi.mocked(patchSettings).mockRejectedValueOnce({ kind: "validation", message: "设置无效" });
   const user = userEvent.setup();
 
   await user.click(screen.getByRole("button", { name: "麦克风" }));
@@ -914,9 +941,13 @@ test("switching source while running confirms, stops, saves and restarts the ses
     calls.push("stop");
     return IDLE_STATE;
   });
-  vi.mocked(saveSettings).mockImplementation(async (next) => {
+  vi.mocked(patchSettings).mockImplementation(async (patch) => {
     calls.push("save");
-    return next;
+    const current = queryClient?.getQueryData<Settings>(["settings"]) ?? cloneSettings();
+    return {
+      ...current,
+      audio: { ...current.audio, ...(patch.audio ?? {}) },
+    } as Settings;
   });
   vi.mocked(startSession).mockImplementation(async () => {
     calls.push("start");
@@ -930,11 +961,11 @@ test("switching source while running confirms, stops, saves and restarts the ses
   expect(dialog).toHaveTextContent(/结束当前的翻译会话/);
   expect(within(dialog).getByRole("button", { name: "取消" })).toBeInTheDocument();
   expect(within(dialog).getByRole("button", { name: "确认切换" })).toBeInTheDocument();
-  expect(saveSettings).not.toHaveBeenCalled();
+  expect(patchSettings).not.toHaveBeenCalled();
 
   await user.click(within(dialog).getByRole("button", { name: "取消" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  expect(saveSettings).not.toHaveBeenCalled();
+  expect(patchSettings).not.toHaveBeenCalled();
   expect(stopSession).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "停止翻译" })).toBeInTheDocument();
 
@@ -943,9 +974,8 @@ test("switching source while running confirms, stops, saves and restarts the ses
   await user.click(within(confirmDialog).getByRole("button", { name: "确认切换" }));
 
   await waitFor(() => expect(calls).toEqual(["stop", "save", "start"]));
-  const saved = vi.mocked(saveSettings).mock.calls.at(-1)?.[0];
-  expect(saved?.audio.source).toBe("microphone");
-  expect(saved?.audio.deviceId).toBeNull();
+  const saved = vi.mocked(patchSettings).mock.calls.at(-1)?.[0];
+  expect(saved).toEqual({ audio: { source: "microphone", deviceId: null } });
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "系统声音" })).toHaveAttribute(
@@ -970,10 +1000,10 @@ test("switching device while running confirms and restarts with the selected dev
   await user.click(within(dialog).getByRole("button", { name: "确认切换" }));
 
   await waitFor(() => expect(stopSession).toHaveBeenCalledTimes(1));
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  const saved = vi.mocked(saveSettings).mock.calls.at(-1)?.[0];
-  expect(saved?.audio.deviceId).toBe("spk-2");
-  expect(saved?.audio.source).toBe("loopback");
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(patchSettings).mock.calls.at(-1)?.[0]).toEqual({
+    audio: { deviceId: "spk-2" },
+  });
   await waitFor(() => expect(startSession).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 });
@@ -983,7 +1013,7 @@ test("mid-session switch failure toasts and does not restart the session", async
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "开始翻译" }));
   await screen.findByRole("button", { name: "暂停" });
-  vi.mocked(saveSettings).mockRejectedValueOnce({ kind: "validation", message: "设置无效" });
+  vi.mocked(patchSettings).mockRejectedValueOnce({ kind: "validation", message: "设置无效" });
 
   await user.click(screen.getByRole("button", { name: "麦克风" }));
   const dialog = await screen.findByRole("dialog");
@@ -1066,6 +1096,187 @@ test("level meter renders a VAD threshold line at the sqrt-scaled RMS position",
   expect(line).toHaveAttribute("aria-label", "语音检测阈值");
   expect(screen.getByText(`语音检测阈值 ${Math.round(expected)}%`)).toBeInTheDocument();
   expect(screen.getByText(`当前 ${levelPercent()}%`)).toBeInTheDocument();
+});
+
+test("readiness jump targets translation when only translation is not ready", async () => {
+  vi.mocked(engineReadiness).mockResolvedValue({
+    asr: { ready: true, detail: "本地 Whisper 模型已就绪" },
+    translation: { ready: false, detail: "请填写翻译服务 API Key" },
+    issues: ["翻译服务：请填写翻译服务 API Key"],
+  });
+  const onOpenSettings = vi.fn();
+  renderWithProviders(<LivePage onOpenSettings={onOpenSettings} />);
+  const user = userEvent.setup();
+
+  const card = await screen.findByTestId("readiness-issues");
+  await user.click(within(card).getByRole("button", { name: "去检查设置" }));
+  expect(onOpenSettings).toHaveBeenCalledWith("translation");
+});
+
+test("audio phase error offers restart that clears the banner and starts a new session", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+
+  await emitError({ phase: "音频", message: "未找到音频设备" });
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent("音频阶段出错");
+  expect(within(alert).queryByRole("button", { name: "检查设置" })).not.toBeInTheDocument();
+
+  await user.click(within(alert).getByRole("button", { name: "重新开始" }));
+
+  await waitFor(() => expect(startSession).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.getByRole("button", { name: "停止翻译" })).toBeInTheDocument());
+  expect(screen.getByRole("status")).toHaveTextContent("监听中");
+});
+
+test("recognition, translation and session errors offer settings jump to the right section", async () => {
+  const onOpenSettings = vi.fn();
+  const view = renderWithProviders(<LivePage onOpenSettings={onOpenSettings} />);
+  const user = userEvent.setup();
+  await waitFor(() =>
+    expect(eventMocks.handlers.error).toBeTypeOf("function"),
+  );
+
+  await emitError({ phase: "识别", message: "模型加载失败" });
+  let alert = screen.getByRole("alert");
+  await user.click(within(alert).getByRole("button", { name: "检查设置" }));
+  expect(onOpenSettings).toHaveBeenLastCalledWith("asr");
+
+  await emitError({ phase: "翻译", message: "google: HTTP 429" });
+  alert = screen.getByRole("alert");
+  await user.click(within(alert).getByRole("button", { name: "检查设置" }));
+  expect(onOpenSettings).toHaveBeenLastCalledWith("translation");
+
+  await emitError({ phase: "会话", message: "会话已关闭" });
+  alert = screen.getByRole("alert");
+  await user.click(within(alert).getByRole("button", { name: "检查设置" }));
+  expect(onOpenSettings).toHaveBeenLastCalledWith(undefined);
+
+  await user.click(within(alert).getByRole("button", { name: "关闭错误提示" }));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  view.unmount();
+});
+
+test("stopping a session with segments shows a dismissible summary and opens history", async () => {
+  const onOpenHistory = vi.fn();
+  const user = userEvent.setup();
+  renderWithProviders(<LivePage onOpenHistory={onOpenHistory} />);
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "输入设备" })).toHaveTextContent("扬声器 (Realtek)"),
+  );
+  await emitState(RUNNING_STATE);
+  await emitSubtitle({ id: 1, original: "hello", translated: "你好", latencyMs: 200 });
+  await emitSubtitle({ id: 2, original: "world", translated: null, latencyMs: 400 });
+
+  await user.click(screen.getByRole("button", { name: "停止翻译" }));
+  await waitFor(() => expect(stopSession).toHaveBeenCalledTimes(1));
+
+  const summary = await screen.findByTestId("session-summary");
+  expect(summary).toHaveTextContent("会话已结束");
+  expect(summary).toHaveTextContent("共 2 段字幕");
+  expect(summary).toHaveTextContent("平均延迟 300 ms");
+  expect(summary).toHaveTextContent("失败 1 段");
+  expect(summary).toHaveTextContent(/时长 \d{2}:\d{2}/);
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+
+  await user.click(within(summary).getByRole("button", { name: "查看历史记录" }));
+  expect(onOpenHistory).toHaveBeenCalledTimes(1);
+
+  await user.click(within(summary).getByRole("button", { name: "关闭" }));
+  expect(screen.queryByTestId("session-summary")).not.toBeInTheDocument();
+});
+
+test("session summary clears on the next start and does not show after empty sessions", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole("button", { name: "开始翻译" }));
+  await waitFor(() => expect(startSession).toHaveBeenCalledTimes(1));
+  await user.click(screen.getByRole("button", { name: "停止翻译" }));
+  await waitFor(() => expect(stopSession).toHaveBeenCalledTimes(1));
+  expect(screen.queryByTestId("session-summary")).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "开始翻译" }));
+  await waitFor(() => expect(startSession).toHaveBeenCalledTimes(2));
+  await emitSubtitle({ id: 1, original: "hello", translated: "你好" });
+  await emitState(IDLE_STATE);
+  expect(await screen.findByTestId("session-summary")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "开始翻译" }));
+  await waitFor(() => expect(startSession).toHaveBeenCalledTimes(3));
+  expect(screen.queryByTestId("session-summary")).not.toBeInTheDocument();
+});
+
+test("shows truncation notice beyond 200 subtitles and opens history", async () => {
+  const onOpenHistory = vi.fn();
+  renderWithProviders(<LivePage onOpenHistory={onOpenHistory} />);
+  const user = userEvent.setup();
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "输入设备" })).toHaveTextContent("扬声器 (Realtek)"),
+  );
+  const baseTs = new Date(2026, 11, 25, 12, 0, 0).getTime();
+
+  const emitMany = async (count: number) => {
+    await act(async () => {
+      eventMocks.handlers.subtitle?.({
+        id: count,
+        sessionId: 42,
+        tsMs: baseTs + count * 1000,
+        original: `原文 ${count}`,
+        translated: `译文 ${count}`,
+        detectedLang: "en",
+        durationMs: 500,
+        latencyMs: 100,
+      });
+    });
+  };
+  await act(async () => {
+    for (let index = 1; index <= 200; index += 1) {
+      eventMocks.handlers.subtitle?.({
+        id: index,
+        sessionId: 42,
+        tsMs: baseTs + index * 1000,
+        original: `原文 ${index}`,
+        translated: `译文 ${index}`,
+        detectedLang: "en",
+        durationMs: 500,
+        latencyMs: 100,
+      });
+    }
+  });
+  expect(screen.queryByTestId("truncation-notice")).not.toBeInTheDocument();
+
+  await emitMany(201);
+
+  const notice = screen.getByTestId("truncation-notice");
+  expect(notice).toHaveTextContent("仅显示最近 200 条字幕，完整记录已保存到历史记录");
+  await user.click(within(notice).getByRole("button", { name: "查看历史记录" }));
+  expect(onOpenHistory).toHaveBeenCalledTimes(1);
+});
+
+test("live subtitle copy writes formatted segment text to the clipboard", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  const feed = () => screen.getByRole("log", { name: "字幕流" });
+
+  await emitSubtitle({ id: 1, original: "hello", translated: "你好" });
+  await emitSubtitle({ id: 2, original: "raw only", translated: null });
+
+  const copyButtons = within(feed()).getAllByRole("button", { name: "复制字幕" });
+  expect(copyButtons).toHaveLength(2);
+
+  await user.click(copyButtons[0]);
+  await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("hello\n你好"));
+  expect(toast.success).toHaveBeenCalledWith("已复制到剪贴板");
+
+  await user.click(copyButtons[1]);
+  await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("raw only"));
 });
 
 test("feed header keeps the subtitle count without duplicating the running indicator", async () => {

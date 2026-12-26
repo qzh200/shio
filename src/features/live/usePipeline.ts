@@ -32,7 +32,7 @@ import type {
 } from "@/types";
 
 /** 字幕流最多保留的条目数；超出时丢弃最早的条目。会话统计不受此上限影响。 */
-const MAX_SUBTITLES = 200;
+export const MAX_SUBTITLES = 200;
 
 const IDLE_STATE: PipelineState = {
   running: false,
@@ -44,6 +44,15 @@ const IDLE_STATE: PipelineState = {
 function clampLevel(rms: number): number {
   if (!Number.isFinite(rms)) return 0;
   return Math.min(1, Math.max(0, rms));
+}
+
+/** 刚结束会话的汇总数据：运行 → 空闲且至少有 1 段字幕时生成。 */
+export interface PipelineSessionSummary {
+  segmentCount: number;
+  averageLatency: number | null;
+  elapsedSec: number;
+  /** 翻译失败（translated === null）的字幕段数。 */
+  failedCount: number;
 }
 
 export interface UsePipelineResult {
@@ -58,10 +67,14 @@ export interface UsePipelineResult {
   segmentCount: number;
   /** 当前会话全部字幕的平均延迟（毫秒），无字幕时为 null。 */
   averageLatency: number | null;
+  /** 当前会话翻译失败的字幕段数。 */
+  failedCount: number;
   /** 当前运行会话的开始时间戳（毫秒）；未运行时为 null。 */
   sessionStartedAt: number | null;
   /** 当前（或刚结束的）会话已持续秒数；新会话开始时归零，停止后保持最终值。 */
   elapsedSec: number;
+  /** 最近一次运行→空闲且产生字幕的会话汇总；下次开始或关闭后清空。 */
+  summary: PipelineSessionSummary | null;
   start: () => Promise<void>;
   stop: () => Promise<void>;
   pause: () => Promise<void>;
@@ -69,14 +82,16 @@ export interface UsePipelineResult {
   /** 重新翻译一条失败字幕；成功后按 id 就地替换字幕流中的条目并返回新字幕。 */
   retrySegment: (segmentId: number) => Promise<SubtitleSegment>;
   clearError: () => void;
+  dismissSummary: () => void;
 }
 
 interface SessionTotals {
   segmentCount: number;
   totalLatencyMs: number;
+  failedCount: number;
 }
 
-const EMPTY_TOTALS: SessionTotals = { segmentCount: 0, totalLatencyMs: 0 };
+const EMPTY_TOTALS: SessionTotals = { segmentCount: 0, totalLatencyMs: 0, failedCount: 0 };
 
 /**
  * 实时翻译管线的前端状态：订阅 `subtitle` / `subtitle-interim` / `pipeline-state` /
@@ -91,9 +106,34 @@ function usePipelineState(): UsePipelineResult {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [level, setLevel] = useState(0);
   const [error, setError] = useState<PipelineErrorPayload | null>(null);
+  const [summary, setSummary] = useState<PipelineSessionSummary | null>(null);
   const receivedStateRef = useRef(false);
   const runningRef = useRef(false);
+  const wasRunningRef = useRef(false);
+  const subtitlesRef = useRef<SubtitleSegment[]>([]);
   const sessionClockRef = useRef<{ sessionId: number | null; startedAt: number } | null>(null);
+
+  useEffect(() => {
+    subtitlesRef.current = subtitles;
+  }, [subtitles]);
+
+  // 运行 → 空闲且产生过字幕时生成会话汇总；下一次开始（running → true）时清空。
+  useEffect(() => {
+    const wasRunning = wasRunningRef.current;
+    wasRunningRef.current = state.running;
+    if (state.running) {
+      setSummary(null);
+      return;
+    }
+    if (wasRunning && totals.segmentCount > 0) {
+      setSummary({
+        segmentCount: totals.segmentCount,
+        averageLatency: Math.round(totals.totalLatencyMs / totals.segmentCount),
+        elapsedSec,
+        failedCount: totals.failedCount,
+      });
+    }
+  }, [state.running, totals, elapsedSec]);
 
   // 会话时钟保存在 Provider 内：切换页面导致 LivePage 卸载后计时仍持续，
   // 切回时从原开始时间继续，而不是重新从 00:00 开始。
@@ -146,6 +186,7 @@ function usePipelineState(): UsePipelineResult {
         setTotals((prev) => ({
           segmentCount: prev.segmentCount + 1,
           totalLatencyMs: prev.totalLatencyMs + segment.latencyMs,
+          failedCount: prev.failedCount + (segment.translated === null ? 1 : 0),
         }));
         // 最终字幕到达：移除同一会话、同一原文的临时字幕。
         setInterims((prev) =>
@@ -235,6 +276,7 @@ function usePipelineState(): UsePipelineResult {
     setTotals(EMPTY_TOTALS);
     setLevel(0);
     setError(null);
+    setSummary(null);
     setState(next);
   }, [syncSession]);
 
@@ -270,6 +312,7 @@ function usePipelineState(): UsePipelineResult {
 
   const retrySegment = useCallback(async (segmentId: number) => {
     const updated = await retranslateSegment(segmentId);
+    const previous = subtitlesRef.current.find((item) => item.id === segmentId);
     setSubtitles((prev) => {
       const index = prev.findIndex((item) => item.id === segmentId);
       if (index < 0) return prev;
@@ -277,10 +320,17 @@ function usePipelineState(): UsePipelineResult {
       next[index] = updated;
       return next;
     });
+    if (previous?.translated === null && updated.translated !== null) {
+      setTotals((prev) => ({
+        ...prev,
+        failedCount: Math.max(0, prev.failedCount - 1),
+      }));
+    }
     return updated;
   }, []);
 
   const clearError = useCallback(() => setError(null), []);
+  const dismissSummary = useCallback(() => setSummary(null), []);
 
   return {
     state,
@@ -293,14 +343,17 @@ function usePipelineState(): UsePipelineResult {
       totals.segmentCount === 0
         ? null
         : Math.round(totals.totalLatencyMs / totals.segmentCount),
+    failedCount: totals.failedCount,
     sessionStartedAt,
     elapsedSec,
+    summary,
     start,
     stop,
     pause,
     resume,
     retrySegment,
     clearError,
+    dismissSummary,
   };
 }
 
