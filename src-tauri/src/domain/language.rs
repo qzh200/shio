@@ -100,7 +100,7 @@ pub fn libretranslate_code(code: &str) -> &str {
 
 /// LLM 提示词使用的英文语言名；`auto` 与未知代码原样返回。
 pub fn llm_language_name(code: &str) -> &str {
-    let mapped = match code {
+    match code {
         "zh-CN" => "Simplified Chinese",
         "zh-TW" => "Traditional Chinese",
         "en" => "English",
@@ -122,8 +122,7 @@ pub fn llm_language_name(code: &str) -> &str {
         "pl" => "Polish",
         "uk" => "Ukrainian",
         other => other,
-    };
-    mapped
+    }
 }
 
 #[cfg(test)]

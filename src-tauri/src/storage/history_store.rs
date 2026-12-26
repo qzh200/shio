@@ -13,6 +13,8 @@ use crate::domain::subtitle::{SessionSummary, SubtitleSegment};
 pub trait HistoryStore: Send + Sync {
     fn create_session(&self, source_lang: &str, target_lang: &str) -> AppResult<i64>;
     fn end_session(&self, session_id: i64) -> AppResult<()>;
+    // 参数直接对应 segments 表字段，保持 trait 签名清晰。
+    #[allow(clippy::too_many_arguments)]
     fn add_segment(
         &self,
         session_id: i64,
