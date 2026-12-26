@@ -56,8 +56,8 @@
 
 ### 2.5 品牌与图标
 
-- 品牌标记 `BrandMark`（`src/components/layout/BrandMark.tsx`）：内联 SVG，两道潮汐弧使用 `hsl(var(--primary))`，底部字幕基线使用 `var(--text-strong)`，`aria-hidden`；随主题令牌着色，直接作为品牌符号使用，不再套渐变磁贴。
-- 应用与站点图标：`src/assets/app-icon.svg` 为 1024 母版（薄荷→青绿渐变 `#5eead4` → `#0d9488` 圆角方形底 + 白色 0.35 内高光描边 + 深墨绿 `#052e2a` 两道潮汐弧 + 白色字幕基线），`public/favicon.svg` 镜像同一几何与配色，`src-tauri/icons/` 由母版重新生成（`32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.ico`、`icon.png` 等，未生成 android / ios 目录）；与 `BrandMark` 几何同构，`BrandMark` 保持主题令牌着色（`hsl(var(--primary))` / `var(--text-strong)`）与几何不变。
+- 品牌标记 `BrandMark`（`src/components/layout/BrandMark.tsx`）：内联 SVG，一道墨色单波浪使用 `var(--text-strong)`，下方青色字幕短条使用 `hsl(var(--primary))`，`aria-hidden`；随主题令牌着色，直接作为品牌符号使用，不套底板磁贴。
+- 应用与站点图标：`src/assets/app-icon.svg` 为 1024 母版（瓷白→雾灰渐变 `#ffffff` → `#e9eff6` 圆角方形底 + 墨蓝 0.14 细描边 + 墨蓝 `#0f2942` 单波浪 + 青色 `#0f9e8a` 字幕短条），`public/favicon.svg` 镜像同一几何与配色，`src-tauri/icons/` 由母版重新生成（`32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.ico`、`icon.png` 等，未生成 android / ios 目录）；与 `BrandMark` 几何同构，`BrandMark` 采用主题令牌着色（`var(--text-strong)` 波浪 / `hsl(var(--primary))` 字幕条）。
 - 共享图标映射 `src/lib/icons.ts`：`PAGE_ICONS`（`live` `Captions`、`history` `History`、`settings` `Settings`）、`SETTINGS_SECTION_ICONS`（`audio` `AudioLines`、`asr` `Mic`、`translation` `Languages`、`overlay` `Layers`、`general` `SlidersHorizontal`）、`AUDIO_SOURCE_ICONS`（`loopback` `MonitorSpeaker`、`microphone` `Mic`）与 `AUDIO_SOURCE_OPTIONS`（音频来源值 + 显示名「系统声音 / 麦克风」+ 图标）、`PHASE_ICONS`（`idle` / `listening` `AudioLines`、`paused` `Pause`、`recognizing` `ScanText`、`translating` `Languages`、`error` `TriangleAlert`）。侧边栏、命令面板、设置页、实时页音频来源、首次引导与会话控制台相位环统一从这里取图标，不再各自维护映射。
 
 ## 3. 外壳
