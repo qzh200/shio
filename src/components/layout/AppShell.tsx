@@ -2,15 +2,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { toast } from "sonner";
-import { Download, Keyboard, LoaderCircle, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
+import { ChevronRight, Download, Keyboard, LoaderCircle, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
 import { checkUpdate, installUpdate, UPDATE_INFO_QUERY_KEY } from "@/lib/api/app";
 import { toErrorMessage } from "@/lib/api/errors";
 import { appInfo } from "@/lib/api/session";
 import { onNavigate, type UnlistenFn } from "@/lib/api/events";
 import { getSettings } from "@/lib/api/settings";
-import { DEFAULT_SETTINGS_SECTION, isPageKey, isSettingsSectionId, PAGES, routeTitle, SHORTCUT_PAGES, type PageKey, type Route, type SettingsSectionId } from "@/lib/navigation";
+import { DEFAULT_SETTINGS_SECTION, isPageKey, isSettingsSectionId, PAGES, routeTitle, SETTINGS_GROUPS, SETTINGS_SECTION_LABELS, SHORTCUT_PAGES, type PageKey, type Route, type SettingsSectionId } from "@/lib/navigation";
 import { formatAccelerator, GLOBAL_SHORTCUT_ACTIONS, WINDOW_SHORTCUTS } from "@/lib/shortcuts";
-import { PAGE_ICONS } from "@/lib/icons";
+import { PAGE_ICONS, SETTINGS_SECTION_ICONS } from "@/lib/icons";
 import { cn } from "@/lib/utils";
 import type { Settings, UpdateInfo } from "@/types";
 import { HistoryPage } from "@/features/history/HistoryPage";
@@ -60,10 +60,25 @@ function ShortcutHelpDialog({ open, onOpenChange, settings, onNavigate }: { open
   );
 }
 const COLLAPSED_STORAGE_KEY = "shio.sidebar.collapsed";
+const SETTINGS_EXPANDED_STORAGE_KEY = "shio.sidebar.settings-expanded";
 const REVEAL = "pointer-events-none opacity-0 outline-none transition-[opacity,background-color,color] duration-150 hover:bg-[var(--surface-2)] hover:text-ink focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/70 motion-reduce:transition-none";
-/** 左侧导航栏：品牌、主导航与页脚状态；可收起为图标栏。 */
+/** 左侧导航栏：品牌、主导航（设置分区可展开）与页脚状态；可收起为图标栏。 */
 function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version, update, updating, onInstallUpdate, className }: { route: Route; onNavigate: (page: PageKey, section?: SettingsSectionId) => void; collapsed: boolean; onToggleCollapsed: () => void; version?: string; update: UpdateInfo | null; updating: boolean; onInstallUpdate?: () => void; className?: string }) {
   const { state } = usePipeline();
+  const [settingsExpanded, setSettingsExpanded] = useState(() => { try { return localStorage.getItem(SETTINGS_EXPANDED_STORAGE_KEY) === "1"; } catch { return false; } });
+  const toggleSettingsExpanded = () => {
+    setSettingsExpanded((prev) => {
+      const next = !prev;
+      try { localStorage.setItem(SETTINGS_EXPANDED_STORAGE_KEY, next ? "1" : "0"); } catch { /* 存储不可用时仅保留当前会话内的展开状态。 */ }
+      return next;
+    });
+  };
+  useEffect(() => {
+    if (route.page !== "settings") return;
+    setSettingsExpanded(true);
+    try { localStorage.setItem(SETTINGS_EXPANDED_STORAGE_KEY, "1"); } catch { /* 存储不可用时仅保留当前会话内的展开状态。 */ }
+  }, [route.page]);
+  const activeSettingsSection = route.page === "settings" ? route.section : null;
   const versionLabel = version ? `v${version}` : "—";
   const brandTitle = version ? `Shio ${versionLabel}` : "Shio";
   const updateTitle = update ? `发现新版本 v${update.version}，点击更新` : undefined;
@@ -87,17 +102,48 @@ function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version,
         {PAGES.map((page) => {
           const Icon = PAGE_ICONS[page.key];
           const isActive = page.key === route.page;
+          const settingsOpen = page.key === "settings" && settingsExpanded && !collapsed;
+          const showSurface = isActive && !settingsOpen;
           return (
-            <Tooltip key={page.key}>
-              <TooltipTrigger asChild>
-                <button type="button" aria-current={isActive ? "page" : undefined} onClick={() => onNavigate(page.key)} className={cn("group relative flex items-center rounded-xl outline-none transition-[background-color,color] duration-150 focus-visible:ring-2 focus-visible:ring-ring/70", collapsed ? "h-11 w-11 justify-center" : "h-10 w-full gap-2.5 px-3 text-[13px] font-medium", isActive ? "bg-[var(--surface-2)] text-ink" : "text-ink-muted hover:bg-[var(--surface-2)] hover:text-ink")}>
-                  {isActive ? <span aria-hidden="true" className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full bg-primary" /> : null}
-                  <Icon className={cn("h-[18px] w-[18px] shrink-0", isActive ? "text-primary" : undefined)} strokeWidth={1.9} aria-hidden="true" />
-                  <span className={cn(collapsed ? "sr-only" : "min-w-0 flex-1 truncate text-left")}>{page.label}</span>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="right" className="flex items-center gap-2">{page.label}<Kbd>Ctrl {page.shortcut}</Kbd></TooltipContent>
-            </Tooltip>
+            <div key={page.key} className="flex flex-col">
+              <Tooltip>
+                <div className={cn("group relative flex items-center rounded-xl transition-[background-color,color] duration-150", collapsed ? "h-11 w-11 justify-center" : "h-10 w-full", showSurface ? "bg-[var(--surface-2)] text-ink" : isActive ? "text-ink" : "text-ink-muted hover:bg-[var(--surface-2)] hover:text-ink")}>
+                  {showSurface ? <span aria-hidden="true" className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full bg-primary" /> : null}
+                  <TooltipTrigger asChild>
+                    <button type="button" aria-current={isActive ? "page" : undefined} onClick={() => onNavigate(page.key)} className={cn("flex min-w-0 flex-1 items-center rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/70", collapsed ? "h-11 w-11 justify-center" : "h-10 gap-2.5 px-3 text-[13px] font-medium")}>
+                      <Icon className={cn("h-[18px] w-[18px] shrink-0", isActive ? "text-primary" : undefined)} strokeWidth={1.9} aria-hidden="true" />
+                      <span className={cn(collapsed ? "sr-only" : "min-w-0 flex-1 truncate text-left")}>{page.label}</span>
+                    </button>
+                  </TooltipTrigger>
+                  {page.key === "settings" && !collapsed ? (
+                    <button type="button" onClick={toggleSettingsExpanded} aria-expanded={settingsExpanded} aria-controls="sidebar-settings-sections" aria-label={settingsExpanded ? "收起设置分区" : "展开设置分区"} title={settingsExpanded ? "收起设置分区" : "展开设置分区"} className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-faint outline-none transition-colors duration-150 hover:bg-[var(--surface-3)] hover:text-ink focus-visible:ring-2 focus-visible:ring-ring/70">
+                      <ChevronRight className={cn("h-4 w-4 transition-transform duration-150 motion-reduce:transition-none", settingsExpanded && "rotate-90")} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+                <TooltipContent side="right" className="flex items-center gap-2">{page.label}<Kbd>Ctrl {page.shortcut}</Kbd></TooltipContent>
+              </Tooltip>
+              {page.key === "settings" && settingsOpen ? (
+                <div id="sidebar-settings-sections" data-testid="sidebar-settings-sections" className="ml-[21px] mt-1.5 flex flex-col gap-1 border-l border-line pl-2.5">
+                  {SETTINGS_GROUPS.map((group) => (
+                    <div key={group.label} className="flex flex-col gap-0.5">
+                      <span className="px-2.5 pb-1 text-[11px] font-medium leading-4 text-ink-faint">{group.label}</span>
+                      {group.sections.map((section) => {
+                        const SectionIcon = SETTINGS_SECTION_ICONS[section];
+                        const current = activeSettingsSection === section;
+                        return (
+                          <button key={section} type="button" aria-current={current ? "page" : undefined} onClick={() => onNavigate("settings", section)} className={cn("group relative flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] font-medium outline-none transition-[background-color,color] duration-150 focus-visible:ring-2 focus-visible:ring-ring/70", current ? "bg-[var(--surface-2)] text-ink" : "text-ink-muted hover:bg-[var(--surface-2)] hover:text-ink")}>
+                            {current ? <span aria-hidden="true" className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-full bg-primary" /> : null}
+                            <SectionIcon className={cn("h-[15px] w-[15px] shrink-0", current ? "text-primary" : "text-ink-faint group-hover:text-ink")} aria-hidden="true" />
+                            <span className="min-w-0 flex-1 truncate">{SETTINGS_SECTION_LABELS[section]}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
           );
         })}
       </nav>
@@ -203,7 +249,7 @@ export function AppShell() {
           <main className="relative min-h-0 flex-1 overflow-hidden">
             <AnimatePresence mode="wait" initial={false}>
               <motion.div key={route.page} initial={reducedMotion ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={reducedMotion ? { opacity: 1 } : { opacity: 0, y: -6 }} transition={reducedMotion ? { duration: 0 } : { duration: 0.18, ease: [0.22, 1, 0.36, 1] }} className="h-full min-h-0">
-                {route.page === "live" ? <LivePage onOpenSettings={(section) => navigate("settings", section)} onOpenHistory={() => navigate("history")} /> : route.page === "settings" ? <SettingsPage section={route.section} onSelectSection={(section) => navigate("settings", section)} /> : <HistoryPage />}
+                {route.page === "live" ? <LivePage onOpenSettings={(section) => navigate("settings", section)} onOpenHistory={() => navigate("history")} /> : route.page === "settings" ? <SettingsPage section={route.section} /> : <HistoryPage />}
               </motion.div>
             </AnimatePresence>
           </main>

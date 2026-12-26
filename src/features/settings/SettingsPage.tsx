@@ -3,8 +3,7 @@ import { Info, LoaderCircle, RefreshCw, RotateCcw, TriangleAlert } from "lucide-
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { SETTINGS_SECTION_ICONS } from "@/lib/icons";
-import { SETTINGS_GROUPS, SETTINGS_SECTION_LABELS, type SettingsSectionId } from "@/lib/navigation";
-import { cn } from "@/lib/utils";
+import { SETTINGS_SECTION_LABELS, type SettingsSectionId } from "@/lib/navigation";
 import type { Settings, SettingsResetSection } from "@/types";
 import { usePipeline } from "@/features/live/usePipeline";
 import { Button } from "@/components/ui/button";
@@ -38,7 +37,7 @@ const SECTIONS: Record<SettingsSectionId, (settings: Settings, running: boolean)
   about: (_, running) => <AboutDataSection running={running} />,
 };
 function SettingsLoading() {
-  return <div className="flex min-h-0 flex-1 flex-col" aria-busy="true"><div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-[13px] text-ink-muted"><LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />正在加载设置…</div></div>;
+  return <div className="flex h-full min-h-0 flex-col" aria-busy="true"><div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-[13px] text-ink-muted"><LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />正在加载设置…</div></div>;
 }
 function SettingsSection({ id, title, description, action, children }: { id: SettingsSectionId; title: string; description: string; action?: ReactNode; children: ReactNode }) {
   const titleId = `settings-${id}-title`, Icon = SETTINGS_SECTION_ICONS[id];
@@ -57,31 +56,9 @@ function SettingsSection({ id, title, description, action, children }: { id: Set
     </section>
   );
 }
-export interface SettingsPageProps { section: SettingsSectionId; onSelectSection: (section: SettingsSectionId) => void }
-/** 设置分区导航：页内两栏左侧，分组与激活态与侧栏一致。 */
-function SettingsNav({ section, onSelectSection }: SettingsPageProps) {
-  return (
-    <nav aria-label="设置分区" data-testid="settings-section-nav" className="flex w-[176px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-line px-3 py-4">
-      {SETTINGS_GROUPS.map((group) => (
-        <div key={group.label} className="flex flex-col gap-0.5 pb-2 last:pb-0">
-          <span className="px-2 pb-1 text-[11px] font-medium leading-4 text-ink-faint">{group.label}</span>
-          {group.sections.map((id) => {
-            const Icon = SETTINGS_SECTION_ICONS[id], current = id === section;
-            return (
-              <button key={id} type="button" aria-current={current ? "page" : undefined} onClick={() => onSelectSection(id)} className={cn("group relative flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] font-medium outline-none transition-[background-color,color] duration-150 focus-visible:ring-2 focus-visible:ring-ring/70", current ? "bg-[var(--surface-2)] text-ink" : "text-ink-muted hover:bg-[var(--surface-2)] hover:text-ink")}>
-                {current ? <span aria-hidden="true" className="absolute left-0 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-full bg-primary" /> : null}
-                <Icon className={cn("h-[15px] w-[15px] shrink-0", current ? "text-primary" : "text-ink-faint group-hover:text-ink")} aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate">{SETTINGS_SECTION_LABELS[id]}</span>
-              </button>
-            );
-          })}
-        </div>
-      ))}
-    </nav>
-  );
-}
-/** 设置页（页内分区导航 + 自动保存）：只渲染传入分区的 `.panel`，上方为会话进行中提示。 */
-export function SettingsPage({ section, onSelectSection }: SettingsPageProps) {
+export interface SettingsPageProps { section: SettingsSectionId }
+/** 设置页（单分区 + 自动保存）：只渲染传入分区的 `.panel`，上方为会话进行中提示；分区导航在侧栏。 */
+export function SettingsPage({ section }: SettingsPageProps) {
   const { data: settings, isError, isFetching, error, refetch } = useSettingsData();
   const { state: pipelineState } = usePipeline();
   const running = pipelineState.running, resetSection = useResetSettingsSection();
@@ -95,25 +72,24 @@ export function SettingsPage({ section, onSelectSection }: SettingsPageProps) {
     } finally { setResetting(false); }
   };
   const resetDescription = resetTarget ? `确定恢复「${SETTINGS_SECTION_LABELS[resetTarget]}」的默认设置吗？${resetTarget === "asr" || resetTarget === "translation" ? "该分区的自定义配置与已保存的 API 密钥都会重置" : "该分区的自定义配置都会重置"}，且无法撤销。` : "";
+  if (!settings) {
+    if (isError) return (
+      <div className="flex h-full min-h-0 flex-col"><div className="flex min-h-0 flex-1 items-start px-6 pb-5 pt-4"><div role="alert" className="panel w-full max-w-lg p-5">
+        <div className="flex items-start gap-3">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-destructive/12 text-destructive-text"><TriangleAlert className="h-4 w-4" aria-hidden="true" /></span>
+          <div className="min-w-0 space-y-1"><p className="text-[13px] font-semibold text-ink">无法加载设置</p><p className="break-words text-xs leading-relaxed text-ink-muted">{toErrorMessage(error)}</p></div>
+        </div>
+        <Button className="mt-4" variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching} aria-busy={isFetching}><RefreshCw className={isFetching ? "animate-spin" : undefined} aria-hidden="true" />重试</Button>
+      </div></div></div>
+    );
+    return <SettingsLoading />;
+  }
   return (
-    <div className="flex h-full min-h-0">
-      <SettingsNav section={section} onSelectSection={onSelectSection} />
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {!settings ? (isError ? (
-          <div className="flex min-h-0 flex-1 flex-col"><div className="flex min-h-0 flex-1 items-start px-6 pb-5 pt-4"><div role="alert" className="panel w-full max-w-lg p-5">
-            <div className="flex items-start gap-3">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-destructive/12 text-destructive-text"><TriangleAlert className="h-4 w-4" aria-hidden="true" /></span>
-              <div className="min-w-0 space-y-1"><p className="text-[13px] font-semibold text-ink">无法加载设置</p><p className="break-words text-xs leading-relaxed text-ink-muted">{toErrorMessage(error)}</p></div>
-            </div>
-            <Button className="mt-4" variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching} aria-busy={isFetching}><RefreshCw className={isFetching ? "animate-spin" : undefined} aria-hidden="true" />重试</Button>
-          </div></div></div>
-        ) : <SettingsLoading />) : (
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-5 pt-4"><div className="flex w-full max-w-[960px] min-w-0 flex-col gap-4">
-            {running ? <div role="status" className="flex items-start gap-2.5 rounded-xl border border-warning/25 bg-warning/[0.08] px-3.5 py-2.5 text-xs leading-relaxed text-warning-text"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /><p>{RUNNING_NOTICE}</p></div> : null}
-            <SettingsSection id={section} title={SETTINGS_SECTION_LABELS[section]} description={SECTION_DESCRIPTIONS[section]} action={section !== "about" ? <BusyButton variant="ghost" size="sm" className="h-7 px-2 text-xs text-ink-muted" icon={RotateCcw} onClick={() => setResetTarget(section)}>恢复本节默认</BusyButton> : undefined}>{SECTIONS[section](settings, running)}</SettingsSection>
-          </div></div>
-        )}
-      </div>
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-5 pt-4"><div className="flex w-full max-w-[960px] min-w-0 flex-col gap-4">
+        {running ? <div role="status" className="flex items-start gap-2.5 rounded-xl border border-warning/25 bg-warning/[0.08] px-3.5 py-2.5 text-xs leading-relaxed text-warning-text"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /><p>{RUNNING_NOTICE}</p></div> : null}
+        <SettingsSection id={section} title={SETTINGS_SECTION_LABELS[section]} description={SECTION_DESCRIPTIONS[section]} action={section !== "about" ? <BusyButton variant="ghost" size="sm" className="h-7 px-2 text-xs text-ink-muted" icon={RotateCcw} onClick={() => setResetTarget(section)}>恢复本节默认</BusyButton> : undefined}>{SECTIONS[section](settings, running)}</SettingsSection>
+      </div></div>
       <ConfirmDialog open={resetTarget !== null} title="恢复本节默认" description={resetDescription} confirmLabel="确认恢复" icon={RotateCcw} busy={resetting} onCancel={() => setResetTarget(null)} onConfirm={handleConfirmResetSection} />
     </div>
   );
