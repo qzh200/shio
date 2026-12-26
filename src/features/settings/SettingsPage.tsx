@@ -1,21 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AudioLines,
   Info,
-  Languages,
-  Layers,
   LoaderCircle,
-  Palette,
   RefreshCw,
   RotateCcw,
   Save,
-  Sparkles,
+  ShieldCheck,
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
 import { toErrorMessage } from "@/lib/api/errors";
 import { engineReadiness } from "@/lib/api/providers";
+import { SETTINGS_SECTION_ICONS, type SettingsSectionId } from "@/lib/icons";
 import { ASR_LABELS, TRANSLATION_LABELS } from "@/lib/providers";
 import { usePipeline } from "@/features/live/usePipeline";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -38,36 +35,30 @@ import { TranslationSection } from "./sections/TranslationSection";
 import { useSettings } from "./useSettings";
 
 const SECTIONS: ReadonlyArray<{
-  id: string;
+  id: SettingsSectionId;
   label: string;
-  icon: LucideIcon;
 }> = [
-  { id: "audio", label: "音频", icon: AudioLines },
-  { id: "asr", label: "语音识别", icon: Sparkles },
-  { id: "translation", label: "翻译服务", icon: Languages },
-  { id: "overlay", label: "悬浮窗", icon: Layers },
-  { id: "general", label: "通用", icon: Palette },
+  { id: "audio", label: "音频" },
+  { id: "asr", label: "语音识别" },
+  { id: "translation", label: "翻译服务" },
+  { id: "overlay", label: "悬浮窗" },
+  { id: "general", label: "通用" },
 ];
 
 const PAGE_DESCRIPTION = "配置音频来源、语音识别、翻译服务商、悬浮窗外观与主题。";
 
-interface SectionProps {
-  id: string;
+interface SectionHeadingProps {
+  titleId?: string;
   title: string;
   description: string;
   icon: LucideIcon;
-  children: ReactNode;
+  action?: ReactNode;
 }
 
-function Section({ id, title, description, icon: Icon, children }: SectionProps) {
-  const titleId = `settings-${id}-title`;
+function SectionHeading({ titleId, title, description, icon: Icon, action }: SectionHeadingProps) {
   return (
-    <section
-      id={`settings-${id}`}
-      aria-labelledby={titleId}
-      className="scroll-mt-2"
-    >
-      <div className="mb-3.5 flex items-center gap-3">
+    <div className="mb-3.5 flex items-center justify-between gap-3">
+      <div className="flex min-w-0 items-center gap-3">
         <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-primary">
           <Icon className="h-4 w-4" aria-hidden="true" />
         </span>
@@ -78,6 +69,32 @@ function Section({ id, title, description, icon: Icon, children }: SectionProps)
           <p className="mt-0.5 text-xs leading-5 text-ink-muted">{description}</p>
         </div>
       </div>
+      {action ? <div className="ml-auto flex shrink-0 items-center">{action}</div> : null}
+    </div>
+  );
+}
+
+interface SectionProps {
+  id: SettingsSectionId;
+  title: string;
+  description: string;
+  children: ReactNode;
+}
+
+function Section({ id, title, description, children }: SectionProps) {
+  const titleId = `settings-${id}-title`;
+  return (
+    <section
+      id={`settings-${id}`}
+      aria-labelledby={titleId}
+      className="scroll-mt-2"
+    >
+      <SectionHeading
+        titleId={titleId}
+        icon={SETTINGS_SECTION_ICONS[id]}
+        title={title}
+        description={description}
+      />
       <div className="panel p-4 md:p-5">{children}</div>
     </section>
   );
@@ -119,6 +136,26 @@ function ReadinessRow({ label, providerLabel, ready, detail }: ReadinessRowProps
   );
 }
 
+interface ReadinessRefreshProps {
+  fetching: boolean;
+  onRefresh: () => void;
+}
+
+function ReadinessRefresh({ fetching, onRefresh }: ReadinessRefreshProps) {
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      onClick={onRefresh}
+      disabled={fetching}
+      aria-busy={fetching}
+    >
+      <RefreshCw className={fetching ? "animate-spin" : undefined} aria-hidden="true" />
+      重新检测
+    </Button>
+  );
+}
+
 interface ReadinessCardProps {
   asrLabel: string;
   translationLabel: string;
@@ -139,71 +176,61 @@ function ReadinessCard({
   onRefresh,
 }: ReadinessCardProps) {
   return (
-    <div className="panel p-4 md:p-5" data-testid="readiness-card">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-[15px] font-semibold leading-5 tracking-tight text-ink">引擎就绪</h2>
-          <p className="mt-0.5 text-xs leading-5 text-ink-muted">
-            开始翻译前检测当前识别与翻译配置是否可用。
+    <div>
+      <SectionHeading
+        icon={ShieldCheck}
+        title="引擎就绪"
+        description="开始翻译前检测当前识别与翻译配置是否可用。"
+        action={<ReadinessRefresh fetching={fetching} onRefresh={onRefresh} />}
+      />
+      <div className="panel p-4 md:p-5" data-testid="readiness-card">
+        {loading ? (
+          <p className="flex items-center gap-2 text-[13px] text-ink-muted">
+            <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+            正在检测引擎就绪状态…
           </p>
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={onRefresh}
-          disabled={fetching}
-          aria-busy={fetching}
-        >
-          <RefreshCw className={fetching ? "animate-spin" : undefined} aria-hidden="true" />
-          重新检测
-        </Button>
-      </div>
-      {loading ? (
-        <p className="mt-4 flex items-center gap-2 text-[13px] text-ink-muted">
-          <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
-          正在检测引擎就绪状态…
-        </p>
-      ) : error ? (
-        <p
-          role="alert"
-          className="mt-4 break-words rounded-xl border border-destructive/25 bg-destructive/[0.07] px-3.5 py-2.5 text-xs text-destructive-text"
-        >
-          检测失败：{toErrorMessage(error)}
-        </p>
-      ) : readiness ? (
-        <div className="mt-4 flex flex-col gap-3">
-          <div className="grid gap-2.5 sm:grid-cols-2">
-            <ReadinessRow
-              label="语音识别"
-              providerLabel={asrLabel}
-              ready={readiness.asr.ready}
-              detail={readiness.asr.detail}
-            />
-            <ReadinessRow
-              label="翻译服务"
-              providerLabel={translationLabel}
-              ready={readiness.translation.ready}
-              detail={readiness.translation.detail}
-            />
+        ) : error ? (
+          <p
+            role="alert"
+            className="break-words rounded-xl border border-destructive/25 bg-destructive/[0.07] px-3.5 py-2.5 text-xs text-destructive-text"
+          >
+            检测失败：{toErrorMessage(error)}
+          </p>
+        ) : readiness ? (
+          <div className="flex flex-col gap-3">
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <ReadinessRow
+                label="语音识别"
+                providerLabel={asrLabel}
+                ready={readiness.asr.ready}
+                detail={readiness.asr.detail}
+              />
+              <ReadinessRow
+                label="翻译服务"
+                providerLabel={translationLabel}
+                ready={readiness.translation.ready}
+                detail={readiness.translation.detail}
+              />
+            </div>
+            {readiness.issues.length > 0 ? (
+              <ul
+                aria-label="就绪问题"
+                className="flex flex-col gap-1.5 rounded-xl border border-warning/25 bg-warning/[0.08] px-3.5 py-2.5"
+              >
+                {readiness.issues.map((issue) => (
+                  <li
+                    key={issue}
+                    className="flex items-start gap-2 text-xs leading-relaxed text-warning-text"
+                  >
+                    <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{issue}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
-          {readiness.issues.length > 0 ? (
-            <ul
-              aria-label="就绪问题"
-              className="flex flex-col gap-1.5 rounded-xl border border-warning/25 bg-warning/[0.08] px-3.5 py-2.5"
-            >
-              {readiness.issues.map((issue) => (
-                <li
-                  key={issue}
-                  className="flex items-start gap-2 text-xs leading-relaxed text-warning-text"
-                >
-                  <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{issue}</span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      ) : null}
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -309,6 +336,13 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
   const saved = queryClient.getQueryData<Settings>(["settings"]);
   const persisted = saved ?? draft;
   const dirty = saved !== undefined && JSON.stringify(draft) !== JSON.stringify(saved);
+  const dirtySections = new Set(
+    saved
+      ? SECTIONS.filter(
+          (section) => JSON.stringify(draft[section.id]) !== JSON.stringify(saved[section.id]),
+        ).map((section) => section.id)
+      : [],
+  );
 
   const refreshDerivedQueries = () => {
     void queryClient.invalidateQueries({ queryKey: ["engine-readiness"] });
@@ -376,7 +410,7 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
             <Button
               size="sm"
               onClick={() => void handleSave()}
-              disabled={saving || resetting}
+              disabled={saving || resetting || !dirty}
               aria-busy={saving}
             >
               {saving ? (
@@ -390,17 +424,18 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
         }
       />
 
-      <div className="grid min-h-0 flex-1 gap-5 px-6 pb-5 md:grid-cols-[204px_minmax(0,1fr)]">
+      <div className="grid min-h-0 flex-1 gap-5 px-6 pb-5 md:grid-cols-[204px_minmax(0,860px)]">
         <nav aria-label="设置分区" className="self-start">
           <div className="panel flex flex-col gap-1 p-2">
             {SECTIONS.map((section) => {
-              const Icon = section.icon;
+              const Icon = SETTINGS_SECTION_ICONS[section.id];
               const active = activeSection === section.id;
               return (
                 <button
                   key={section.id}
                   type="button"
                   aria-current={active ? "true" : undefined}
+                  data-dirty={dirtySections.has(section.id) ? "true" : undefined}
                   onClick={() => jumpToSection(section.id)}
                   className={cn(
                     "flex h-9 items-center gap-2.5 rounded-xl px-2.5 text-left text-[12.5px] font-medium outline-none transition-[background-color,color] focus-visible:ring-2 focus-visible:ring-ring/70",
@@ -414,6 +449,12 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
                     aria-hidden="true"
                   />
                   {section.label}
+                  {dirtySections.has(section.id) ? (
+                    <span
+                      aria-hidden="true"
+                      className="ml-auto h-1.5 w-1.5 rounded-full bg-warning"
+                    />
+                  ) : null}
                 </button>
               );
             })}
@@ -421,7 +462,7 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
         </nav>
 
         <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 overflow-y-auto pr-1">
-          <div className="mx-auto flex max-w-[760px] flex-col gap-6 pb-2 pt-0.5">
+          <div className="flex min-w-0 flex-col gap-6 pb-2 pt-0.5">
             <ReadinessCard
               asrLabel={ASR_LABELS[persisted.asr.provider]}
               translationLabel={TRANSLATION_LABELS[persisted.translation.provider]}
@@ -455,7 +496,6 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
               id="audio"
               title="音频"
               description="选择采集来源、输入设备与语音分段参数。"
-              icon={AudioLines}
             >
               <AudioSection
                 value={draft.audio}
@@ -467,7 +507,6 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
               id="asr"
               title="语音识别"
               description="选择本地 Whisper 或 OpenAI 兼容识别服务。"
-              icon={Sparkles}
             >
               <AsrSection
                 value={draft.asr}
@@ -480,7 +519,6 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
               id="translation"
               title="翻译服务"
               description="配置翻译服务商、源语言与目标语言，并试译验证连接。"
-              icon={Languages}
             >
               <TranslationSection
                 value={draft.translation}
@@ -495,7 +533,6 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
               id="overlay"
               title="悬浮窗"
               description="调整悬浮字幕窗的外观与交互方式，保存后立即生效。"
-              icon={Layers}
             >
               <OverlaySection
                 value={draft.overlay}
@@ -508,7 +545,6 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
               id="general"
               title="通用"
               description="外观主题、快捷键、数据目录与应用信息。"
-              icon={Palette}
             >
               <GeneralSection
                 value={draft.general}

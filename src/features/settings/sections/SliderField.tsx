@@ -26,7 +26,7 @@ export function SliderField({
     <div className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-3">
         <Label>{label}</Label>
-        <span className="rounded-md bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink-muted">
+        <span className="font-mono text-[11px] tabular-nums text-ink-muted">
           {formatValue(value)}
         </span>
       </div>

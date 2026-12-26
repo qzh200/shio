@@ -262,7 +262,7 @@ function renderPage(focusSection?: SettingsFocusRequest | null) {
 async function renderReady(focusSection?: SettingsFocusRequest | null) {
   const view = renderPage(focusSection);
   await waitFor(() => {
-    expect(screen.getByRole("button", { name: "保存设置" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
   });
   await waitFor(() => {
     expect(screen.getByRole("combobox", { name: "输入设备" })).toBeEnabled();
@@ -419,6 +419,29 @@ test("save sends updated provider and target language", async () => {
   );
 });
 
+test("save button is disabled while clean and re-disables after saving", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const saveButton = () => screen.getByRole("button", { name: "保存设置" });
+  const nav = screen.getByRole("navigation", { name: "设置分区" });
+  const generalNav = within(nav).getByRole("button", { name: "通用" });
+  const translationNav = within(nav).getByRole("button", { name: "翻译服务" });
+
+  expect(saveButton()).toBeDisabled();
+  expect(generalNav).not.toHaveAttribute("data-dirty", "true");
+
+  const themeGroup = screen.getByRole("group", { name: "外观主题" });
+  await user.click(within(themeGroup).getByRole("button", { name: "深色" }));
+  expect(saveButton()).toBeEnabled();
+  expect(generalNav).toHaveAttribute("data-dirty", "true");
+  expect(translationNav).not.toHaveAttribute("data-dirty", "true");
+
+  await user.click(saveButton());
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(saveButton()).toBeDisabled());
+  expect(generalNav).not.toHaveAttribute("data-dirty", "true");
+});
+
 test("shows notice when session is running and follows pipeline-state events", async () => {
   vi.mocked(getPipelineState).mockResolvedValue(RUNNING_STATE);
   await renderReady();
@@ -444,7 +467,7 @@ test("renders settings when initial pipeline_state sync fails", async () => {
   try {
     await renderReady();
 
-    expect(screen.getByRole("button", { name: "保存设置" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
     expect(screen.queryByText(RUNNING_NOTICE)).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(getPipelineState).toHaveBeenCalledTimes(1);
@@ -462,6 +485,8 @@ test("save validation error surfaces message", async () => {
   });
   const user = userEvent.setup();
 
+  const themeGroup = screen.getByRole("group", { name: "外观主题" });
+  await user.click(within(themeGroup).getByRole("button", { name: "深色" }));
   await user.click(screen.getByRole("button", { name: "保存设置" }));
 
   await waitFor(() =>
@@ -548,9 +573,7 @@ test("reset defaults confirms in dialog before calling resetSettings", async () 
     }),
   ).toHaveAttribute("aria-pressed", "true");
 
-  await user.click(screen.getByRole("button", { name: "保存设置" }));
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  expect(vi.mocked(saveSettings).mock.calls[0][0]).toEqual(DEFAULT_SETTINGS);
+  expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
 });
 
 test("shows error state with retry when settings fail to load", async () => {
@@ -565,7 +588,7 @@ test("shows error state with retry when settings fail to load", async () => {
   await user.click(screen.getByRole("button", { name: "重试" }));
 
   await waitFor(() => expect(getSettings).toHaveBeenCalledTimes(2));
-  expect(await screen.findByRole("button", { name: "保存设置" })).toBeEnabled();
+  expect(await screen.findByRole("button", { name: "保存设置" })).toBeDisabled();
 });
 
 test("external settings-changed event updates draft", async () => {
@@ -585,10 +608,8 @@ test("external settings-changed event updates draft", async () => {
     ),
   );
 
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "保存设置" }));
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  expect(vi.mocked(saveSettings).mock.calls[0][0].general.theme).toBe("dark");
+  expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
+  expect(screen.queryByText("未保存的更改")).not.toBeInTheDocument();
 });
 
 test("downloads whisper model with progress, refreshes list and toasts", async () => {
@@ -733,7 +754,7 @@ test("readiness card shows engine status and issues and refetches on refresh", a
   await renderReady();
 
   const card = screen.getByTestId("readiness-card");
-  expect(within(card).getByRole("heading", { name: "引擎就绪" })).toBeInTheDocument();
+  expect(card).not.toContainElement(screen.getByRole("heading", { name: "引擎就绪" }));
   expect(within(card).getByText("本地 Whisper")).toBeInTheDocument();
   expect(within(card).getByText("Google 翻译")).toBeInTheDocument();
   await waitFor(() =>
@@ -747,7 +768,7 @@ test("readiness card shows engine status and issues and refetches on refresh", a
   );
 
   const user = userEvent.setup();
-  await user.click(within(card).getByRole("button", { name: "重新检测" }));
+  await user.click(screen.getByRole("button", { name: "重新检测" }));
 
   await waitFor(() => expect(engineReadiness).toHaveBeenCalledTimes(2));
   await waitFor(() =>
@@ -765,6 +786,8 @@ test("save invalidates readiness, model and shortcut status queries", async () =
   await waitFor(() => expect(shortcutStatus).toHaveBeenCalledTimes(1));
   const user = userEvent.setup();
 
+  const themeGroup = screen.getByRole("group", { name: "外观主题" });
+  await user.click(within(themeGroup).getByRole("button", { name: "深色" }));
   await user.click(screen.getByRole("button", { name: "保存设置" }));
 
   await waitFor(() => expect(engineReadiness).toHaveBeenCalledTimes(2));

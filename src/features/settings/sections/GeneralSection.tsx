@@ -569,7 +569,7 @@ export function GeneralSection({ value, onChange, savedSettings }: GeneralSectio
       </div>
 
       <div className="flex flex-col gap-3 border-t border-line pt-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-[var(--surface-2)]/70 px-3.5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-3.5 py-3">
           <div className="min-w-0 space-y-1">
             <p className="text-[12.5px] font-medium text-ink">使用引导</p>
             <p className="text-[11px] leading-relaxed text-ink-faint">
@@ -592,7 +592,7 @@ export function GeneralSection({ value, onChange, savedSettings }: GeneralSectio
             重新打开使用引导
           </Button>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-[var(--surface-2)]/70 px-3.5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-3.5 py-3">
           <div className="min-w-0 space-y-1">
             <p className="text-[12.5px] font-medium text-ink">诊断信息</p>
             <p className="text-[11px] leading-relaxed text-ink-faint">

@@ -106,7 +106,7 @@ export function TranslationSection({ value, onChange, settings }: TranslationSec
       </div>
 
       {value.provider === "google" ? (
-        <p className="flex items-start gap-2.5 rounded-xl border border-line bg-[var(--surface-2)]/70 px-3.5 py-3 text-xs leading-relaxed text-ink-muted">
+        <p className="flex items-start gap-2.5 rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-3.5 py-3 text-xs leading-relaxed text-ink-muted">
           <Globe className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
           Google 翻译无需额外配置，保存后即可使用。
         </p>

@@ -31,7 +31,7 @@ interface SwitchRowProps {
 
 function SwitchRow({ id, label, description, checked, onCheckedChange }: SwitchRowProps) {
   return (
-    <div className="flex items-start justify-between gap-3 rounded-xl border border-line bg-[var(--surface-2)]/70 px-3.5 py-3">
+    <div className="flex items-start justify-between gap-3 rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-3.5 py-3">
       <div className="min-w-0 space-y-1">
         <Label htmlFor={id} className="text-ink">
           {label}

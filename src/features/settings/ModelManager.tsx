@@ -184,7 +184,7 @@ export function ModelManager({ className, activeModelPath, onSelectModel }: Mode
               key={model.id}
               aria-label={model.label}
               className={cn(
-                "rounded-xl border bg-[var(--surface-2)]/70 px-3.5 py-3",
+                "rounded-xl border bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-3.5 py-3",
                 selected ? "border-primary/40" : "border-line",
               )}
             >
