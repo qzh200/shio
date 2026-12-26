@@ -16,6 +16,7 @@ import type { ThemeMode } from "@/types";
 import { Sidebar, type PageKey } from "@/components/layout/Sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { HistoryPage } from "@/features/history/HistoryPage";
+import { OverlayApp } from "@/features/overlay/OverlayApp";
 import { LivePage } from "@/features/live/LivePage";
 import { PipelineProvider } from "@/features/live/usePipeline";
 import { SettingsPage } from "@/features/settings/SettingsPage";
@@ -98,11 +99,11 @@ function AppContent() {
   }, [queryClient]);
 
   if (windowLabel === "overlay") {
-    // Task 14 将替换为 OverlayApp。
     return (
-      <div className="flex h-full w-full items-center justify-center text-sm text-foreground">
-        Overlay
-      </div>
+      <>
+        <OverlayApp />
+        <Toaster theme={resolvedTheme} position="bottom-center" richColors closeButton />
+      </>
     );
   }
 

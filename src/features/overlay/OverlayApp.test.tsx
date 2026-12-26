@@ -1,0 +1,310 @@
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { hideOverlay, showMainWindow } from "@/lib/api/overlay";
+import { getPipelineState, startSession, stopSession } from "@/lib/api/session";
+import { getSettings } from "@/lib/api/settings";
+import type {
+  AudioLevelPayload,
+  OverlaySettings,
+  PipelineState,
+  Settings,
+  SubtitleSegment,
+} from "@/types";
+import { OverlayApp } from "./OverlayApp";
+
+const eventMocks = vi.hoisted(() => ({
+  handlers: {} as {
+    subtitle?: (payload: SubtitleSegment) => void;
+    state?: (payload: PipelineState) => void;
+    settings?: (payload: Settings) => void;
+    level?: (payload: AudioLevelPayload) => void;
+  },
+  unlisten: {
+    subtitle: vi.fn(),
+    state: vi.fn(),
+    settings: vi.fn(),
+    level: vi.fn(),
+  },
+}));
+
+vi.mock("@/lib/api/events", () => ({
+  onSubtitle: vi.fn((cb: (payload: SubtitleSegment) => void) => {
+    eventMocks.handlers.subtitle = cb;
+    return Promise.resolve(eventMocks.unlisten.subtitle);
+  }),
+  onPipelineState: vi.fn((cb: (payload: PipelineState) => void) => {
+    eventMocks.handlers.state = cb;
+    return Promise.resolve(eventMocks.unlisten.state);
+  }),
+  onSettingsChanged: vi.fn((cb: (payload: Settings) => void) => {
+    eventMocks.handlers.settings = cb;
+    return Promise.resolve(eventMocks.unlisten.settings);
+  }),
+  onAudioLevel: vi.fn((cb: (payload: AudioLevelPayload) => void) => {
+    eventMocks.handlers.level = cb;
+    return Promise.resolve(eventMocks.unlisten.level);
+  }),
+}));
+
+vi.mock("@/lib/api/session", () => ({
+  getPipelineState: vi.fn(),
+  startSession: vi.fn(),
+  stopSession: vi.fn(),
+}));
+
+vi.mock("@/lib/api/settings", () => ({
+  getSettings: vi.fn(),
+  saveSettings: vi.fn(),
+}));
+
+vi.mock("@/lib/api/overlay", () => ({
+  showOverlay: vi.fn(),
+  hideOverlay: vi.fn(),
+  toggleOverlay: vi.fn(),
+  showMainWindow: vi.fn(),
+  setOverlayClickThrough: vi.fn(),
+}));
+
+vi.mock("sonner", () => ({
+  toast: { error: vi.fn(), success: vi.fn(), message: vi.fn() },
+}));
+
+const IDLE_STATE: PipelineState = {
+  running: false,
+  sessionId: null,
+  phase: "idle",
+  error: null,
+};
+
+const DEFAULT_OVERLAY: OverlaySettings = {
+  opacity: 0.86,
+  fontSize: 22,
+  showOriginal: true,
+  maxLines: 3,
+  width: 760,
+  height: 260,
+  x: 100,
+  y: 100,
+  clickThrough: false,
+  locked: false,
+};
+
+const DEFAULT_SETTINGS: Settings = {
+  audio: {
+    source: "loopback",
+    deviceId: null,
+    silenceMs: 450,
+    minSpeechMs: 600,
+    maxSegmentMs: 6000,
+    threshold: 0.012,
+  },
+  asr: {
+    provider: "whisper_local",
+    openai: { baseUrl: "https://api.openai.com/v1", apiKey: "", model: "whisper-1" },
+    local: { modelPath: "~/.shio/models/ggml-base.bin" },
+  },
+  translation: {
+    provider: "google",
+    sourceLanguage: "auto",
+    targetLanguage: "zh-CN",
+    deepl: { apiKey: "", pro: false },
+    microsoft: { apiKey: "", region: "" },
+    llm: { baseUrl: "http://localhost:11434/v1", apiKey: "", model: "qwen3:4b" },
+    libretranslate: { baseUrl: "https://libretranslate.com", apiKey: "" },
+  },
+  overlay: DEFAULT_OVERLAY,
+  general: { theme: "system" },
+};
+
+function makeSettings(overlay: Partial<OverlaySettings> = {}): Settings {
+  return { ...DEFAULT_SETTINGS, overlay: { ...DEFAULT_OVERLAY, ...overlay } };
+}
+
+function segment(id: number, original: string, translated: string | null): SubtitleSegment {
+  return {
+    id,
+    sessionId: 1,
+    tsMs: id * 1000,
+    original,
+    translated,
+    detectedLang: "en",
+    durationMs: 1200,
+    latencyMs: 300,
+  };
+}
+
+function emitSubtitle(payload: SubtitleSegment) {
+  act(() => eventMocks.handlers.subtitle!(payload));
+}
+
+function emitState(payload: PipelineState) {
+  act(() => eventMocks.handlers.state!(payload));
+}
+
+function emitSettings(payload: Settings) {
+  act(() => eventMocks.handlers.settings!(payload));
+}
+
+async function renderOverlay(settings: Settings = DEFAULT_SETTINGS) {
+  vi.mocked(getSettings).mockResolvedValue(settings);
+  const view = render(
+    <TooltipProvider>
+      <OverlayApp />
+    </TooltipProvider>,
+  );
+  await screen.findByTestId("overlay-card");
+  await waitFor(() => {
+    expect(eventMocks.handlers.subtitle).toBeTypeOf("function");
+    expect(eventMocks.handlers.state).toBeTypeOf("function");
+    expect(eventMocks.handlers.settings).toBeTypeOf("function");
+    expect(eventMocks.handlers.level).toBeTypeOf("function");
+  });
+  return view;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  eventMocks.handlers = {};
+  vi.mocked(getSettings).mockResolvedValue(DEFAULT_SETTINGS);
+  vi.mocked(getPipelineState).mockResolvedValue(IDLE_STATE);
+  vi.mocked(startSession).mockResolvedValue({
+    running: true,
+    sessionId: 1,
+    phase: "listening",
+    error: null,
+  });
+  vi.mocked(stopSession).mockResolvedValue(IDLE_STATE);
+  vi.mocked(hideOverlay).mockResolvedValue(undefined);
+  vi.mocked(showMainWindow).mockResolvedValue(undefined);
+});
+
+test("shows empty state before any subtitle", async () => {
+  await renderOverlay();
+  expect(screen.getByText(/等待音频/)).toBeInTheDocument();
+});
+
+test("renders latest lines respecting maxLines and showOriginal", async () => {
+  await renderOverlay(makeSettings({ maxLines: 2, showOriginal: true }));
+
+  emitSubtitle(segment(1, "第一条原文", "第一条译文"));
+  emitSubtitle(segment(2, "第二条原文", "第二条译文"));
+  emitSubtitle(segment(3, "第三条原文", "第三条译文"));
+
+  expect(screen.queryByText(/等待音频/)).not.toBeInTheDocument();
+  expect(screen.queryByText("第一条译文")).not.toBeInTheDocument();
+  expect(screen.queryByText("第一条原文")).not.toBeInTheDocument();
+  expect(screen.getByText("第二条译文")).toBeInTheDocument();
+  expect(screen.getByText("第二条原文")).toBeInTheDocument();
+  expect(screen.getByText("第三条译文")).toBeInTheDocument();
+  expect(screen.getByText("第三条原文")).toBeInTheDocument();
+});
+
+test("hides original text when showOriginal is false", async () => {
+  await renderOverlay(makeSettings({ showOriginal: false }));
+
+  emitSubtitle(segment(1, "Only translated matters", "只需要译文"));
+
+  expect(screen.getByText("只需要译文")).toBeInTheDocument();
+  expect(screen.queryByText("Only translated matters")).not.toBeInTheDocument();
+});
+
+test("null translation shows failure badge while keeping original", async () => {
+  await renderOverlay();
+
+  emitSubtitle(segment(4, "这是一段没有翻译成功的原文", null));
+
+  expect(await screen.findByText("翻译失败")).toBeInTheDocument();
+  expect(screen.getByText("这是一段没有翻译成功的原文")).toBeInTheDocument();
+});
+
+test("settings-changed updates fontSize and opacity", async () => {
+  await renderOverlay();
+
+  emitSettings(makeSettings({ fontSize: 32, opacity: 0.5 }));
+
+  await waitFor(() => {
+    expect(screen.getByTestId("overlay-card")).toHaveStyle({
+      fontSize: "32px",
+      opacity: "0.5",
+    });
+  });
+  expect(screen.getByTestId("overlay-content")).toHaveStyle({ fontSize: "32px" });
+});
+
+test("status dot and buttons reflect pipeline state", async () => {
+  await renderOverlay();
+  const user = userEvent.setup();
+
+  expect(screen.getByText("待机")).toBeInTheDocument();
+  expect(screen.getByTestId("overlay-status-dot")).toHaveClass("bg-muted-foreground/60");
+  expect(screen.getByRole("button", { name: "开始" })).toBeInTheDocument();
+
+  emitState({ running: true, sessionId: 7, phase: "listening", error: null });
+
+  expect(screen.getByText("监听中")).toBeInTheDocument();
+  const dot = screen.getByTestId("overlay-status-dot");
+  expect(dot).toHaveClass("bg-success");
+  expect(dot).toHaveClass("motion-safe:animate-pulse");
+  expect(screen.queryByRole("button", { name: "开始" })).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "停止" }));
+  await waitFor(() => expect(stopSession).toHaveBeenCalledTimes(1));
+
+  await user.click(screen.getByRole("button", { name: "主窗口" }));
+  expect(showMainWindow).toHaveBeenCalledTimes(1);
+});
+
+test("start and hide buttons invoke their APIs", async () => {
+  await renderOverlay();
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole("button", { name: "开始" }));
+  await waitFor(() => expect(startSession).toHaveBeenCalledTimes(1));
+
+  await user.click(screen.getByRole("button", { name: "隐藏" }));
+  await waitFor(() => expect(hideOverlay).toHaveBeenCalledTimes(1));
+});
+
+test("top bar is draggable only when unlocked and shows click-through indicator", async () => {
+  await renderOverlay(makeSettings({ locked: false, clickThrough: false }));
+
+  expect(screen.getByTestId("overlay-top-bar")).toHaveAttribute("data-tauri-drag-region");
+  expect(
+    screen.queryByLabelText("点击穿透已开启，可在主窗口或托盘关闭"),
+  ).not.toBeInTheDocument();
+
+  emitSettings(makeSettings({ locked: true, clickThrough: true }));
+
+  await waitFor(() => {
+    expect(screen.getByTestId("overlay-top-bar")).not.toHaveAttribute("data-tauri-drag-region");
+  });
+  expect(screen.getByLabelText("点击穿透已开启，可在主窗口或托盘关闭")).toBeInTheDocument();
+});
+
+test("syncs initial pipeline state from getPipelineState", async () => {
+  vi.mocked(getPipelineState).mockResolvedValue({
+    running: true,
+    sessionId: 9,
+    phase: "translating",
+    error: null,
+  });
+
+  await renderOverlay();
+
+  expect(await screen.findByText("翻译中")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
+});
+
+test("unsubscribes event listeners on unmount", async () => {
+  const { unmount } = await renderOverlay();
+
+  unmount();
+
+  await waitFor(() => {
+    expect(eventMocks.unlisten.subtitle).toHaveBeenCalledTimes(1);
+    expect(eventMocks.unlisten.state).toHaveBeenCalledTimes(1);
+    expect(eventMocks.unlisten.settings).toHaveBeenCalledTimes(1);
+    expect(eventMocks.unlisten.level).toHaveBeenCalledTimes(1);
+  });
+});
