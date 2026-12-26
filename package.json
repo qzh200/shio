@@ -12,7 +12,8 @@
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
     "test:unit": "vitest run",
-    "test:unit:watch": "vitest"
+    "test:unit:watch": "vitest",
+    "check:versions": "node scripts/check-versions.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.15",

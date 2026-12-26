@@ -1,6 +1,6 @@
 # Shio 实时音频翻译 — 设计文档
 
-日期：2026-12-25（2026-12-26 更新：前端界面重构为 Tide Console，设计细节见 `docs/design-system.md`）
+日期：2026-12-25（2026-12-26 更新：前端界面重构为 Tide Console，设计细节见 `docs/design-system.md`；同日 feature wave 2：自动更新与安装包签名纳入范围、全局快捷键可配置、会话暂停/继续、API Key 迁移至系统凭据库、收紧 CSP）
 状态：已实施
 
 ## 1. 意图与为什么
@@ -19,10 +19,12 @@
 - 历史：SQLite 存会话与字幕行，可查看、导出 Markdown、删除、清空。
 - 界面：默认跟随系统主题（浅色/深色/跟随系统三选一，默认跟随系统）；液态玻璃（半透明表面 + 背景模糊 + 高光描边 + 内阴影）与 3D 层次感（透视悬浮卡片、按压回弹、景深）；复用 shadcn/ui 风格组件（Radix + cva）、lucide 图标、sonner 提示、framer-motion 弹簧动效。
 - 视觉验证覆盖浅色与深色两套主题、系统主题切换、以及悬浮窗在两种主题下的可读性。
+- 可靠性与翻译质量（wave 2）：会话暂停/继续；运行中确认后切换音频来源并开启新会话；失败段重试；LLM 携带同会话上下文、术语表、本地 Whisper 幻觉过滤；本地模型可选下载源并做 SHA256 校验；悬浮窗高对比与位置预设；历史分页。
+- 体验与发布（wave 2）：首次使用引导、`?` 快捷键帮助、命令面板 MRU；可配置全局快捷键（含注册状态提示与冲突校验）；关闭行为 / 开机自启 / 主窗口几何记忆；诊断导出；检查与安装更新；API Key 存入系统凭据库；GitHub Actions 发布流水线与签名自动更新。
 
 ### 非目标
 - 非 Windows 平台的音频采集（其它平台返回明确错误；界面与后端其余部分保持跨平台可编译）。
-- 说话人分离、字幕文件时间轴对齐、自动更新/签名安装包。
+- 说话人分离、字幕文件时间轴对齐、按应用单独采集音频（仅整机系统声音或麦克风）。
 - 本地翻译模型推理（本地翻译走 Ollama 等 OpenAI 兼容本地服务）。
 
 ### 反目标
@@ -35,11 +37,13 @@
 - 技术栈照 cc-switch 等成熟 Rust 桌面项目：
   - 后端：Tauri 2 + Rust（tokio、serde、reqwest、rusqlite bundled、wasapi 0.28、whisper-rs 0.16、tray-icon、thiserror、anyhow、dirs、crossbeam-channel、hound）。
   - 前端：React 18 + TypeScript（strict）+ Vite + TailwindCSS 3.4 + Radix 原语 + class-variance-authority + tailwind-merge + lucide-react + sonner + framer-motion + @tanstack/react-query + vitest + @testing-library/react。
-- Tauri 插件：`tauri-plugin-dialog`（导出保存对话框）、`tauri-plugin-single-instance`；不引入多余插件。
+- Tauri 插件：`tauri-plugin-dialog`（导出与诊断保存对话框）、`tauri-plugin-single-instance`、`tauri-plugin-global-shortcut`（可配置全局快捷键）、`tauri-plugin-updater`（检查/安装更新，安装后用 `restart` 重启）、`tauri-plugin-autostart`（开机自启动）、`tauri-plugin-window-state`（主窗口位置与尺寸记忆）、`tauri-plugin-log`（`~/.shio/logs/` 日志）、`tauri-plugin-notification`；不引入多余插件。
 - 仅 Windows 实现真实音频采集（WASAPI 回环与麦克风），用 `#[cfg(windows)]` 隔离。
-- 数据目录 `~/.shio/`：`settings.json`、`shio.db`、`models/`；测试可注入临时目录。
+- 数据目录 `~/.shio/`：`settings.json`、`shio.db`、`models/`、`logs/`；测试可注入临时目录。`settings.json` 不保存 API Key，密钥存于系统凭据库（Windows 凭据管理器，经 `keyring`）。
+- 安全：`tauri.conf.json` 的 `app.security.csp` 收紧（不再为 `null`）：`default-src 'self'`、`script-src 'self'`、`object-src 'none'`、`base-uri 'self'`，样式允许内联，IPC 仅放行 `ipc:` 与 `http://ipc.localhost`；开发模式用单独的 `devCsp` 放行 Vite（`http://localhost:1420`）。
 - Rust 1.100 / MSVC；本地构建 whisper-rs 需要 cmake（VS BuildTools 自带，构建时加入 PATH）。
-- 单实例、托盘常驻；关闭主窗口默认最小化到托盘，托盘退出才结束进程。
+- 单实例、托盘常驻；关闭主窗口行为可选隐藏到托盘（默认）或退出程序，开机自动启动可开关；托盘退出才结束进程。
+- 发布：GitHub Actions 工作流（`.github/workflows/release.yml`）在 `windows-latest` 上校验版本（`pnpm check:versions`）与测试后，用 `tauri-apps/tauri-action@v0` 构建 Windows NSIS 安装包并生成 `latest.json`；更新端点占位为 `https://github.com/OWNER/REPO/releases/latest/download/latest.json`，占位公钥与签名私钥在发版前替换/配置。
 
 ## 4. 方案取舍
 
@@ -143,7 +147,11 @@ pub trait AudioSource: Send {
 
 并发与背压（裁定）：单一消费任务串行处理分段（保证字幕顺序与语音顺序一致）；采集到处理之间用容量 4 的有界队列，队列满时丢弃最旧的未处理段（实时性优先，旧段已过时）。识别或翻译失败时：发 `pipeline-error`；若识别成功而翻译失败，仍以 `translated: None` 发出并入库该条字幕（界面显示原文 + 「翻译失败」徽标），不伪造译文。停止时：先停采集，给正在处理的分段最多 2 秒宽限完成并落库/发事件，再写 `ended_at` 并发 `pipeline-state`；退出应用同样给 2 秒宽限后结束进程。
 
-运行中修改设置（裁定）：管线在会话开始时对设置做快照；会话进行中保存设置，悬浮窗外观（透明度/字号/行数/显示原文/锁定/点击穿透）立即生效，其余影响管线的设置（音频来源/设备、识别、翻译、语言、分段参数）从下一次会话开始生效，保存时界面提示「下次开始会话生效」。
+运行中修改设置（裁定）：管线在会话开始时对设置做快照；会话进行中保存设置，悬浮窗外观（透明度/字号/行数/显示原文/锁定/点击穿透/高对比）立即生效，其余影响管线的设置（音频来源/设备、识别、翻译、语言、分段参数）从下一次会话开始生效，保存时界面提示「下次开始会话生效」；全局快捷键保存后立即重新注册。
+
+暂停/继续（wave 2 裁定）：`pause_session` 停止采集但保持会话打开（阶段 `paused`、`running: true`）；`resume_session` 为同一会话重启采集；暂停中停止等同正常停止；待机时暂停/继续为无操作并返回当前状态。运行中切换音频来源由前端确认后结束当前会话、保存新音频设置并重新开始会话。
+
+失败段重试（wave 2 裁定）：`retranslate_segment(segment_id)` 用当前已保存的翻译设置（含术语表与同会话前文上下文）重译单条；成功更新数据库并返回新段，provider 失败返回错误且不改库，未知 id 返回 `NotFound`。悬浮窗位置预设通过 `set_overlay_preset` 在当前显示器工作区内定位（距边缘 24px）。
 
 `test_asr`（裁定）：用内置的 16k 单声道 WAV 语音样本（`assets/test_speech.wav`，由 Windows SAPI 生成并提交）走当前配置的识别后端，验证配置/模型可用；不临时录音。
 
@@ -161,7 +169,7 @@ Markdown 导出（裁定）：后端命令 `export_session_markdown(id)` 用 `ta
 - **翻译 — Google（默认）**：`GET https://translate.googleapis.com/translate_a/single?client=gtx&sl={src}&tl={target}&dt=t&q={text}`；解析嵌套数组，拼接 `[0][i][0]`；`detected_source` 取 `[2]`。无需 Key。
 - **翻译 — DeepL**：`POST https://api-free.deepl.com/v2/translate`（Key 以 `:fx` 结尾）或 `https://api.deepl.com/v2/translate`；Header `Authorization: DeepL-Auth-Key {key}`；JSON `{text:[...], target_lang, source_lang?}`；解析 `translations[0].text`。语言码映射（如 zh-CN→ZH，en→EN，ja→JA）。
 - **翻译 — Microsoft**：`POST https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to={target}`（可选 `from`）；Header `Ocp-Apim-Subscription-Key`、可选 `Ocp-Apim-Subscription-Region`；JSON `[{"Text": ...}]`；解析 `[0].translations[0].text`。
-- **翻译 — LLM（OpenAI 兼容，含 Ollama）**：`POST {base_url}/chat/completions`，`model`，messages：system「你是翻译引擎，只输出译文，不要解释」+ user 文本；解析 `choices[0].message.content`。默认 base `http://localhost:11434/v1`（Ollama）、模型 `qwen3:4b-instruct-2507-q4_K_M` 仅作占位默认值，可改。
+- **翻译 — LLM（OpenAI 兼容，含 Ollama）**：`POST {base_url}/chat/completions`，`model`，messages：system「你是翻译引擎，只输出译文，不要解释」+ user 文本；解析 `choices[0].message.content`。默认 base `http://localhost:11434/v1`（Ollama）、模型 `qwen3:4b-instruct-2507-q4_K_M` 仅作占位默认值，可改。wave 2：请求附带同会话前几段作为上下文与术语表（每行 `原文 = 译文`）；本地 Whisper 过滤常见静音幻觉；模型下载支持官方 HuggingFace 与 hf-mirror 镜像，下载后校验大小与 SHA256。
 - **翻译 — LibreTranslate**：`POST {base_url}/translate`，JSON `{q, source, target, format:"text", api_key?}`；解析 `translatedText`。
 - 所有 provider 用 `reqwest::Client`（超时 30s，rustls），错误统一映射为 `AppError::Provider { provider, message }`，不吞错。
 - `tauri-plugin-dialog` 用于导出保存对话框；不引入 fs 插件（写文件在 Rust 命令内完成）。
@@ -174,44 +182,53 @@ Settings {
            silence_ms: 450, min_speech_ms: 600, max_segment_ms: 6000, threshold: 0.012 },
   asr: { provider: WhisperLocal,
          openai: { base_url: "https://api.openai.com/v1", api_key: "", model: "whisper-1" },
-         local:  { model_path: "~/.shio/models/ggml-base.bin" } },
+         local:  { model_path: "~/.shio/models/ggml-base.bin", download_source: "official" } }, // "official" | "mirror"
   translation: { provider: Google, source_language: "auto", target_language: "zh-CN",
+                 glossary: "",
                  deepl: { api_key: "", pro: false },
                  microsoft: { api_key: "", region: "" },
                  llm: { base_url: "http://localhost:11434/v1", api_key: "", model: "qwen3:4b-instruct-2507-q4_K_M" },
                  libretranslate: { base_url: "https://libretranslate.com", api_key: "" } },
   overlay: { opacity: 0.86, font_size: 22, show_original: true, max_lines: 3,
-             width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false },
-  general: { theme: "system" }   // "system" | "light" | "dark"
+             width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false,
+             contrast: "normal" },   // "normal" | "high"
+  general: { theme: "system",       // "system" | "light" | "dark"
+             shortcuts: { toggle_session: "Ctrl+Shift+Space", toggle_overlay: "Ctrl+Shift+H",
+                          toggle_click_through: "Ctrl+Shift+L", toggle_original: "Ctrl+Shift+O",
+                          toggle_pause: "Ctrl+Shift+P" },
+             close_behavior: "tray", // "tray" | "quit"
+             launch_at_login: false, onboarded: false, tray_hint_shown: false }
 }
 ```
 
-保存时校验：语言码在表中；数值范围（opacity 0.2–1.0、font_size 14–48、max_lines 1–8、分段参数下限）；provider 取值合法。无效设置返回 `AppError::Validation`，不写入文件。
+缺失字段经 `#[serde(default)]` 使用默认值。保存时校验：语言码在表中；数值范围（opacity 0.2–1.0、font_size 14–48、max_lines 1–8、分段参数下限）；provider 取值合法；快捷键每条非空绑定须含修饰键 + 非修饰键且互不重复（大小写不敏感），空字符串表示未绑定/禁用。API Key 持久化到系统凭据库，`settings.json` 中始终序列化为空字符串；恢复默认时清除已存密钥。无效设置返回 `AppError::Validation`，不写入文件。
 
 ### 5.7 存储
 
-- `settings.json`：临时文件 + rename 原子写；加载失败/不存在时返回默认值（损坏文件备份为 `.bak` 并回到默认）。
+- `settings.json`：临时文件 + rename 原子写；加载失败/不存在时返回默认值（损坏文件备份为 `.bak` 并回到默认）。API Key 经 `keyring` 存入 Windows 凭据管理器，`settings.json` 中 apiKey 恒为空字符串。
+- 日志与诊断：`~/.shio/logs/shio.log`（轮转保留 1 份，上限 2 MiB）；`export_diagnostics` 默认保存 `shio-diagnostics-YYYYMMDD-HHmmss.txt`，含版本、OS/arch、WebView2 版本、数据目录、脱敏设置摘要、音频设备、数据库计数与最近约 150 行日志。
 - `shio.db`（SQLite，WAL，`rusqlite` bundled）：
   - `sessions(id INTEGER PK AUTOINCREMENT, started_at TEXT, ended_at TEXT, source_lang TEXT, target_lang TEXT, title TEXT)`
   - `segments(id INTEGER PK AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, ts_ms INTEGER, original TEXT, translated TEXT, detected_lang TEXT, duration_ms INTEGER, latency_ms INTEGER)`（`translated` 允许 NULL 表示翻译失败）
-  - 操作：`create_session`、`end_session`、`add_segment`、`list_sessions`（含段数/首句摘要）、`session_segments`、`delete_session`、`clear_all`、`export_markdown(session_id)`。`Mutex<Connection>` 保护。
+  - 操作：`create_session`、`end_session`、`add_segment`、`list_sessions`（含段数/首句摘要）、`session_segments`（支持 `limit`/`offset` 分页）、`retranslate` 更新段、`delete_session`、`clear_all`、`export_markdown(session_id)`。`Mutex<Connection>` 保护。
 
 ### 5.8 Tauri 命令与事件
 
-命令（invoke）：`get_settings`、`save_settings`、`reset_settings`、`list_audio_devices(kind)`、`start_session`、`stop_session`、`pipeline_state`、`list_sessions`、`session_segments`、`delete_session`、`clear_history`、`session_markdown(id)`、`export_session_markdown(id)`、`show_overlay`、`hide_overlay`、`toggle_overlay`、`set_overlay_click_through`、`test_asr`、`test_translation(text)`、`list_whisper_models`、`download_whisper_model(name)`、`app_info`。
+命令（invoke）：`get_settings`、`save_settings`、`reset_settings`、`list_audio_devices(kind)`、`start_session`、`stop_session`、`pause_session`、`resume_session`、`pipeline_state`、`list_sessions`、`session_segments(session_id, limit?, offset?)`（不传 limit 返回全部）、`retranslate_segment(segment_id)`、`delete_session`、`clear_history`、`session_markdown(id)`、`export_session_markdown(id)`、`show_overlay`、`hide_overlay`、`toggle_overlay`、`set_overlay_click_through`、`set_overlay_preset(preset)`、`toggle_overlay_show_original`、`test_asr(settings?)`、`test_translation(text, settings?)`、`list_whisper_models`、`download_whisper_model(name)`、`shortcut_status`、`check_update`、`install_update`、`export_diagnostics`、`app_info`。`test_*` 传入草稿 `Settings` 时只测该配置不落盘；`save_settings` / `reset_settings` 校验快捷键、写入或清除系统凭据、重新注册全局快捷键、应用悬浮窗设置、同步开机自启并广播 `settings-changed`。
 
 事件（Rust → 前端）：
   - `subtitle`：`{ sessionId, id, tsMs, original, translated: string | null, detectedLang, durationMs, latencyMs, error? }`（翻译失败时 `translated` 为 `null`，`error` 字段给出阶段与信息）
-- `pipeline-state`：`{ running, sessionId, phase: "idle"|"listening"|"recognizing"|"translating"|"error", error? }`
+- `pipeline-state`：`{ running, sessionId, phase: "idle"|"listening"|"paused"|"recognizing"|"translating"|"error", error? }`
 - `audio-level`：`{ rms }`（约 10Hz）
 - `settings-changed`：完整 `Settings`
 - `model-download`：`{ name, downloaded, total, done }`
+- `update-progress`：`{ downloaded, total }`（下载更新时；`total` 为 0 表示未知）
 
 ### 5.9 窗口与托盘
 
-- `main`（主窗口）：980×680，最小 860×600，标题「Shio」；Windows 11 启用 Mica/Acrylic 窗口效果（`windowEffects`），其余系统回退纯色背景。
-- `overlay`：初始隐藏，760×260，`decorations:false, transparent:true, alwaysOnTop:true, skipTaskbar:true, shadow:false, resizable:true`；内容 `background: transparent`，内部卡片自绘背景；顶部 `data-tauri-drag-region` 拖动（锁定时禁用）；点击穿透用 `set_ignore_cursor_events`。
-- 主窗口关闭事件：若 `!quitting` 则阻止并隐藏到托盘；托盘「退出」置 `quitting` 并退出。
+- `main`（主窗口）：980×680，最小 860×600，标题「Shio」；Windows 11 启用 Mica/Acrylic 窗口效果（`windowEffects`），其余系统回退纯色背景；位置与尺寸由 `tauri-plugin-window-state` 记忆（SIZE | POSITION | MAXIMIZED，存于 `%APPDATA%/com.shio.translator/.window-state.json`）并在下次启动恢复；`overlay` 被排除在该插件之外。
+- `overlay`：初始隐藏，760×260，`decorations:false, transparent:true, alwaysOnTop:true, skipTaskbar:true, shadow:false, resizable:true`；内容 `background: transparent`，内部卡片自绘背景；顶部 `data-tauri-drag-region` 拖动（锁定时禁用）；点击穿透用 `set_ignore_cursor_events`；x/y/w/h 持久化在 `settings.json`。
+- 主窗口关闭事件：按 `general.closeBehavior` 处理——`tray`（默认）且 `!quitting` 时阻止并隐藏到托盘，`quit` 直接退出；托盘「退出」置 `quitting` 并退出。`launchAtLogin` 同步到开机自启动项。
 - 托盘菜单：显示/隐藏悬浮窗、开始/停止翻译、打开主窗口、退出。左键单击主窗口切换显示。
 - 单实例插件避免重复启动。
 
@@ -231,11 +248,11 @@ Settings {
 - **图标**：统一 lucide-react，不用 Emoji。
 
 ### 6.2 页面
-- **外壳**：68px 图标导航栏（`nav[aria-label="主导航"]`）+ 48px 玻璃顶栏（会话状态/引擎链路、搜索命令按钮）+ 命令面板（`Ctrl+K` 搜索导航、启停会话、显隐悬浮窗、切换主题）+ `Ctrl+1/2/3` 切页 + 页面切换动画。
-- **实时翻译**：`PageHeader` 之下是会话控制台面板（相位环与 `role="status"`、引擎链路、开始/停止胶囊按钮、音频输入行、三宫格统计与 48 段波形电平），随后是错误横幅与字幕流面板（`role="log"`，逐行时间戳/延迟胶囊、语言码、译文与原文，失败条目保留原文并标记）。空状态给出明确引导。
-- **设置**：左侧分区导航（音频、语音识别、翻译服务、悬浮窗、通用）带滚动高亮，右侧滚动表单；页头右侧在改动后显示「未保存的更改」，并提供「恢复默认」「保存设置」。表单字段按 provider 动态显示，包含测试识别/测试翻译与带进度的模型下载列表。
-- **历史记录**：两栏面板布局。左栏会话列表带搜索、时间、段数、摘要、进行中徽标与悬停删除；右栏详情展示日期、语言对、字幕条数、「导出 Markdown」与字幕时间线。「清空历史」位于页头操作区，运行中禁用。删除与清空均二次确认。
-- **悬浮窗**：透明窗口上的玻璃卡片；顶栏为拖动手柄、状态点（含相位色类名）、阶段文案、迷你波形与悬停显示的圆形按钮（开始/停止、主窗口、隐藏），锁定时禁止拖动；字幕区按 `max_lines` 显示最近若干条，译文大字、原文小字（可关），新条目轻量上浮入场；空状态「等待音频…」；字体大小与透明度实时响应设置。
+- **外壳**：68px 图标导航栏（`nav[aria-label="主导航"]`）+ 48px 玻璃顶栏（会话状态/引擎链路、搜索命令按钮）+ 命令面板（`Ctrl+K`，含「最近使用」与暂停/继续、显隐原文、悬浮窗位置预设、重新打开引导、查看快捷键等命令）+ `Ctrl+1/2/3` 切页 + `?` 快捷键帮助 + 首次使用引导三步对话框 + 页面切换动画。
+- **实时翻译**：`PageHeader` 之下是会话控制台面板（相位环与唯一 `role="status"`、引擎链路、开始/暂停/继续/停止按钮、音频输入行、三宫格统计、48 段波形电平与 VAD 阈值线），随后是错误横幅与字幕流面板（`role="log"`，逐行时间戳/延迟胶囊、语言码、译文与原文，失败条目保留原文并标记并提供「重试翻译」）。空状态给出明确引导。
+- **设置**：左侧分区导航（音频、语音识别、翻译服务、悬浮窗、通用）带滚动高亮，右侧滚动表单；页头右侧在改动后显示「未保存的更改」，并提供「恢复默认」（二次确认）「保存设置」。通用分区含快捷键编辑器与注册状态、关闭行为、开机自启、重新打开引导、检查/安装更新、诊断导出；表单字段按 provider 动态显示，包含术语表、模型下载源、对比度与位置预设、用草稿配置的测试识别/测试翻译与带进度的模型下载列表。
+- **历史记录**：两栏面板布局。左栏会话列表带搜索、时间、段数、摘要、进行中徽标与悬停删除；右栏详情展示日期、语言对、字幕条数、「导出」与分页（「加载更多」）字幕时间线。「清空历史」位于页头操作区，运行中禁用。删除与清空均二次确认。
+- **悬浮窗**：透明窗口上的玻璃卡片；顶栏为拖动手柄、状态点（含相位色类名）、阶段文案、迷你波形与悬停显示的圆形按钮（开始/停止、显示/隐藏原文、主窗口、隐藏），锁定时禁止拖动；字幕区按 `max_lines` 显示最近若干条，译文大字、原文小字（可关），新条目轻量上浮入场；空状态「等待音频…」；字体大小、透明度、高对比模式与位置预设实时响应设置。
 
 ### 6.3 代码组织
 ```
@@ -266,7 +283,7 @@ Tauri 命令参数/返回统一 camelCase（`#[serde(rename_all = "camelCase")]`
   - `history_store`：临时目录建库、写会话与段、列表、导出、删除、清空；
   - `pipeline`：假 `AudioSource` + 假 ASR/翻译 + 内存历史 + 收集 sink，验证事件序列、历史落库、识别失败发错误事件且不中断。
 - Rust 集成/烟测：本地 Ollama（已运行，`qwen3:4b-instruct`）验证 LLM 翻译真实请求；Google 端点真实请求验证；WASAPI 设备枚举与短时采集烟测（可选，取决于当前声卡）；whisper 模型下载后本地转写烟测（网络允许时）。
-- 前端：`pnpm typecheck`、`pnpm test:unit`（vitest + testing-library：工具函数、设置页 provider 字段切换、字幕流渲染、悬浮窗空状态）、`pnpm build:renderer`。
+- 前端：`pnpm check:versions`、`pnpm typecheck`、`pnpm test:unit`（vitest + testing-library：工具函数、快捷键、设置页、字幕流、悬浮窗、历史分页/重试、引导与命令面板）、`pnpm build:renderer`；发布流水线见 `.github/workflows/release.yml`。
 - 视觉验证：`scripts/visual-check.mjs` 用本机 Chrome / Edge（`playwright-core`）打开 Vite 预览（devMock 提供数据），在 1440×900 浅/深色下截取实时页、历史页、设置页与悬浮窗，页面或控制台错误会使脚本失败；另用 980×680（真实窗口尺寸）逐页检查布局与命令面板。
 - 整体：`cargo clippy --all-targets -- -D warnings`、`cargo test`、`cargo build`；启动构建出的 exe 确认存活后关闭。
 - 未验证项（交付时说明）：真实 GPU 悬浮窗透明/置顶/拖动、真实声卡回环长时间稳定性、真实云 API Key 调用。
