@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   AudioLines,
+  Eye,
   EyeOff,
   GripHorizontal,
   Lock,
@@ -81,6 +82,7 @@ export interface OverlayCardProps {
   onStop: () => void;
   onHide: () => void;
   onOpenMain: () => void;
+  onToggleShowOriginal: () => void;
 }
 
 export function OverlayCard({
@@ -94,26 +96,32 @@ export function OverlayCard({
   onStop,
   onHide,
   onOpenMain,
+  onToggleShowOriginal,
 }: OverlayCardProps) {
   const reducedMotion = useReducedMotion() ?? false;
   const meta = PHASE_META[state.phase];
-  const pulse = state.running && state.phase !== "idle" && state.phase !== "error";
+  const pulse =
+    state.running && state.phase !== "idle" && state.phase !== "error" && state.phase !== "paused";
   const dragAttr = settings.locked ? {} : { "data-tauri-drag-region": "" };
   const maxLines = Math.max(0, Math.floor(settings.maxLines));
   const visibleLines = maxLines > 0 ? lines.slice(-maxLines) : [];
-  const primaryShadow =
-    theme === "dark" ? "0 2px 10px rgba(0, 0, 0, 0.6)" : "0 1px 1px rgba(255, 255, 255, 0.75)";
-  const secondaryShadow =
-    theme === "dark" ? "0 1px 5px rgba(0, 0, 0, 0.5)" : "0 1px 0 rgba(255, 255, 255, 0.5)";
+  // 高对比样式固定深色背板，投影按深色主题处理，避免浅色主题下亮色文字配白色投影。
+  const darkSurface = theme === "dark" || settings.contrast === "high";
+  const primaryShadow = darkSurface
+    ? "0 2px 10px rgba(0, 0, 0, 0.6)"
+    : "0 1px 1px rgba(255, 255, 255, 0.75)";
+  const secondaryShadow = darkSurface
+    ? "0 1px 5px rgba(0, 0, 0, 0.5)"
+    : "0 1px 0 rgba(255, 255, 255, 0.5)";
 
   // 运行中且 15 秒无字幕/临时字幕活动时自动变淡；有新活动或停止时立即恢复。
   const [idle, setIdle] = useState(false);
   useEffect(() => {
     setIdle(false);
-    if (!state.running) return;
+    if (!state.running || state.phase === "paused") return;
     const timer = window.setTimeout(() => setIdle(true), IDLE_FADE_MS);
     return () => window.clearTimeout(timer);
-  }, [state.running, lines, interim]);
+  }, [state.running, state.phase, lines, interim]);
 
   return (
     <div
@@ -129,7 +137,10 @@ export function OverlayCard({
       <div
         data-testid="overlay-card"
         aria-hidden="true"
-        className="overlay-surface pointer-events-none absolute inset-0 overflow-hidden rounded-2xl"
+        className={cn(
+          "overlay-surface pointer-events-none absolute inset-0 overflow-hidden rounded-2xl",
+          settings.contrast === "high" && "overlay-contrast-high",
+        )}
         style={{ fontSize: `${settings.fontSize}px`, opacity: clampOpacity(settings.opacity) }}
       />
 
@@ -196,6 +207,17 @@ export function OverlayCard({
           ) : null}
 
           <div className="flex shrink-0 items-center gap-1.5">
+            <OverlayIconButton
+              label={settings.showOriginal ? "隐藏原文" : "显示原文"}
+              tooltip={settings.showOriginal ? "隐藏原文" : "显示原文"}
+              onClick={onToggleShowOriginal}
+            >
+              {settings.showOriginal ? (
+                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </OverlayIconButton>
             {state.running ? (
               <OverlayIconButton label="停止" tooltip="停止会话" onClick={onStop}>
                 <Square className="h-3 w-3 fill-current" aria-hidden="true" />
@@ -223,9 +245,9 @@ export function OverlayCard({
                   aria-hidden="true"
                 />
               </span>
-              <span className="text-sm font-medium text-ink">等待音频…</span>
+              <span className="overlay-text text-sm font-medium text-ink">等待音频…</span>
             </div>
-            <p className="m-0 text-xs text-ink-muted/85">
+            <p className="overlay-text m-0 text-xs text-ink-muted/85">
               开始监听后，识别与翻译结果会实时显示在这里
             </p>
           </div>
@@ -251,7 +273,7 @@ export function OverlayCard({
                     {segment.translated !== null ? (
                       <p
                         className={cn(
-                          "m-0 whitespace-pre-wrap break-words leading-snug tracking-[-0.01em]",
+                          "overlay-text m-0 whitespace-pre-wrap break-words leading-snug tracking-[-0.01em]",
                           isLatest ? "font-semibold" : "font-medium",
                         )}
                         style={{ fontSize: "1em", textShadow: primaryShadow }}
@@ -268,7 +290,7 @@ export function OverlayCard({
                     )}
                     {settings.showOriginal || segment.translated === null ? (
                       <p
-                        className="m-0 whitespace-pre-wrap break-words font-normal leading-snug text-ink-muted"
+                        className="overlay-text m-0 whitespace-pre-wrap break-words font-normal leading-snug text-ink-muted"
                         style={{ fontSize: "0.78em", textShadow: secondaryShadow }}
                       >
                         {segment.original}
@@ -289,13 +311,13 @@ export function OverlayCard({
                   className="flex shrink-0 flex-col gap-0.5"
                 >
                   <p
-                    className="m-0 font-medium leading-snug tracking-[-0.01em] text-ink-muted motion-safe:animate-pulse"
+                    className="overlay-text m-0 font-medium leading-snug tracking-[-0.01em] text-ink-muted motion-safe:animate-pulse"
                     style={{ fontSize: "0.86em", textShadow: secondaryShadow }}
                   >
                     翻译中…
                   </p>
                   <p
-                    className="m-0 whitespace-pre-wrap break-words font-normal leading-snug text-ink-muted"
+                    className="overlay-text m-0 whitespace-pre-wrap break-words font-normal leading-snug text-ink-muted"
                     style={{ fontSize: "0.78em", textShadow: secondaryShadow }}
                   >
                     {interim.original}

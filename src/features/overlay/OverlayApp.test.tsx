@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { hideOverlay, showMainWindow } from "@/lib/api/overlay";
+import { hideOverlay, showMainWindow, toggleOverlayShowOriginal } from "@/lib/api/overlay";
 import { getPipelineState, startSession, stopSession } from "@/lib/api/session";
 import { getSettings } from "@/lib/api/settings";
 import type {
@@ -58,6 +58,10 @@ vi.mock("@/lib/api/session", () => ({
   getPipelineState: vi.fn(),
   startSession: vi.fn(),
   stopSession: vi.fn(),
+  pauseSession: vi.fn(),
+  resumeSession: vi.fn(),
+  testAsr: vi.fn(),
+  testTranslation: vi.fn(),
 }));
 
 vi.mock("@/lib/api/settings", () => ({
@@ -71,6 +75,9 @@ vi.mock("@/lib/api/overlay", () => ({
   toggleOverlay: vi.fn(),
   showMainWindow: vi.fn(),
   setOverlayClickThrough: vi.fn(),
+  resetOverlayPosition: vi.fn(),
+  setOverlayPreset: vi.fn(),
+  toggleOverlayShowOriginal: vi.fn(),
 }));
 
 vi.mock("sonner", () => ({
@@ -95,6 +102,7 @@ const DEFAULT_OVERLAY: OverlaySettings = {
   y: 100,
   clickThrough: false,
   locked: false,
+  contrast: "normal",
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -109,19 +117,33 @@ const DEFAULT_SETTINGS: Settings = {
   asr: {
     provider: "whisper_local",
     openai: { baseUrl: "https://api.openai.com/v1", apiKey: "", model: "whisper-1" },
-    local: { modelPath: "~/.shio/models/ggml-base.bin" },
+    local: { modelPath: "~/.shio/models/ggml-base.bin", downloadSource: "official" },
   },
   translation: {
     provider: "google",
     sourceLanguage: "auto",
     targetLanguage: "zh-CN",
+    glossary: "",
     deepl: { apiKey: "", pro: false },
     microsoft: { apiKey: "", region: "" },
     llm: { baseUrl: "http://localhost:11434/v1", apiKey: "", model: "qwen3:4b" },
     libretranslate: { baseUrl: "https://libretranslate.com", apiKey: "" },
   },
   overlay: DEFAULT_OVERLAY,
-  general: { theme: "system" },
+  general: {
+    theme: "system",
+    shortcuts: {
+      toggleSession: "Ctrl+Shift+Space",
+      toggleOverlay: "Ctrl+Shift+H",
+      toggleClickThrough: "Ctrl+Shift+L",
+      toggleOriginal: "Ctrl+Shift+O",
+      togglePause: "Ctrl+Shift+P",
+    },
+    closeBehavior: "tray",
+    launchAtLogin: false,
+    onboarded: true,
+    trayHintShown: false,
+  },
 };
 
 function makeSettings(overlay: Partial<OverlaySettings> = {}): Settings {
@@ -479,4 +501,63 @@ test("unsubscribes event listeners on unmount", async () => {
     expect(eventMocks.unlisten.settings).toHaveBeenCalledTimes(1);
     expect(eventMocks.unlisten.level).toHaveBeenCalledTimes(1);
   });
+});
+
+test("high contrast mode applies the contrast class and overlay-text to captions", async () => {
+  await renderOverlay(makeSettings({ contrast: "high" }));
+
+  const card = screen.getByTestId("overlay-card");
+  expect(card).toHaveClass("overlay-contrast-high");
+  expect(screen.getByText("等待音频…")).toHaveClass("overlay-text");
+
+  emitState({ running: true, sessionId: 1, phase: "listening", error: null });
+  emitSubtitle(segment(1, "high contrast original", "高对比译文"));
+  expect(screen.getByText("高对比译文")).toHaveClass("overlay-text");
+  expect(screen.getByText("high contrast original")).toHaveClass("overlay-text");
+
+  emitInterim({ interimId: 2, original: "pending high contrast" });
+  expect(screen.getByText("pending high contrast")).toHaveClass("overlay-text");
+  expect(screen.getByText("翻译中…")).toHaveClass("overlay-text");
+
+  emitSettings(makeSettings({ contrast: "normal" }));
+  await waitFor(() => expect(card).not.toHaveClass("overlay-contrast-high"));
+});
+
+test("original toggle calls the API and reflects the returned settings", async () => {
+  await renderOverlay();
+  const user = userEvent.setup();
+  vi.mocked(toggleOverlayShowOriginal)
+    .mockResolvedValueOnce(makeSettings({ showOriginal: false }))
+    .mockResolvedValueOnce(makeSettings({ showOriginal: true }));
+
+  expect(screen.getByRole("button", { name: "隐藏原文" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "显示原文" })).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "隐藏原文" }));
+  await waitFor(() => expect(toggleOverlayShowOriginal).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "显示原文" })).toBeInTheDocument(),
+  );
+
+  emitSubtitle(segment(1, "should stay hidden", "只显示译文"));
+  expect(screen.getByText("只显示译文")).toBeInTheDocument();
+  expect(screen.queryByText("should stay hidden")).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "显示原文" }));
+  await waitFor(() => expect(toggleOverlayShowOriginal).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "隐藏原文" })).toBeInTheDocument(),
+  );
+  expect(screen.getByText("should stay hidden")).toBeInTheDocument();
+});
+
+test("paused phase shows its label without pulsing and keeps the stop control", async () => {
+  await renderOverlay();
+
+  emitState({ running: true, sessionId: 1, phase: "paused", error: null });
+
+  expect(screen.getByRole("status")).toHaveTextContent("已暂停");
+  expect(screen.getByTestId("overlay-status-dot")).not.toHaveClass("motion-safe:animate-pulse");
+  expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "开始" })).not.toBeInTheDocument();
 });

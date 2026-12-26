@@ -9,7 +9,7 @@ import {
   type UnlistenFn,
 } from "@/lib/api/events";
 import { toErrorMessage } from "@/lib/api/errors";
-import { hideOverlay, showMainWindow } from "@/lib/api/overlay";
+import { hideOverlay, showMainWindow, toggleOverlayShowOriginal } from "@/lib/api/overlay";
 import { getPipelineState, startSession, stopSession } from "@/lib/api/session";
 import { getSettings } from "@/lib/api/settings";
 import type { InterimSubtitle, PipelineState, Settings, SubtitleSegment } from "@/types";
@@ -41,6 +41,8 @@ export interface UseOverlayResult {
   stop: () => Promise<void>;
   hide: () => Promise<void>;
   openMain: () => Promise<void>;
+  /** 切换是否显示原文；后端持久化并返回新设置。 */
+  toggleShowOriginal: () => Promise<void>;
 }
 
 /**
@@ -177,5 +179,25 @@ export function useOverlay(): UseOverlayResult {
     }
   }, []);
 
-  return { settings, lines, interim, state, level, start, stop, hide, openMain };
+  const toggleShowOriginal = useCallback(async () => {
+    try {
+      const next = await toggleOverlayShowOriginal();
+      setSettings(next);
+    } catch (err) {
+      toast.error(toErrorMessage(err));
+    }
+  }, []);
+
+  return {
+    settings,
+    lines,
+    interim,
+    state,
+    level,
+    start,
+    stop,
+    hide,
+    openMain,
+    toggleShowOriginal,
+  };
 }

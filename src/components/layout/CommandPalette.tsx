@@ -4,7 +4,9 @@ import {
   AudioLines,
   Check,
   Eye,
+  EyeOff,
   History,
+  Keyboard,
   Languages,
   Lock,
   Mic,
@@ -14,6 +16,7 @@ import {
   MousePointerClick,
   Move,
   Palette,
+  Pause,
   Play,
   Search,
   Settings as SettingsIcon,
@@ -30,19 +33,21 @@ import { toErrorMessage } from "@/lib/api/errors";
 import {
   resetOverlayPosition,
   setOverlayClickThrough,
+  setOverlayPreset,
   toggleOverlay,
+  toggleOverlayShowOriginal,
 } from "@/lib/api/overlay";
 import { getSettings, saveSettings } from "@/lib/api/settings";
 import { PAGES, type PageKey } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
-import type { AudioSourceKind, Settings, ThemeMode } from "@/types";
+import type { AudioSourceKind, OverlayPreset, Settings, ThemeMode } from "@/types";
 import { usePipeline } from "@/features/live/usePipeline";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 
 interface PaletteCommand {
   id: string;
-  section: "导航" | "会话" | "音频" | "悬浮窗" | "界面" | "设置";
+  section: "最近使用" | "导航" | "会话" | "音频" | "悬浮窗" | "界面" | "设置";
   label: string;
   hint?: string;
   keywords: string;
@@ -56,6 +61,40 @@ export interface CommandPaletteProps {
   page: PageKey;
   /** 页面跳转；跳转到设置页时可携带目标分区 id。 */
   onNavigate: (page: PageKey, section?: string) => void;
+  /** 重新打开使用引导：由 AppShell 持久化 `general.onboarded = false`。 */
+  onOpenOnboarding: () => void | Promise<void>;
+  /** 打开快捷键帮助对话框。 */
+  onOpenShortcutHelp: () => void;
+}
+
+const MRU_STORAGE_KEY = "shio.palette.mru";
+const MRU_LIMIT = 5;
+
+/** 防御性读取最近使用命令 id；损坏或非数组时视为空列表。 */
+function readMru(): string[] {
+  try {
+    const raw = window.localStorage.getItem(MRU_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const ids: string[] = [];
+    for (const item of parsed) {
+      if (typeof item !== "string" || ids.includes(item)) continue;
+      ids.push(item);
+      if (ids.length >= MRU_LIMIT) break;
+    }
+    return ids;
+  } catch {
+    return [];
+  }
+}
+
+function writeMru(ids: string[]): void {
+  try {
+    window.localStorage.setItem(MRU_STORAGE_KEY, JSON.stringify(ids));
+  } catch {
+    // 存储不可用时仅失去最近使用记忆，不影响命令执行。
+  }
 }
 
 const THEME_COMMANDS: ReadonlyArray<{
@@ -154,10 +193,39 @@ const SETTINGS_SECTION_COMMANDS: ReadonlyArray<{
   },
 ];
 
+const OVERLAY_PRESET_COMMANDS: ReadonlyArray<{
+  preset: OverlayPreset;
+  label: string;
+  keywords: string;
+}> = [
+  {
+    preset: "top-center",
+    label: "顶部居中",
+    keywords: "overlay preset position top center 悬浮窗 位置 预设 顶部 居中",
+  },
+  {
+    preset: "bottom-center",
+    label: "底部居中",
+    keywords: "overlay preset position bottom center 悬浮窗 位置 预设 底部 居中",
+  },
+  {
+    preset: "top-right",
+    label: "右上角",
+    keywords: "overlay preset position top right 悬浮窗 位置 预设 右上角",
+  },
+];
+
 /** `Ctrl/Cmd+K` 命令面板：键盘优先切换页面、启停会话、音频来源、悬浮窗与主题。 */
-export function CommandPalette({ open, onOpenChange, page, onNavigate }: CommandPaletteProps) {
+export function CommandPalette({
+  open,
+  onOpenChange,
+  page,
+  onNavigate,
+  onOpenOnboarding,
+  onOpenShortcutHelp,
+}: CommandPaletteProps) {
   const queryClient = useQueryClient();
-  const { state, start, stop } = usePipeline();
+  const { state, start, stop, pause, resume } = usePipeline();
   const { data: settings } = useQuery({
     queryKey: ["settings"],
     queryFn: getSettings,
@@ -166,6 +234,7 @@ export function CommandPalette({ open, onOpenChange, page, onNavigate }: Command
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [mru, setMru] = useState<string[]>(() => readMru());
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -173,6 +242,7 @@ export function CommandPalette({ open, onOpenChange, page, onNavigate }: Command
     setQuery("");
     setActiveIndex(0);
     setBusy(false);
+    setMru(readMru());
   }, [open]);
 
   const commands = useMemo<PaletteCommand[]>(() => {
@@ -207,11 +277,48 @@ export function CommandPalette({ open, onOpenChange, page, onNavigate }: Command
       }
     };
 
+    const togglePause = async () => {
+      const paused = state.phase === "paused";
+      try {
+        if (paused) {
+          await resume();
+          toast.message("已继续翻译");
+        } else {
+          await pause();
+          toast.message("已暂停翻译");
+        }
+      } catch (error) {
+        toast.error(
+          `${paused ? "继续翻译失败" : "暂停翻译失败"}：${toErrorMessage(error)}`,
+        );
+      }
+    };
+
     const toggleOverlayVisible = async () => {
       try {
         await toggleOverlay();
       } catch (error) {
         toast.error(`切换悬浮窗失败：${toErrorMessage(error)}`);
+      }
+    };
+
+    const toggleShowOriginal = async () => {
+      try {
+        const saved = await toggleOverlayShowOriginal();
+        queryClient.setQueryData(["settings"], saved);
+        toast.success(saved.overlay.showOriginal ? "已显示原文" : "已隐藏原文");
+      } catch (error) {
+        toast.error(`切换原文显示失败：${toErrorMessage(error)}`);
+      }
+    };
+
+    const applyOverlayPreset = async (preset: OverlayPreset, label: string) => {
+      try {
+        const saved = await setOverlayPreset(preset);
+        queryClient.setQueryData(["settings"], saved);
+        toast.success(`悬浮窗位置已调整为${label}`);
+      } catch (error) {
+        toast.error(`设置悬浮窗位置失败：${toErrorMessage(error)}`);
       }
     };
 
@@ -297,6 +404,16 @@ export function CommandPalette({ open, onOpenChange, page, onNavigate }: Command
         run: toggleOverlayVisible,
       },
     ];
+    if (state.running) {
+      session.splice(1, 0, {
+        id: "session-pause",
+        section: "会话",
+        label: state.phase === "paused" ? "继续翻译" : "暂停翻译",
+        keywords: "pause resume 暂停 继续 翻译 会话",
+        icon: state.phase === "paused" ? Play : Pause,
+        run: togglePause,
+      });
+    }
 
     const audio: PaletteCommand[] = AUDIO_SOURCE_COMMANDS.map<PaletteCommand>((item) => ({
       id: `audio-source-${item.source}`,
@@ -309,6 +426,23 @@ export function CommandPalette({ open, onOpenChange, page, onNavigate }: Command
     }));
 
     const overlay: PaletteCommand[] = [
+      {
+        id: "overlay-toggle-original",
+        section: "悬浮窗",
+        label: settings?.overlay.showOriginal === false ? "显示原文" : "隐藏原文",
+        keywords:
+          "show hide original 原文 显示 隐藏 切换 显示/隐藏原文 原文显示 悬浮窗 字幕",
+        icon: settings?.overlay.showOriginal === false ? Eye : EyeOff,
+        run: toggleShowOriginal,
+      },
+      ...OVERLAY_PRESET_COMMANDS.map<PaletteCommand>((item) => ({
+        id: `overlay-preset-${item.preset}`,
+        section: "悬浮窗",
+        label: `悬浮窗位置：${item.label}`,
+        keywords: item.keywords,
+        icon: Move,
+        run: () => applyOverlayPreset(item.preset, item.label),
+      })),
       {
         id: "overlay-click-through",
         section: "悬浮窗",
@@ -345,33 +479,85 @@ export function CommandPalette({ open, onOpenChange, page, onNavigate }: Command
       run: () => applyTheme(item.mode, item.label.replace("主题：", "")),
     }));
 
-    const settingsJumps: PaletteCommand[] = SETTINGS_SECTION_COMMANDS.map<PaletteCommand>(
-      (item) => ({
+    const settingsJumps: PaletteCommand[] = [
+      ...SETTINGS_SECTION_COMMANDS.map<PaletteCommand>((item) => ({
         id: item.id,
         section: "设置",
         label: item.label,
         keywords: item.keywords,
         icon: item.icon,
         run: () => onNavigate("settings", item.section),
-      }),
-    );
+      })),
+      {
+        id: "onboarding-reopen",
+        section: "设置",
+        label: "重新打开使用引导",
+        keywords: "onboarding welcome guide tutorial 引导 欢迎 重新打开 教程 使用引导",
+        icon: Sparkles,
+        run: () => onOpenOnboarding(),
+      },
+      {
+        id: "shortcuts-help",
+        section: "设置",
+        label: "查看快捷键",
+        keywords: "shortcuts keyboard help ? 快捷键 帮助 查看",
+        icon: Keyboard,
+        run: () => onOpenShortcutHelp(),
+      },
+    ];
 
     return [...nav, ...session, ...audio, ...overlay, ...appearance, ...settingsJumps];
-  }, [onNavigate, queryClient, settings, start, state.running, stop]);
+  }, [
+    onNavigate,
+    onOpenOnboarding,
+    onOpenShortcutHelp,
+    pause,
+    queryClient,
+    resume,
+    settings,
+    start,
+    state.phase,
+    state.running,
+    stop,
+  ]);
+
+  const ordered = useMemo(() => {
+    const byId = new Map(commands.map((command) => [command.id, command]));
+    const seen = new Set<string>();
+    const recent: PaletteCommand[] = [];
+    for (const id of mru) {
+      if (seen.has(id)) continue;
+      const found = byId.get(id);
+      if (!found) continue;
+      seen.add(id);
+      recent.push({ ...found, section: "最近使用" });
+    }
+    return {
+      recent,
+      rest: commands.filter((command) => !seen.has(command.id)),
+    };
+  }, [commands, mru]);
 
   const normalized = query.trim().toLowerCase();
   const filtered = normalized
     ? commands.filter((command) =>
         `${command.label} ${command.keywords}`.toLowerCase().includes(normalized),
       )
-    : commands;
+    : [...ordered.recent, ...ordered.rest];
 
   useEffect(() => {
     if (activeIndex >= filtered.length) setActiveIndex(Math.max(0, filtered.length - 1));
   }, [activeIndex, filtered.length]);
 
+  const rememberCommand = (id: string) => {
+    const next = [id, ...mru.filter((item) => item !== id)].slice(0, MRU_LIMIT);
+    writeMru(next);
+    setMru(next);
+  };
+
   const execute = (command: PaletteCommand | undefined) => {
     if (!command || busy) return;
+    rememberCommand(command.id);
     setBusy(true);
     onOpenChange(false);
     void Promise.resolve()

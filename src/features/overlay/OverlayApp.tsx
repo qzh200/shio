@@ -4,7 +4,18 @@ import { OverlayCard } from "./OverlayCard";
 import { useOverlay } from "./useOverlay";
 
 export function OverlayApp() {
-  const { settings, lines, interim, state, level, start, stop, hide, openMain } = useOverlay();
+  const {
+    settings,
+    lines,
+    interim,
+    state,
+    level,
+    start,
+    stop,
+    hide,
+    openMain,
+    toggleShowOriginal,
+  } = useOverlay();
   const resolvedTheme = useTheme(settings?.general.theme ?? "system");
 
   useEffect(() => {
@@ -46,6 +57,9 @@ export function OverlayApp() {
         }}
         onOpenMain={() => {
           void openMain();
+        }}
+        onToggleShowOriginal={() => {
+          void toggleShowOriginal();
         }}
       />
     </div>

@@ -696,6 +696,9 @@ export function HistoryPage() {
     isFetchingSegments,
     segmentsError,
     retrySegments,
+    hasMore,
+    isLoadingMore,
+    loadMore,
     deletingId,
     isClearing,
     exportingId,
@@ -703,6 +706,8 @@ export function HistoryPage() {
     clearAll,
     exportSession,
     renameSession,
+    retryingIds,
+    retrySegment,
   } = history;
 
   const resultsById = useMemo(
@@ -1025,10 +1030,34 @@ export function HistoryPage() {
                               segment={segment}
                               highlight={matchedIds.has(segment.id)}
                               onCopy={() => void copyToClipboard(formatSegmentForCopy(segment))}
+                              onRetry={
+                                segment.translated === null
+                                  ? () => void retrySegment(segment.id)
+                                  : undefined
+                              }
+                              retrying={
+                                segment.translated === null && retryingIds.has(segment.id)
+                              }
                             />
                           ))}
                         </ol>
                       )}
+                      {hasMore ? (
+                        <div className="flex justify-center border-t border-line px-5 py-4">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void loadMore()}
+                            disabled={isLoadingMore}
+                            aria-busy={isLoadingMore}
+                          >
+                            {isLoadingMore ? (
+                              <LoaderCircle className="animate-spin" aria-hidden="true" />
+                            ) : null}
+                            加载更多
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
                   )}
                 </div>

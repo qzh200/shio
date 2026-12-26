@@ -4,6 +4,7 @@ import type {
   AsrOutput,
   AppInfo,
   PipelineState,
+  Settings,
   TranslateOutput,
 } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
@@ -20,16 +21,30 @@ export function stopSession(): Promise<PipelineState> {
   return invoke<PipelineState>("stop_session");
 }
 
+export function pauseSession(): Promise<PipelineState> {
+  return invoke<PipelineState>("pause_session");
+}
+
+export function resumeSession(): Promise<PipelineState> {
+  return invoke<PipelineState>("resume_session");
+}
+
 export function getPipelineState(): Promise<PipelineState> {
   return invoke<PipelineState>("pipeline_state");
 }
 
-export function testAsr(): Promise<AsrOutput> {
-  return invoke<AsrOutput>("test_asr");
+/** 用内置样本测试语音识别；传入草稿设置时直接测试未保存的配置。 */
+export function testAsr(settings?: Settings): Promise<AsrOutput> {
+  return settings === undefined
+    ? invoke<AsrOutput>("test_asr")
+    : invoke<AsrOutput>("test_asr", { settings });
 }
 
-export function testTranslation(text: string): Promise<TranslateOutput> {
-  return invoke<TranslateOutput>("test_translation", { text });
+/** 测试翻译；传入草稿设置时直接测试未保存的配置。 */
+export function testTranslation(text: string, settings?: Settings): Promise<TranslateOutput> {
+  return settings === undefined
+    ? invoke<TranslateOutput>("test_translation", { text })
+    : invoke<TranslateOutput>("test_translation", { text, settings });
 }
 
 export function appInfo(): Promise<AppInfo> {

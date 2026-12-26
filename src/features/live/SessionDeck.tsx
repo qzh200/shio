@@ -1,4 +1,4 @@
-import { AudioLines, LoaderCircle, Play, Square } from "lucide-react";
+import { AudioLines, LoaderCircle, Pause, Play, Square } from "lucide-react";
 import { ACTIVE_PHASES, PHASE_META } from "@/lib/pipeline-status";
 import { ASR_LABELS, TRANSLATION_LABELS } from "@/lib/providers";
 import { cn } from "@/lib/utils";
@@ -28,13 +28,17 @@ export interface SessionDeckProps {
   settingsError: boolean;
   controlsDisabled: boolean;
   disabledHint?: string;
-  pending: "start" | "stop" | null;
+  pending: PipelinePending;
   buttonLabel: string;
   onSourceChange: (source: AudioSourceKind) => void;
   onDeviceChange: (deviceId: string) => void;
   onToggle: () => void;
+  onPause: () => void;
+  onResume: () => void;
   audio?: AudioSettings;
 }
+
+export type PipelinePending = "start" | "stop" | "pause" | "resume" | null;
 
 /** 实时页核心控制台：相位环、引擎链路、音频输入、主操作与会话统计。 */
 export function SessionDeck({
@@ -56,10 +60,14 @@ export function SessionDeck({
   onSourceChange,
   onDeviceChange,
   onToggle,
+  onPause,
+  onResume,
   audio,
 }: SessionDeckProps) {
   const meta = PHASE_META[state.phase];
   const active = running && ACTIVE_PHASES[state.phase];
+  const paused = running && state.phase === "paused";
+  const controlsLocked = pending !== null || settings === undefined;
   const chain = settings
     ? `${ASR_LABELS[settings.asr.provider]} → ${TRANSLATION_LABELS[settings.translation.provider]}`
     : "正在读取引擎配置…";
@@ -121,23 +129,44 @@ export function SessionDeck({
             </div>
           </div>
 
-          <Button
-            size="lg"
-            className="min-w-[118px] shrink-0 rounded-full"
-            variant={running ? "outline" : "default"}
-            onClick={onToggle}
-            disabled={pending !== null || settings === undefined}
-            aria-busy={pending !== null}
-          >
-            {pending !== null ? (
-              <LoaderCircle className="animate-spin" aria-hidden="true" />
-            ) : running ? (
-              <Square className="h-3 w-3 fill-current" aria-hidden="true" />
-            ) : (
-              <Play className="h-3 w-3 fill-current" aria-hidden="true" />
-            )}
-            {buttonLabel}
-          </Button>
+          <div className="flex shrink-0 items-center gap-2">
+            {running ? (
+              <Button
+                size="lg"
+                className="min-w-[108px] rounded-full"
+                variant="default"
+                onClick={paused ? onResume : onPause}
+                disabled={controlsLocked}
+                aria-busy={pending === "pause" || pending === "resume"}
+              >
+                {pending === "pause" || pending === "resume" ? (
+                  <LoaderCircle className="animate-spin" aria-hidden="true" />
+                ) : paused ? (
+                  <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                ) : (
+                  <Pause className="h-3 w-3 fill-current" aria-hidden="true" />
+                )}
+                {paused ? "继续翻译" : "暂停"}
+              </Button>
+            ) : null}
+            <Button
+              size="lg"
+              className="min-w-[118px] shrink-0 rounded-full"
+              variant={running ? "outline" : "default"}
+              onClick={onToggle}
+              disabled={controlsLocked}
+              aria-busy={pending === "start" || pending === "stop"}
+            >
+              {pending === "start" || pending === "stop" ? (
+                <LoaderCircle className="animate-spin" aria-hidden="true" />
+              ) : running ? (
+                <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+              ) : (
+                <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+              )}
+              {buttonLabel}
+            </Button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -162,7 +191,12 @@ export function SessionDeck({
             running={running}
             className="w-full sm:w-[310px] sm:shrink-0"
           />
-          <LevelMeter level={level} active={running} className="min-w-0 flex-1" />
+          <LevelMeter
+            level={level}
+            active={running}
+            threshold={audio?.threshold}
+            className="min-w-0 flex-1"
+          />
         </div>
       </div>
     </section>

@@ -5,7 +5,13 @@ import { toErrorMessage } from "@/lib/api/errors";
 import { testAsr } from "@/lib/api/session";
 import { languageLabel } from "@/lib/languages";
 import { ASR_PROVIDER_OPTIONS } from "@/lib/providers";
-import type { AsrOutput, AsrProviderKind, AsrSettings } from "@/types";
+import type {
+  AsrOutput,
+  AsrProviderKind,
+  AsrSettings,
+  ModelDownloadSource,
+  Settings,
+} from "@/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -16,12 +22,19 @@ const PROVIDER_ICONS: Record<AsrProviderKind, LucideIcon> = {
   openai: Cloud,
 };
 
+const DOWNLOAD_SOURCE_OPTIONS: ReadonlyArray<{ value: ModelDownloadSource; label: string }> = [
+  { value: "official", label: "官方 HuggingFace" },
+  { value: "mirror", label: "国内镜像 hf-mirror" },
+];
+
 export interface AsrSectionProps {
   value: AsrSettings;
   onChange: (next: AsrSettings) => void;
+  /** 当前完整表单草稿；「测试识别」直接使用未保存的配置。 */
+  settings: Settings;
 }
 
-export function AsrSection({ value, onChange }: AsrSectionProps) {
+export function AsrSection({ value, onChange, settings }: AsrSectionProps) {
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<AsrOutput | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -38,7 +51,7 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
     setTesting(true);
     setFailure(null);
     try {
-      const output = await testAsr();
+      const output = await testAsr(settings);
       setResult(output);
       toast.success(
         output.text.trim() ? `识别成功：${output.text}` : "识别完成，但未识别到文本",
@@ -94,6 +107,44 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
             />
             <p className="text-[11.5px] leading-relaxed text-ink-faint">
               本地识别会加载该模型文件；下载的模型保存在数据目录的 models 文件夹中。
+            </p>
+          </div>
+          <div className="panel-inset flex flex-col gap-2 p-4">
+            <span
+              id="settings-asr-download-source-label"
+              className="text-xs font-medium text-ink-muted"
+            >
+              模型下载源
+            </span>
+            <div
+              role="group"
+              aria-labelledby="settings-asr-download-source-label"
+              className="segmented w-fit"
+            >
+              {DOWNLOAD_SOURCE_OPTIONS.map((option) => {
+                const active = value.local.downloadSource === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      if (!active) {
+                        onChange({
+                          ...value,
+                          local: { ...value.local, downloadSource: option.value },
+                        });
+                      }
+                    }}
+                    className="segmented-item"
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11.5px] leading-relaxed text-ink-faint">
+              官方源为 HuggingFace；国内网络较慢时可切换到 hf-mirror 镜像。
             </p>
           </div>
           <ModelManager
@@ -159,7 +210,7 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
             测试识别
           </Button>
           <span className="text-[11.5px] text-ink-faint">
-            使用已保存的识别配置识别内置测试音频，耗时取决于模型大小。
+            使用当前表单配置（含未保存修改）识别内置测试音频，耗时取决于模型大小。
           </span>
         </div>
         {result ? (

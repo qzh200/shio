@@ -9,6 +9,10 @@ export interface SubtitleFeedProps {
   subtitles: SubtitleSegment[];
   interims: InterimSubtitle[];
   running: boolean;
+  /** 翻译失败字幕的重试动作；提供时失败行显示「重试翻译」按钮。 */
+  onRetry?: (segmentId: number) => void;
+  /** 正在重试的字幕段 id 集合。 */
+  retryingIds?: ReadonlySet<number>;
   className?: string;
 }
 
@@ -68,7 +72,14 @@ function EmptyFeed({ running }: { running: boolean }) {
   );
 }
 
-export function SubtitleFeed({ subtitles, interims, running, className }: SubtitleFeedProps) {
+export function SubtitleFeed({
+  subtitles,
+  interims,
+  running,
+  onRetry,
+  retryingIds,
+  className,
+}: SubtitleFeedProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -88,19 +99,6 @@ export function SubtitleFeed({ subtitles, interims, running, className }: Subtit
             {subtitles.length} 条
           </span>
         </div>
-        <span className="flex min-w-0 items-center gap-2 truncate text-[11.5px] text-ink-muted">
-          {running ? (
-            <>
-              <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary motion-safe:animate-pulse"
-              />
-              正在监听新语音…
-            </>
-          ) : (
-            "停止后仍可回看本次字幕"
-          )}
-        </span>
       </header>
 
       <div
@@ -116,7 +114,12 @@ export function SubtitleFeed({ subtitles, interims, running, className }: Subtit
         ) : (
           <ul className="divide-y divide-line">
             {subtitles.map((segment) => (
-              <TranscriptItem key={`${segment.sessionId}-${segment.id}`} segment={segment} />
+              <TranscriptItem
+                key={`${segment.sessionId}-${segment.id}`}
+                segment={segment}
+                onRetry={onRetry ? () => onRetry(segment.id) : undefined}
+                retrying={retryingIds?.has(segment.id) ?? false}
+              />
             ))}
             {interims.map((interim) => (
               <InterimItem

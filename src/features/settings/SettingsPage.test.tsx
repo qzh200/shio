@@ -4,7 +4,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PipelineProvider } from "@/features/live/usePipeline";
-import { toggleOverlay } from "@/lib/api/overlay";
+import {
+  checkUpdate,
+  exportDiagnostics,
+  installUpdate,
+  shortcutStatus,
+} from "@/lib/api/app";
+import { setOverlayPreset, toggleOverlay } from "@/lib/api/overlay";
 import {
   deleteWhisperModel,
   downloadWhisperModel,
@@ -29,6 +35,7 @@ import type {
   ModelDownloadPayload,
   PipelineState,
   Settings,
+  UpdateProgressPayload,
   WhisperModelStatus,
 } from "@/types";
 import { SettingsPage, type SettingsFocusRequest } from "./SettingsPage";
@@ -38,6 +45,7 @@ const eventMocks = vi.hoisted(() => ({
     settingsChanged?: (payload: Settings) => void;
     modelDownload?: (payload: ModelDownloadPayload) => void;
     pipelineState?: (payload: PipelineState) => void;
+    updateProgress?: (payload: UpdateProgressPayload) => void;
   },
   unlisten: {
     settingsChanged: vi.fn(),
@@ -47,6 +55,7 @@ const eventMocks = vi.hoisted(() => ({
     pipelineState: vi.fn(),
     pipelineError: vi.fn(),
     audioLevel: vi.fn(),
+    updateProgress: vi.fn(),
   },
 }));
 
@@ -67,6 +76,17 @@ vi.mock("@/lib/api/events", () => ({
   }),
   onPipelineError: vi.fn(() => Promise.resolve(eventMocks.unlisten.pipelineError)),
   onAudioLevel: vi.fn(() => Promise.resolve(eventMocks.unlisten.audioLevel)),
+  onUpdateProgress: vi.fn((cb: (payload: UpdateProgressPayload) => void) => {
+    eventMocks.handlers.updateProgress = cb;
+    return Promise.resolve(eventMocks.unlisten.updateProgress);
+  }),
+}));
+
+vi.mock("@/lib/api/app", () => ({
+  shortcutStatus: vi.fn(),
+  checkUpdate: vi.fn(),
+  installUpdate: vi.fn(),
+  exportDiagnostics: vi.fn(),
 }));
 
 vi.mock("@/lib/api/settings", () => ({
@@ -97,6 +117,7 @@ vi.mock("@/lib/api/overlay", () => ({
   showOverlay: vi.fn(),
   hideOverlay: vi.fn(),
   toggleOverlay: vi.fn(),
+  setOverlayPreset: vi.fn(),
 }));
 
 vi.mock("sonner", () => ({
@@ -115,12 +136,13 @@ const DEFAULT_SETTINGS: Settings = {
   asr: {
     provider: "whisper_local",
     openai: { baseUrl: "https://api.openai.com/v1", apiKey: "", model: "whisper-1" },
-    local: { modelPath: "~/.shio/models/ggml-base.bin" },
+    local: { modelPath: "~/.shio/models/ggml-base.bin", downloadSource: "official" },
   },
   translation: {
     provider: "google",
     sourceLanguage: "auto",
     targetLanguage: "zh-CN",
+    glossary: "",
     deepl: { apiKey: "", pro: false },
     microsoft: { apiKey: "", region: "" },
     llm: { baseUrl: "http://localhost:11434/v1", apiKey: "", model: "qwen3:4b-instruct-2507-q4_K_M" },
@@ -137,8 +159,22 @@ const DEFAULT_SETTINGS: Settings = {
     y: 100,
     clickThrough: false,
     locked: false,
+    contrast: "normal",
   },
-  general: { theme: "system" },
+  general: {
+    theme: "system",
+    shortcuts: {
+      toggleSession: "Ctrl+Shift+Space",
+      toggleOverlay: "Ctrl+Shift+H",
+      toggleClickThrough: "Ctrl+Shift+L",
+      toggleOriginal: "Ctrl+Shift+O",
+      togglePause: "Ctrl+Shift+P",
+    },
+    closeBehavior: "tray",
+    launchAtLogin: false,
+    onboarded: true,
+    trayHintShown: false,
+  },
 };
 
 const DEVICES: Record<AudioSourceKind, AudioDeviceInfo[]> = {
@@ -238,6 +274,7 @@ async function renderReady(focusSection?: SettingsFocusRequest | null) {
     expect(eventMocks.handlers.settingsChanged).toBeTypeOf("function");
     expect(eventMocks.handlers.modelDownload).toBeTypeOf("function");
     expect(eventMocks.handlers.pipelineState).toBeTypeOf("function");
+    expect(eventMocks.handlers.updateProgress).toBeTypeOf("function");
   });
   return view;
 }
@@ -250,6 +287,7 @@ beforeEach(() => {
   eventMocks.handlers.settingsChanged = undefined;
   eventMocks.handlers.modelDownload = undefined;
   eventMocks.handlers.pipelineState = undefined;
+  eventMocks.handlers.updateProgress = undefined;
   for (const fn of Object.values(eventMocks.unlisten)) fn.mockClear();
 
   vi.mocked(getSettings).mockReset().mockResolvedValue(cloneSettings());
@@ -280,9 +318,30 @@ beforeEach(() => {
   vi.mocked(engineReadiness).mockReset().mockResolvedValue({ ...READY_READINESS });
   vi.mocked(openDataDir).mockReset().mockResolvedValue(undefined);
   vi.mocked(toggleOverlay).mockReset().mockResolvedValue(undefined);
+  vi.mocked(setOverlayPreset).mockReset().mockImplementation(async (preset) => {
+    const next = cloneSettings();
+    if (preset === "top-center") {
+      next.overlay.x = 580;
+      next.overlay.y = 24;
+    } else if (preset === "bottom-center") {
+      next.overlay.x = 580;
+      next.overlay.y = 780;
+    } else {
+      next.overlay.x = 1136;
+      next.overlay.y = 24;
+    }
+    return next;
+  });
+  vi.mocked(shortcutStatus).mockReset().mockResolvedValue([]);
+  vi.mocked(checkUpdate).mockReset().mockResolvedValue(null);
+  vi.mocked(installUpdate).mockReset().mockResolvedValue(undefined);
+  vi.mocked(exportDiagnostics)
+    .mockReset()
+    .mockResolvedValue("C:\\Users\\demo\\.shio\\shio-diagnostics.txt");
 
   vi.mocked(toast.error).mockReset();
   vi.mocked(toast.success).mockReset();
+  vi.mocked(toast.message).mockReset();
 });
 
 afterEach(() => {
@@ -417,12 +476,18 @@ test("save validation error surfaces message", async () => {
 
 test("test translation button shows result", async () => {
   await renderReady();
-  vi.mocked(testTranslation).mockResolvedValueOnce({ text: "你好世界", detectedSource: "en" });
   const user = userEvent.setup();
+  const glossary = within(translationRegion()).getByLabelText("术语表");
+  await user.type(glossary, "Hello = 你好");
+  vi.mocked(testTranslation).mockResolvedValueOnce({ text: "你好世界", detectedSource: "en" });
 
   await user.click(screen.getByRole("button", { name: "测试翻译" }));
 
-  await waitFor(() => expect(testTranslation).toHaveBeenCalledWith("Hello, how are you?"));
+  await waitFor(() => expect(testTranslation).toHaveBeenCalledTimes(1));
+  const [text, passed] = vi.mocked(testTranslation).mock.calls[0];
+  expect(text).toBe("Hello, how are you?");
+  expect(passed?.translation.glossary).toBe("Hello = 你好");
+  expect(passed?.translation.provider).toBe("google");
   expect(await screen.findByText("你好世界")).toBeInTheDocument();
 });
 
@@ -442,8 +507,9 @@ test("test translation failure shows toast and inline error", async () => {
   expect(await screen.findByText(/deepl: HTTP 403/)).toBeInTheDocument();
 });
 
-test("reset defaults calls resetSettings and replaces draft", async () => {
+test("reset defaults confirms in dialog before calling resetSettings", async () => {
   await renderReady();
+  await waitFor(() => expect(shortcutStatus).toHaveBeenCalledTimes(1));
   const user = userEvent.setup();
 
   const themeGroup = screen.getByRole("group", { name: "外观主题" });
@@ -454,11 +520,28 @@ test("reset defaults calls resetSettings and replaces draft", async () => {
   );
 
   await user.click(screen.getByRole("button", { name: "恢复默认" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("恢复默认设置")).toBeInTheDocument();
+  expect(within(dialog).getByText(/API 密钥/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/模型路径/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/悬浮窗位置/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/快捷键/)).toBeInTheDocument();
+  expect(resetSettings).not.toHaveBeenCalled();
+
+  await user.click(within(dialog).getByRole("button", { name: "取消" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(resetSettings).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole("button", { name: "恢复默认" }));
+  const confirmDialog = await screen.findByRole("dialog");
+  await user.click(within(confirmDialog).getByRole("button", { name: "确认恢复" }));
 
   await waitFor(() => expect(resetSettings).toHaveBeenCalledTimes(1));
   await waitFor(() =>
     expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("恢复默认")),
   );
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await waitFor(() => expect(shortcutStatus).toHaveBeenCalledTimes(2));
   expect(
     within(screen.getByRole("group", { name: "外观主题" })).getByRole("button", {
       name: "跟随系统",
@@ -588,14 +671,23 @@ test("overlay toggle button calls toggleOverlay", async () => {
   await waitFor(() => expect(toggleOverlay).toHaveBeenCalledTimes(1));
 });
 
-test("test asr button shows recognized text", async () => {
+test("test asr button shows recognized text and passes draft settings", async () => {
   await renderReady();
-  vi.mocked(testAsr).mockResolvedValueOnce({ text: "nice to meet you", detectedLanguage: "en" });
   const user = userEvent.setup();
+  const asrRegion = () => screen.getByRole("region", { name: "语音识别" });
+  const sourceGroup = within(asrRegion()).getByRole("group", { name: "模型下载源" });
+  await user.click(within(sourceGroup).getByRole("button", { name: "国内镜像 hf-mirror" }));
+  expect(
+    within(sourceGroup).getByRole("button", { name: "国内镜像 hf-mirror" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  vi.mocked(testAsr).mockResolvedValueOnce({ text: "nice to meet you", detectedLanguage: "en" });
 
   await user.click(screen.getByRole("button", { name: "测试识别" }));
 
   await waitFor(() => expect(testAsr).toHaveBeenCalledTimes(1));
+  const passed = vi.mocked(testAsr).mock.calls[0][0];
+  expect(passed?.asr.local.downloadSource).toBe("mirror");
+  expect(passed?.translation.glossary).toBe("");
   expect(await screen.findByText("nice to meet you")).toBeInTheDocument();
   await waitFor(() =>
     expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("nice to meet you")),
@@ -666,16 +758,18 @@ test("readiness card shows engine status and issues and refetches on refresh", a
   ).not.toBeInTheDocument();
 });
 
-test("save invalidates readiness and model queries", async () => {
+test("save invalidates readiness, model and shortcut status queries", async () => {
   await renderReady();
   await waitFor(() => expect(engineReadiness).toHaveBeenCalledTimes(1));
   expect(listWhisperModels).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(shortcutStatus).toHaveBeenCalledTimes(1));
   const user = userEvent.setup();
 
   await user.click(screen.getByRole("button", { name: "保存设置" }));
 
   await waitFor(() => expect(engineReadiness).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(listWhisperModels).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(shortcutStatus).toHaveBeenCalledTimes(2));
 });
 
 test("set active model updates draft model path and saves it", async () => {
@@ -759,12 +853,14 @@ test("general section lists shortcuts and opens data directory", async () => {
   const user = userEvent.setup();
 
   expect(screen.getByText("快捷键")).toBeInTheDocument();
-  expect(screen.getByText("开始/停止翻译（任意窗口）")).toBeInTheDocument();
-  expect(screen.getByText("Ctrl+Shift+Space")).toBeInTheDocument();
-  expect(screen.getByText("显示/隐藏悬浮字幕窗")).toBeInTheDocument();
-  expect(screen.getByText("Ctrl+Shift+H")).toBeInTheDocument();
-  expect(screen.getByText("切换点击穿透")).toBeInTheDocument();
-  expect(screen.getByText("Ctrl+Shift+L")).toBeInTheDocument();
+  const toggleSessionRow = screen.getByRole("group", { name: "开始/停止翻译" });
+  expect(within(toggleSessionRow).getByText("Ctrl")).toBeInTheDocument();
+  expect(within(toggleSessionRow).getByText("Shift")).toBeInTheDocument();
+  expect(within(toggleSessionRow).getByText("Space")).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "暂停/继续翻译" })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "显示/隐藏悬浮字幕窗" })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "显示/隐藏原文" })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "切换点击穿透" })).toBeInTheDocument();
   expect(screen.getByText("Ctrl+K")).toBeInTheDocument();
   expect(screen.getByText("Ctrl+1")).toBeInTheDocument();
   expect(screen.getByText("Ctrl+2")).toBeInTheDocument();
@@ -850,5 +946,310 @@ test("repeating the same section jump scrolls again when the nonce changes", asy
   } finally {
     scrollSpy.mockRestore();
   }
+});
+
+test("shortcut editor records, cancels and clears bindings", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const pauseRow = () => screen.getByRole("group", { name: "暂停/继续翻译" });
+  const originalRow = () => screen.getByRole("group", { name: "显示/隐藏原文" });
+
+  await user.click(within(pauseRow()).getByRole("button", { name: "修改" }));
+  expect(within(pauseRow()).getByText(/请按下新的快捷键/)).toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  expect(within(pauseRow()).queryByText(/请按下新的快捷键/)).not.toBeInTheDocument();
+  expect(within(pauseRow()).getByText("P")).toBeInTheDocument();
+
+  await user.click(within(pauseRow()).getByRole("button", { name: "修改" }));
+  await user.keyboard("{Backspace}");
+  expect(within(pauseRow()).getByText("未绑定")).toBeInTheDocument();
+
+  await user.click(within(pauseRow()).getByRole("button", { name: "修改" }));
+  await user.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");
+  expect(within(pauseRow()).getByText("Ctrl")).toBeInTheDocument();
+  expect(within(pauseRow()).getByText("Shift")).toBeInTheDocument();
+  expect(within(pauseRow()).getByText("K")).toBeInTheDocument();
+  expect(within(pauseRow()).queryByText(/请按下新的快捷键/)).not.toBeInTheDocument();
+
+  expect(within(originalRow()).getByText("O")).toBeInTheDocument();
+  await user.click(within(originalRow()).getByRole("button", { name: "清除" }));
+  expect(within(originalRow()).getByText("未绑定")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "保存设置" }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  const next = vi.mocked(saveSettings).mock.calls[0][0];
+  expect(next.general.shortcuts.togglePause).toBe("Ctrl+Shift+K");
+  expect(next.general.shortcuts.toggleOriginal).toBe("");
+});
+
+test("duplicate shortcut shows inline validation error", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const pauseRow = screen.getByRole("group", { name: "暂停/继续翻译" });
+
+  await user.click(within(pauseRow).getByRole("button", { name: "修改" }));
+  await user.keyboard("{Control>}{Shift>}h{/Shift}{/Control}");
+
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("暂停/继续翻译");
+  expect(alert).toHaveTextContent("显示/隐藏悬浮字幕窗");
+  expect(alert).toHaveTextContent("快捷键冲突");
+
+  await user.click(within(pauseRow).getByRole("button", { name: "清除" }));
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+});
+
+test("shortcut registration failures show warning with accelerator and error", async () => {
+  vi.mocked(shortcutStatus).mockResolvedValue([
+    {
+      action: "toggleSession",
+      accelerator: "Ctrl+Shift+Space",
+      registered: false,
+      error: "HotKey already registered",
+    },
+    { action: "toggleOverlay", accelerator: "Ctrl+Shift+H", registered: false, error: null },
+    { action: "togglePause", accelerator: "Ctrl+Shift+P", registered: true, error: null },
+  ]);
+  await renderReady();
+
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Ctrl+Shift+Space");
+  expect(alert).toHaveTextContent("HotKey already registered");
+  expect(alert).toHaveTextContent("可能被其他程序占用");
+  expect(alert).not.toHaveTextContent("Ctrl+Shift+H");
+  expect(alert).not.toHaveTextContent("Ctrl+Shift+P");
+});
+
+test("close behavior and launch at login update draft and save", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const closeGroup = screen.getByRole("group", { name: "关闭主窗口时" });
+
+  expect(within(closeGroup).getByRole("button", { name: "最小化到托盘" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await user.click(within(closeGroup).getByRole("button", { name: "退出程序" }));
+  expect(within(closeGroup).getByRole("button", { name: "退出程序" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+
+  const launchSwitch = screen.getByRole("switch", { name: "开机自动启动" });
+  expect(launchSwitch).not.toBeChecked();
+  await user.click(launchSwitch);
+  expect(launchSwitch).toBeChecked();
+
+  await user.click(screen.getByRole("button", { name: "保存设置" }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  const next = vi.mocked(saveSettings).mock.calls[0][0];
+  expect(next.general.closeBehavior).toBe("quit");
+  expect(next.general.launchAtLogin).toBe(true);
+});
+
+test("reopen onboarding persists saved settings with onboarded false", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const themeGroup = screen.getByRole("group", { name: "外观主题" });
+  await user.click(within(themeGroup).getByRole("button", { name: "深色" }));
+  expect(within(themeGroup).getByRole("button", { name: "深色" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+
+  await user.click(screen.getByRole("button", { name: "重新打开使用引导" }));
+
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  const next = vi.mocked(saveSettings).mock.calls[0][0];
+  expect(next.general.onboarded).toBe(false);
+  expect(next.general.theme).toBe("system");
+  await waitFor(() =>
+    expect(queryClient!.getQueryData<Settings>(["settings"])?.general.onboarded).toBe(false),
+  );
+  await waitFor(() =>
+    expect(
+      within(screen.getByRole("group", { name: "外观主题" })).getByRole("button", {
+        name: "跟随系统",
+      }),
+    ).toHaveAttribute("aria-pressed", "true"),
+  );
+});
+
+test("check update shows latest toast and loading state", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  let resolveCheck!: (value: null) => void;
+  vi.mocked(checkUpdate).mockReturnValueOnce(
+    new Promise<null>((resolve) => {
+      resolveCheck = resolve;
+    }),
+  );
+
+  await user.click(screen.getByRole("button", { name: "检查更新" }));
+  const checking = screen.getByRole("button", { name: "检查更新" });
+  expect(checking).toBeDisabled();
+  expect(checking).toHaveAttribute("aria-busy", "true");
+
+  await act(async () => {
+    resolveCheck(null);
+  });
+
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已是最新版本"));
+  expect(screen.getByRole("button", { name: "检查更新" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "立即更新" })).not.toBeInTheDocument();
+});
+
+test("available update shows panel and installs with progress", async () => {
+  vi.mocked(checkUpdate).mockResolvedValueOnce({
+    version: "0.2.0",
+    currentVersion: "0.1.0",
+    date: "2026-12-26",
+    body: "修复若干问题",
+  });
+  await renderReady();
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole("button", { name: "检查更新" }));
+  const panel = await screen.findByTestId("update-panel");
+  expect(within(panel).getByText("发现新版本 v0.2.0")).toBeInTheDocument();
+  expect(within(panel).getByText(/2026-12-26/)).toBeInTheDocument();
+  expect(within(panel).getByText("修复若干问题")).toBeInTheDocument();
+  expect(within(panel).getByText(/更新完成后应用会自动重启/)).toBeInTheDocument();
+
+  let resolveInstall!: () => void;
+  vi.mocked(installUpdate).mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      resolveInstall = resolve;
+    }),
+  );
+  await user.click(within(panel).getByRole("button", { name: "立即更新" }));
+  await waitFor(() => expect(installUpdate).toHaveBeenCalledTimes(1));
+  const installButton = within(panel).getByRole("button", { name: "立即更新" });
+  expect(installButton).toBeDisabled();
+  expect(installButton).toHaveAttribute("aria-busy", "true");
+
+  await act(async () => {
+    eventMocks.handlers.updateProgress?.({ downloaded: 50, total: 100 });
+  });
+  expect(within(panel).getByRole("progressbar", { name: "更新下载进度" })).toHaveAttribute(
+    "aria-valuenow",
+    "50",
+  );
+
+  await act(async () => {
+    resolveInstall();
+  });
+  await waitFor(() => expect(within(panel).getByText(/更新已安装/)).toBeInTheDocument());
+  expect(within(panel).getByRole("progressbar", { name: "更新下载进度" })).toHaveAttribute(
+    "aria-valuenow",
+    "100",
+  );
+});
+
+test("update check and install failures toast errors", async () => {
+  vi.mocked(checkUpdate)
+    .mockRejectedValueOnce({ kind: "network", message: "无法连接更新服务" })
+    .mockResolvedValueOnce({
+      version: "0.2.0",
+      currentVersion: "0.1.0",
+      date: null,
+      body: null,
+    });
+  vi.mocked(installUpdate).mockRejectedValueOnce({ kind: "io", message: "更新包写入失败" });
+  await renderReady();
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole("button", { name: "检查更新" }));
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("无法连接更新服务")),
+  );
+  expect(screen.queryByTestId("update-panel")).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "检查更新" }));
+  const panel = await screen.findByTestId("update-panel");
+  await user.click(within(panel).getByRole("button", { name: "立即更新" }));
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("更新包写入失败")),
+  );
+  expect(within(panel).getByRole("button", { name: "立即更新" })).toBeEnabled();
+});
+
+test("diagnostics export toasts saved path or cancel", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole("button", { name: "导出诊断信息" }));
+  await waitFor(() => expect(exportDiagnostics).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith(
+      expect.stringContaining("C:\\Users\\demo\\.shio\\shio-diagnostics.txt"),
+    ),
+  );
+
+  vi.mocked(exportDiagnostics).mockResolvedValueOnce(null);
+  await user.click(screen.getByRole("button", { name: "导出诊断信息" }));
+  await waitFor(() => expect(toast.message).toHaveBeenCalledWith(expect.stringContaining("取消")));
+});
+
+test("overlay contrast and position presets update draft and cache", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const overlayRegion = () => screen.getByRole("region", { name: "悬浮窗" });
+  const contrastGroup = within(overlayRegion()).getByRole("group", { name: "对比度" });
+  const presetGroup = within(overlayRegion()).getByRole("group", { name: "位置预设" });
+
+  expect(within(contrastGroup).getByRole("button", { name: "标准" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await user.click(within(contrastGroup).getByRole("button", { name: "高对比" }));
+  expect(within(contrastGroup).getByRole("button", { name: "高对比" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+
+  for (const name of ["顶部居中", "底部居中", "右上角"]) {
+    expect(within(presetGroup).getByRole("button", { name })).toBeDisabled();
+  }
+  expect(within(overlayRegion()).getByText("保存或撤销修改后调整位置")).toBeInTheDocument();
+  expect(setOverlayPreset).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole("button", { name: "保存设置" }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(saveSettings).mock.calls[0][0].overlay.contrast).toBe("high");
+  await waitFor(() =>
+    expect(within(presetGroup).getByRole("button", { name: "顶部居中" })).toBeEnabled(),
+  );
+
+  const returned = cloneSettings();
+  returned.overlay.contrast = "high";
+  returned.overlay.x = 580;
+  returned.overlay.y = 24;
+  vi.mocked(setOverlayPreset).mockResolvedValueOnce(returned);
+
+  await user.click(within(presetGroup).getByRole("button", { name: "顶部居中" }));
+  await waitFor(() => expect(setOverlayPreset).toHaveBeenCalledWith("top-center"));
+  await waitFor(() =>
+    expect(queryClient!.getQueryData<Settings>(["settings"])?.overlay.x).toBe(580),
+  );
+  expect(screen.queryByText("未保存的更改")).not.toBeInTheDocument();
+});
+
+test("glossary textarea updates draft and saves", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const glossary = within(translationRegion()).getByLabelText("术语表");
+
+  expect(glossary).toHaveAttribute("placeholder", "原文 = 译文");
+  expect(
+    within(translationRegion()).getByText(/每行一条，用于 LLM 翻译与本地语音识别提示/),
+  ).toBeInTheDocument();
+
+  await user.type(glossary, "OpenAI = 开放人工智能");
+  await user.click(screen.getByRole("button", { name: "保存设置" }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(saveSettings).mock.calls[0][0].translation.glossary).toBe(
+    "OpenAI = 开放人工智能",
+  );
 });
 

@@ -9,6 +9,27 @@ export type TranslationProviderKind =
   | "llm"
   | "libretranslate";
 export type ThemeMode = "system" | "light" | "dark";
+export type CloseBehavior = "tray" | "quit";
+export type OverlayContrast = "normal" | "high";
+export type OverlayPreset = "top-center" | "bottom-center" | "top-right";
+export type ModelDownloadSource = "official" | "mirror";
+
+/** 全局快捷键绑定；空字符串表示未绑定。 */
+export interface ShortcutSettings {
+  toggleSession: string;
+  toggleOverlay: string;
+  toggleClickThrough: string;
+  toggleOriginal: string;
+  togglePause: string;
+}
+
+/** 单个全局快捷键的注册结果（系统占用等失败原因在 `error` 中）。 */
+export interface ShortcutRegistration {
+  action: string;
+  accelerator: string;
+  registered: boolean;
+  error: string | null;
+}
 
 export interface AudioSettings {
   source: AudioSourceKind;
@@ -27,6 +48,7 @@ export interface OpenAiAsrConfig {
 
 export interface LocalWhisperConfig {
   modelPath: string;
+  downloadSource: ModelDownloadSource;
 }
 
 export interface AsrSettings {
@@ -60,6 +82,8 @@ export interface TranslationSettings {
   provider: TranslationProviderKind;
   sourceLanguage: string;
   targetLanguage: string;
+  /** 术语表：每行一条 `原文 = 译文`，供 LLM 翻译与语音识别提示使用。 */
+  glossary: string;
   deepl: DeepLConfig;
   microsoft: MicrosoftConfig;
   llm: LlmConfig;
@@ -77,10 +101,18 @@ export interface OverlaySettings {
   y: number;
   clickThrough: boolean;
   locked: boolean;
+  contrast: OverlayContrast;
 }
 
 export interface GeneralSettings {
   theme: ThemeMode;
+  shortcuts: ShortcutSettings;
+  closeBehavior: CloseBehavior;
+  launchAtLogin: boolean;
+  /** 首次使用引导是否已完成。 */
+  onboarded: boolean;
+  /** 是否已提示过「关闭到托盘」。 */
+  trayHintShown: boolean;
 }
 
 export interface Settings {
@@ -147,7 +179,13 @@ export interface SessionSearchResult {
 
 export type ExportFormat = "md" | "srt" | "vtt";
 
-export type PipelinePhase = "idle" | "listening" | "recognizing" | "translating" | "error";
+export type PipelinePhase =
+  | "idle"
+  | "listening"
+  | "paused"
+  | "recognizing"
+  | "translating"
+  | "error";
 
 export interface PipelineState {
   running: boolean;
@@ -203,6 +241,20 @@ export interface ModelDownloadPayload {
 export interface AppInfo {
   version: string;
   dataDir: string;
+}
+
+/** 可用更新信息（`check_update` 返回）。 */
+export interface UpdateInfo {
+  version: string;
+  currentVersion: string;
+  date: string | null;
+  body: string | null;
+}
+
+/** 更新包下载进度（`update-progress` 事件）。 */
+export interface UpdateProgressPayload {
+  downloaded: number;
+  total: number;
 }
 
 /** Rust `AppError` 序列化形状。 */

@@ -6,13 +6,19 @@ const BAR_COUNT = 48;
 export interface LevelMeterProps {
   level: number;
   active?: boolean;
+  /** 语音检测阈值（RMS，0.001–0.2）；提供时绘制 VAD 阈值线。 */
+  threshold?: number;
   className?: string;
 }
 
 /** 输入电平：32 根波形条随 RMS 起伏，运行时右侧高电平转为琥珀色。 */
-export function LevelMeter({ level, active = false, className }: LevelMeterProps) {
+export function LevelMeter({ level, active = false, threshold, className }: LevelMeterProps) {
   const safeLevel = Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0;
   const percent = Math.round(safeLevel * 100);
+  const thresholdPercent =
+    threshold !== undefined && Number.isFinite(threshold)
+      ? Math.min(100, Math.sqrt(Math.min(1, Math.max(0, threshold))) * 100)
+      : null;
 
   return (
     <div className={cn("flex min-w-0 flex-col gap-2", className)}>
@@ -21,7 +27,21 @@ export function LevelMeter({ level, active = false, className }: LevelMeterProps
           <Activity className="h-3.5 w-3.5 text-ink-faint" aria-hidden="true" />
           输入电平
         </span>
-        <span className="font-mono text-[11px] tabular-nums text-ink-faint">{percent}%</span>
+        <span className="flex items-center gap-2">
+          {thresholdPercent !== null ? (
+            <span
+              title={`语音检测阈值 ${thresholdPercent.toFixed(2)}%`}
+              className="flex items-center gap-1 text-[10.5px] text-ink-faint"
+            >
+              <span
+                aria-hidden="true"
+                className="inline-block h-0 w-3 border-t border-dashed border-warning/80"
+              />
+              语音检测阈值
+            </span>
+          ) : null}
+          <span className="font-mono text-[11px] tabular-nums text-ink-faint">{percent}%</span>
+        </span>
       </div>
       <div
         role="meter"
@@ -30,8 +50,18 @@ export function LevelMeter({ level, active = false, className }: LevelMeterProps
         aria-valuemax={100}
         aria-valuenow={percent}
         aria-valuetext={`${percent}%`}
-        className="flex h-10 items-center gap-[3px] overflow-hidden rounded-lg border border-line bg-[var(--surface-2)] px-3"
+        className="relative flex h-10 items-center gap-[3px] overflow-hidden rounded-lg border border-line bg-[var(--surface-2)] px-3"
       >
+        {thresholdPercent !== null ? (
+          <span
+            data-testid="vad-threshold-line"
+            role="img"
+            aria-label="语音检测阈值"
+            title={`语音检测阈值 ${thresholdPercent.toFixed(2)}%`}
+            className="pointer-events-none absolute inset-x-0 z-10 border-t border-dashed border-warning/80"
+            style={{ bottom: `${thresholdPercent}%` }}
+          />
+        ) : null}
         {Array.from({ length: BAR_COUNT }, (_, index) => {
           const position = (index + 1) / BAR_COUNT;
           const shape = 0.28 + 0.72 * Math.abs(Math.sin(position * 13.5) * Math.cos(position * 5.6));

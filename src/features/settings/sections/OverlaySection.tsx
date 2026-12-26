@@ -1,13 +1,25 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Eye, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
-import { toggleOverlay } from "@/lib/api/overlay";
-import type { OverlaySettings } from "@/types";
+import { setOverlayPreset, toggleOverlay } from "@/lib/api/overlay";
+import type { OverlayContrast, OverlayPreset, OverlaySettings } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { SliderField } from "./SliderField";
+
+const CONTRAST_OPTIONS: ReadonlyArray<{ value: OverlayContrast; label: string }> = [
+  { value: "normal", label: "标准" },
+  { value: "high", label: "高对比" },
+];
+
+const PRESET_OPTIONS: ReadonlyArray<{ value: OverlayPreset; label: string }> = [
+  { value: "top-center", label: "顶部居中" },
+  { value: "bottom-center", label: "底部居中" },
+  { value: "top-right", label: "右上角" },
+];
 
 interface SwitchRowProps {
   id: string;
@@ -34,10 +46,14 @@ function SwitchRow({ id, label, description, checked, onCheckedChange }: SwitchR
 export interface OverlaySectionProps {
   value: OverlaySettings;
   onChange: (next: OverlaySettings) => void;
+  /** 表单是否有未保存修改；有修改时禁止调整悬浮窗预设位置。 */
+  dirty: boolean;
 }
 
-export function OverlaySection({ value, onChange }: OverlaySectionProps) {
+export function OverlaySection({ value, onChange, dirty }: OverlaySectionProps) {
+  const queryClient = useQueryClient();
   const [toggling, setToggling] = useState(false);
+  const [presetting, setPresetting] = useState<OverlayPreset | null>(null);
 
   const handleToggle = async () => {
     if (toggling) return;
@@ -48,6 +64,19 @@ export function OverlaySection({ value, onChange }: OverlaySectionProps) {
       toast.error(`切换悬浮窗失败：${toErrorMessage(error)}`);
     } finally {
       setToggling(false);
+    }
+  };
+
+  const handlePreset = async (preset: OverlayPreset) => {
+    if (dirty || presetting !== null) return;
+    setPresetting(preset);
+    try {
+      const saved = await setOverlayPreset(preset);
+      queryClient.setQueryData(["settings"], saved);
+    } catch (error) {
+      toast.error(`调整悬浮窗位置失败：${toErrorMessage(error)}`);
+    } finally {
+      setPresetting(null);
     }
   };
 
@@ -82,6 +111,70 @@ export function OverlaySection({ value, onChange }: OverlaySectionProps) {
           onChange={(maxLines) => onChange({ ...value, maxLines })}
           formatValue={(next) => `${next} 行`}
         />
+      </div>
+
+      <div className="panel-inset flex flex-col gap-2 p-4">
+        <span id="settings-overlay-contrast-label" className="text-xs font-medium text-ink-muted">
+          对比度
+        </span>
+        <div
+          role="group"
+          aria-labelledby="settings-overlay-contrast-label"
+          className="segmented w-fit"
+        >
+          {CONTRAST_OPTIONS.map((option) => {
+            const active = value.contrast === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => {
+                  if (!active) onChange({ ...value, contrast: option.value });
+                }}
+                className="segmented-item"
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-[11.5px] leading-relaxed text-ink-faint">
+          保存后立即生效；高对比模式提高字幕与背景的区分度。
+        </p>
+      </div>
+
+      <div className="panel-inset flex flex-col gap-2 p-4">
+        <span id="settings-overlay-preset-label" className="text-xs font-medium text-ink-muted">
+          位置预设
+        </span>
+        <div
+          role="group"
+          aria-labelledby="settings-overlay-preset-label"
+          className="flex flex-wrap items-center gap-2"
+        >
+          {PRESET_OPTIONS.map((option) => (
+            <Button
+              key={option.value}
+              variant="outline"
+              size="sm"
+              className="rounded-lg"
+              disabled={dirty || presetting !== null}
+              aria-busy={presetting === option.value}
+              onClick={() => void handlePreset(option.value)}
+            >
+              {presetting === option.value ? (
+                <LoaderCircle className="animate-spin" aria-hidden="true" />
+              ) : null}
+              {option.label}
+            </Button>
+          ))}
+        </div>
+        <p className="text-[11.5px] leading-relaxed text-ink-faint">
+          {dirty
+            ? "保存或撤销修改后调整位置"
+            : "把悬浮窗贴靠到当前显示器的预设位置。"}
+        </p>
       </div>
 
       <div className="grid gap-2.5 md:grid-cols-3">

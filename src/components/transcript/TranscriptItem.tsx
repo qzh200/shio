@@ -1,5 +1,5 @@
 import { motion, useReducedMotion } from "framer-motion";
-import { Copy, TriangleAlert } from "lucide-react";
+import { Copy, LoaderCircle, RotateCcw, TriangleAlert } from "lucide-react";
 import { formatClock } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { SubtitleSegment } from "@/types";
@@ -12,10 +12,20 @@ export interface TranscriptItemProps {
   highlight?: boolean;
   /** 提供时在右上角显示复制按钮（历史详情使用；实时流不传）。 */
   onCopy?: () => void;
+  /** 翻译失败时提供重试动作（实时流与历史详情共用）。 */
+  onRetry?: () => void;
+  /** 重试进行中：禁用按钮并标记 `aria-busy`。 */
+  retrying?: boolean;
 }
 
 /** 单条双语字幕：实时流与历史详情共用同一结构（时间戳等宽槽 + 译文 + 原文）。 */
-export function TranscriptItem({ segment, highlight = false, onCopy }: TranscriptItemProps) {
+export function TranscriptItem({
+  segment,
+  highlight = false,
+  onCopy,
+  onRetry,
+  retrying = false,
+}: TranscriptItemProps) {
   const reducedMotion = useReducedMotion() ?? false;
   const failed = segment.translated === null;
 
@@ -27,7 +37,7 @@ export function TranscriptItem({ segment, highlight = false, onCopy }: Transcrip
       animate={{ opacity: 1, y: 0 }}
       transition={reducedMotion ? { duration: 0 } : { duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
       className={cn(
-        "relative grid grid-cols-[54px_minmax(0,1fr)] gap-4 px-5 py-4 transition-colors sm:grid-cols-[62px_minmax(0,1fr)]",
+        "virtual-row relative grid grid-cols-[54px_minmax(0,1fr)] gap-4 px-5 py-4 transition-colors sm:grid-cols-[62px_minmax(0,1fr)]",
         failed ? "bg-destructive/[0.05]" : "hover:bg-[var(--surface-2)]/50",
         highlight && "border-l-2 border-l-primary bg-accent-soft/60 hover:bg-accent-soft/60",
         onCopy && "pr-12",
@@ -71,6 +81,23 @@ export function TranscriptItem({ segment, highlight = false, onCopy }: Transcrip
                 <TriangleAlert className="h-3 w-3" aria-hidden="true" />
                 翻译失败
               </Badge>
+            ) : null}
+            {failed && onRetry ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onRetry}
+                disabled={retrying}
+                aria-busy={retrying ? true : undefined}
+                className="h-6 gap-1 px-2 text-[11px]"
+              >
+                {retrying ? (
+                  <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />
+                ) : (
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                )}
+                重试翻译
+              </Button>
             ) : null}
           </div>
         ) : null}

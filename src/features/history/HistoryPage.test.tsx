@@ -11,6 +11,7 @@ import {
   exportSession,
   listSessions,
   renameSession,
+  retranslateSegment,
   searchHistory,
   sessionSegments,
 } from "@/lib/api/history";
@@ -54,11 +55,14 @@ vi.mock("@/lib/api/session", () => ({
   getPipelineState: vi.fn(),
   startSession: vi.fn(),
   stopSession: vi.fn(),
+  pauseSession: vi.fn(),
+  resumeSession: vi.fn(),
 }));
 
 vi.mock("@/lib/api/history", () => ({
   listSessions: vi.fn(),
   sessionSegments: vi.fn(),
+  retranslateSegment: vi.fn(),
   deleteSession: vi.fn(),
   clearHistory: vi.fn(),
   searchHistory: vi.fn(),
@@ -159,6 +163,23 @@ function clock(tsMs: number): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+function buildSegments(startId: number, count: number): SubtitleSegment[] {
+  const base = Date.parse("2026-12-25T10:00:00+08:00");
+  return Array.from({ length: count }, (_, index) => {
+    const id = startId + index;
+    return {
+      id,
+      sessionId: SESSION_1.id,
+      tsMs: base + id * 1000,
+      original: `原文 ${id}`,
+      translated: `译文 ${id}`,
+      detectedLang: "en",
+      durationMs: 500,
+      latencyMs: 100,
+    };
+  });
+}
+
 function renderPage() {
   const client = new QueryClient({
     defaultOptions: {
@@ -189,6 +210,10 @@ beforeEach(() => {
   vi.mocked(searchHistory).mockResolvedValue([]);
   vi.mocked(renameSession).mockResolvedValue(undefined);
   vi.mocked(exportSession).mockResolvedValue(null);
+  vi.mocked(retranslateSegment).mockReset().mockResolvedValue({
+    ...(SEGMENTS_1[1] as SubtitleSegment),
+    translated: "世界",
+  });
   clipboardMock.mockReset().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
     value: { writeText: clipboardMock },
@@ -216,7 +241,7 @@ test("selecting a session loads and shows its segments", async () => {
   renderPage();
 
   // 列表加载后自动选中第一条会话并加载字幕。
-  await waitFor(() => expect(sessionSegments).toHaveBeenCalledWith(1));
+  await waitFor(() => expect(sessionSegments).toHaveBeenCalledWith(1, 200, 0));
   expect(await screen.findByText("你好")).toBeInTheDocument();
   expect(screen.getByText(clock(SEGMENTS_1[0].tsMs))).toBeInTheDocument();
   expect(screen.getByText(clock(SEGMENTS_1[1].tsMs))).toBeInTheDocument();
@@ -228,7 +253,7 @@ test("selecting a session loads and shows its segments", async () => {
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: /good morning/ }));
 
-  await waitFor(() => expect(sessionSegments).toHaveBeenCalledWith(2));
+  await waitFor(() => expect(sessionSegments).toHaveBeenCalledWith(2, 200, 0));
   expect(await screen.findByText("早上好")).toBeInTheDocument();
   expect(screen.getByText("ohayou")).toBeInTheDocument();
   expect(screen.getByText("日本語 → 简体中文")).toBeInTheDocument();
@@ -966,4 +991,98 @@ test("blocks delete confirm if the session starts while the dialog is open", asy
   );
   expect(deleteSession).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+test("loads more segments at the next offset, dedupes by id, and hides the button on a short page", async () => {
+  const firstPage = buildSegments(1, 200);
+  const duplicate = firstPage[199] as SubtitleSegment;
+  const secondPage = [duplicate, ...buildSegments(201, 29)];
+  vi.mocked(listSessions).mockResolvedValue([{ ...SESSION_1, segmentCount: 229 }]);
+  vi.mocked(sessionSegments)
+    .mockResolvedValueOnce(firstPage)
+    .mockResolvedValueOnce(secondPage);
+  renderPage();
+
+  expect(await screen.findByText("译文 1", undefined, { timeout: 3000 })).toBeInTheDocument();
+  expect(document.querySelectorAll('[data-segment-id="1"]')).toHaveLength(1);
+  const loadMoreButton = screen.getByRole("button", { name: "加载更多" });
+  expect(loadMoreButton).toBeEnabled();
+
+  const user = userEvent.setup();
+  await user.click(loadMoreButton);
+
+  await waitFor(() => expect(sessionSegments).toHaveBeenLastCalledWith(1, 200, 200));
+  expect(await screen.findByText("译文 229")).toBeInTheDocument();
+  expect(document.querySelectorAll('[data-segment-id="200"]')).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "加载更多" })).not.toBeInTheDocument();
+});
+
+test("polling refreshes the loaded range and shows newly added segments", async () => {
+  vi.mocked(listSessions).mockResolvedValue([SESSION_1]);
+  vi.mocked(getPipelineState).mockResolvedValue({ ...RUNNING_STATE, sessionId: SESSION_1.id });
+  vi.mocked(sessionSegments)
+    .mockResolvedValueOnce([SEGMENTS_1[0] as SubtitleSegment])
+    .mockResolvedValue(SEGMENTS_1);
+  renderPage();
+
+  expect(await screen.findByText("你好")).toBeInTheDocument();
+  expect(screen.queryByText("world")).not.toBeInTheDocument();
+
+  await waitFor(() => expect(screen.getByText("world")).toBeInTheDocument(), { timeout: 3000 });
+  expect(sessionSegments).toHaveBeenLastCalledWith(1, 200, 0);
+});
+
+test("retries a failed segment translation and updates the detail list", async () => {
+  const updated = { ...(SEGMENTS_1[1] as SubtitleSegment), translated: "世界" };
+  let currentSegments = SEGMENTS_1;
+  vi.mocked(listSessions).mockResolvedValue([SESSION_1]);
+  vi.mocked(sessionSegments).mockImplementation(async () => currentSegments);
+  let resolveRetry: (value: SubtitleSegment) => void = () => {};
+  vi.mocked(retranslateSegment).mockImplementation(
+    () =>
+      new Promise<SubtitleSegment>((resolve) => {
+        resolveRetry = resolve;
+      }),
+  );
+  renderPage();
+
+  await screen.findByText("翻译失败");
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "重试翻译" }));
+
+  await waitFor(() => expect(retranslateSegment).toHaveBeenCalledWith(12));
+  const pendingButton = screen.getByRole("button", { name: "重试翻译" });
+  expect(pendingButton).toBeDisabled();
+  expect(pendingButton).toHaveAttribute("aria-busy", "true");
+
+  currentSegments = SEGMENTS_1.map((segment) => (segment.id === 12 ? updated : segment));
+  await act(async () => {
+    resolveRetry(updated);
+  });
+
+  expect(await screen.findByText("世界")).toBeInTheDocument();
+  expect(screen.queryByText("翻译失败")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "重试翻译" })).not.toBeInTheDocument();
+  expect(toast.success).toHaveBeenCalledWith("已重新翻译");
+});
+
+test("retry failure shows an error toast and keeps the failed segment", async () => {
+  vi.mocked(listSessions).mockResolvedValue([SESSION_1]);
+  vi.mocked(sessionSegments).mockResolvedValue(SEGMENTS_1);
+  vi.mocked(retranslateSegment).mockRejectedValueOnce({
+    kind: "translation",
+    message: "翻译服务不可用",
+  });
+  renderPage();
+
+  await screen.findByText("翻译失败");
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "重试翻译" }));
+
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("翻译服务不可用")),
+  );
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(screen.getByText("翻译失败")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "重试翻译" })).toBeEnabled();
 });

@@ -1,12 +1,27 @@
 import { invoke } from "@tauri-apps/api/core";
 import { vi } from "vitest";
-import { deleteSession, exportSession, renameSession, searchHistory, sessionSegments } from "./history";
-import { resetOverlayPosition, setOverlayClickThrough } from "./overlay";
+import {
+  deleteSession,
+  exportSession,
+  renameSession,
+  retranslateSegment,
+  searchHistory,
+  sessionSegments,
+} from "./history";
+import { checkUpdate, exportDiagnostics, installUpdate, shortcutStatus } from "./app";
+import {
+  resetOverlayPosition,
+  setOverlayClickThrough,
+  setOverlayPreset,
+  toggleOverlayShowOriginal,
+} from "./overlay";
 import { deleteWhisperModel, engineReadiness, listWhisperModels } from "./providers";
 import {
   appInfo,
   getPipelineState,
   openDataDir,
+  pauseSession,
+  resumeSession,
   startSession,
   stopSession,
   testAsr,
@@ -29,6 +44,10 @@ test("deleteSession invokes command with camelCase args", async () => {
 test("session lookup commands pass sessionId", async () => {
   await sessionSegments(7);
   expect(invoke).toHaveBeenCalledWith("session_segments", { sessionId: 7 });
+  await sessionSegments(7, 200, 400);
+  expect(invoke).toHaveBeenLastCalledWith("session_segments", { sessionId: 7, limit: 200, offset: 400 });
+  await retranslateSegment(12);
+  expect(invoke).toHaveBeenLastCalledWith("retranslate_segment", { segmentId: 12 });
 });
 
 test("settings commands follow the backend contract", async () => {
@@ -48,10 +67,19 @@ test("session commands pass camelCase args and no args", async () => {
   expect(invoke).toHaveBeenLastCalledWith("stop_session");
   await getPipelineState();
   expect(invoke).toHaveBeenLastCalledWith("pipeline_state");
+  await pauseSession();
+  expect(invoke).toHaveBeenLastCalledWith("pause_session");
+  await resumeSession();
+  expect(invoke).toHaveBeenLastCalledWith("resume_session");
   await testAsr();
   expect(invoke).toHaveBeenLastCalledWith("test_asr");
+  const draft = { general: { theme: "dark" } } as never;
+  await testAsr(draft);
+  expect(invoke).toHaveBeenLastCalledWith("test_asr", { settings: draft });
   await testTranslation("hello");
   expect(invoke).toHaveBeenLastCalledWith("test_translation", { text: "hello" });
+  await testTranslation("hello", draft);
+  expect(invoke).toHaveBeenLastCalledWith("test_translation", { text: "hello", settings: draft });
   await appInfo();
   expect(invoke).toHaveBeenLastCalledWith("app_info");
 });
@@ -61,6 +89,10 @@ test("overlay and whisper commands pass camelCase args", async () => {
   expect(invoke).toHaveBeenLastCalledWith("set_overlay_click_through", { enabled: true });
   await resetOverlayPosition();
   expect(invoke).toHaveBeenLastCalledWith("reset_overlay_position");
+  await setOverlayPreset("top-center");
+  expect(invoke).toHaveBeenLastCalledWith("set_overlay_preset", { preset: "top-center" });
+  await toggleOverlayShowOriginal();
+  expect(invoke).toHaveBeenLastCalledWith("toggle_overlay_show_original");
   await listWhisperModels();
   expect(invoke).toHaveBeenLastCalledWith("list_whisper_models");
   await deleteWhisperModel("tiny");
@@ -83,4 +115,15 @@ test("history search, rename and export follow the backend contract", async () =
 test("openDataDir invokes the backend opener", async () => {
   await openDataDir();
   expect(invoke).toHaveBeenLastCalledWith("open_data_dir");
+});
+
+test("app-level commands follow the backend contract", async () => {
+  await shortcutStatus();
+  expect(invoke).toHaveBeenLastCalledWith("shortcut_status");
+  await checkUpdate();
+  expect(invoke).toHaveBeenLastCalledWith("check_update");
+  await installUpdate();
+  expect(invoke).toHaveBeenLastCalledWith("install_update");
+  await exportDiagnostics();
+  expect(invoke).toHaveBeenLastCalledWith("export_diagnostics");
 });

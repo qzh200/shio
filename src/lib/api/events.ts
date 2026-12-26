@@ -6,6 +6,7 @@ import type {
   PipelineState,
   Settings,
   SubtitleSegment,
+  UpdateProgressPayload,
 } from "@/types";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
@@ -42,4 +43,9 @@ export function onSettingsChanged(cb: (payload: Settings) => void): Promise<Unli
 
 export function onModelDownload(cb: (payload: ModelDownloadPayload) => void): Promise<UnlistenFn> {
   return subscribe("model-download", cb);
+}
+
+/** 应用更新下载进度（`install_update` 期间推送）。 */
+export function onUpdateProgress(cb: (payload: UpdateProgressPayload) => void): Promise<UnlistenFn> {
+  return subscribe("update-progress", cb);
 }

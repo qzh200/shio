@@ -4,6 +4,9 @@
 
 import type {
   AsrOutput,
+  ShortcutRegistration,
+  UpdateInfo,
+  UpdateProgressPayload,
   AudioDeviceInfo,
   AudioSourceKind,
   EngineReadiness,
@@ -55,12 +58,14 @@ const MOCK_DEFAULT_SETTINGS: Settings = {
     },
     local: {
       modelPath: "~/.shio/models/ggml-base.bin",
+      downloadSource: "official",
     },
   },
   translation: {
     provider: "google",
     sourceLanguage: "auto",
     targetLanguage: "zh-CN",
+    glossary: "",
     deepl: { apiKey: "", pro: false },
     microsoft: { apiKey: "", region: "" },
     llm: {
@@ -81,9 +86,21 @@ const MOCK_DEFAULT_SETTINGS: Settings = {
     y: 100,
     clickThrough: false,
     locked: false,
+    contrast: "normal",
   },
   general: {
     theme: "system",
+    shortcuts: {
+      toggleSession: "Ctrl+Shift+Space",
+      toggleOverlay: "Ctrl+Shift+H",
+      toggleClickThrough: "Ctrl+Shift+L",
+      toggleOriginal: "Ctrl+Shift+O",
+      togglePause: "Ctrl+Shift+P",
+    },
+    closeBehavior: "tray",
+    launchAtLogin: false,
+    onboarded: true,
+    trayHintShown: false,
   },
 };
 
@@ -268,6 +285,7 @@ let nextInterimId = 1;
 
 let settings: Settings = clone(MOCK_DEFAULT_SETTINGS);
 let running = false;
+let paused = false;
 let liveSessionId: number | null = null;
 let liveScriptIndex = 0;
 let levelTick = 0;
@@ -347,7 +365,12 @@ function currentPipelineState(): PipelineState {
   if (!running) {
     return { running: false, sessionId: null, phase: "idle", error: null };
   }
-  return { running: true, sessionId: liveSessionId, phase: "listening", error: null };
+  return {
+    running: true,
+    sessionId: liveSessionId,
+    phase: paused ? "paused" : "listening",
+    error: null,
+  };
 }
 
 function scheduleLive(fn: () => void, delay: number): void {
@@ -360,7 +383,7 @@ function scheduleLive(fn: () => void, delay: number): void {
 
 function emitLiveSubtitle(): void {
   const sessionId = liveSessionId;
-  if (!running || sessionId === null) return;
+  if (!running || paused || sessionId === null) return;
   const template = LIVE_SCRIPT[liveScriptIndex % LIVE_SCRIPT.length];
   liveScriptIndex += 1;
 
@@ -448,6 +471,7 @@ function startLiveSession(): PipelineState {
   emitEvent("pipeline-state", state);
 
   const levelTimer = window.setInterval(() => {
+    if (paused) return;
     levelTick += 1;
     const base = 0.12 + 0.28 * Math.abs(Math.sin(levelTick / 3.2));
     const rms = Math.min(0.95, base + 0.06 * Math.abs(Math.sin(levelTick / 1.7)));
@@ -466,6 +490,7 @@ function stopLiveSession(): PipelineState {
   if (!running) return currentPipelineState();
 
   running = false;
+  paused = false;
   for (const id of liveIntervals) window.clearInterval(id);
   liveIntervals = [];
   for (const id of liveTimeouts) window.clearTimeout(id);
@@ -630,6 +655,20 @@ async function invoke(cmd: string, args?: InvokeArgs): Promise<unknown> {
       return startLiveSession();
     case "stop_session":
       return stopLiveSession();
+    case "pause_session": {
+      if (running && !paused) {
+        paused = true;
+        emitEvent("pipeline-state", currentPipelineState());
+      }
+      return currentPipelineState();
+    }
+    case "resume_session": {
+      if (running && paused) {
+        paused = false;
+        emitEvent("pipeline-state", currentPipelineState());
+      }
+      return currentPipelineState();
+    }
     case "pipeline_state":
       return currentPipelineState();
     case "test_asr":
@@ -646,6 +685,30 @@ async function invoke(cmd: string, args?: InvokeArgs): Promise<unknown> {
     }
     case "app_info":
       return { version: "0.1.0", dataDir: "C:\\Users\\demo\\.shio" };
+    case "shortcut_status": {
+      const bindings: Array<[string, string]> = [
+        ["toggleSession", settings.general.shortcuts.toggleSession],
+        ["toggleOverlay", settings.general.shortcuts.toggleOverlay],
+        ["toggleClickThrough", settings.general.shortcuts.toggleClickThrough],
+        ["toggleOriginal", settings.general.shortcuts.toggleOriginal],
+        ["togglePause", settings.general.shortcuts.togglePause],
+      ];
+      return bindings.map<ShortcutRegistration>(([action, accelerator]) => ({
+        action,
+        accelerator,
+        registered: accelerator.trim() !== "",
+        error: null,
+      }));
+    }
+    case "check_update":
+      return null as UpdateInfo | null;
+    case "install_update": {
+      const payload: UpdateProgressPayload = { downloaded: 100, total: 100 };
+      emitEvent("update-progress", payload);
+      return null;
+    }
+    case "export_diagnostics":
+      return "C:\\Users\\demo\\.shio\\shio-diagnostics-20261226-120000.txt";
 
     case "list_whisper_models":
       return clone(modelsWithActive());
@@ -687,7 +750,27 @@ async function invoke(cmd: string, args?: InvokeArgs): Promise<unknown> {
     }
     case "session_segments": {
       const sessionId = argNumber(args, "sessionId");
-      return clone(segmentsBySession.get(sessionId) ?? []);
+      const rows = segmentsBySession.get(sessionId) ?? [];
+      const limit = typeof args?.limit === "number" ? args.limit : undefined;
+      if (limit === undefined) return clone(rows);
+      const offset = argNumber(args, "offset");
+      return clone(rows.slice(offset, offset + limit));
+    }
+    case "retranslate_segment": {
+      const segmentId = argNumber(args, "segmentId");
+      let found: SubtitleSegment | undefined;
+      for (const rows of segmentsBySession.values()) {
+        const row = rows.find((item) => item.id === segmentId);
+        if (row) {
+          found = row;
+          break;
+        }
+      }
+      if (!found) {
+        throw appError("not_found", `字幕段 ${segmentId} 不存在`);
+      }
+      found.translated = translateMock(found.original);
+      return clone(found);
     }
     case "delete_session": {
       const sessionId = argNumber(args, "sessionId");
@@ -718,6 +801,35 @@ async function invoke(cmd: string, args?: InvokeArgs): Promise<unknown> {
     }
     case "reset_overlay_position": {
       settings = { ...settings, overlay: { ...settings.overlay, x: 100, y: 100 } };
+      emitEvent("settings-changed", clone(settings));
+      return clone(settings);
+    }
+    case "set_overlay_preset": {
+      const preset = argString(args, "preset");
+      const { width, height } = settings.overlay;
+      let x = 100;
+      let y = 24;
+      if (preset === "top-center") {
+        x = Math.round((1920 - width) / 2);
+        y = 24;
+      } else if (preset === "bottom-center") {
+        x = Math.round((1920 - width) / 2);
+        y = Math.max(0, 1040 - height);
+      } else if (preset === "top-right") {
+        x = Math.max(0, 1920 - width - 24);
+        y = 24;
+      } else {
+        throw appError("validation", `未知的悬浮窗位置预设：${preset}`);
+      }
+      settings = { ...settings, overlay: { ...settings.overlay, x, y } };
+      emitEvent("settings-changed", clone(settings));
+      return clone(settings);
+    }
+    case "toggle_overlay_show_original": {
+      settings = {
+        ...settings,
+        overlay: { ...settings.overlay, showOriginal: !settings.overlay.showOriginal },
+      };
       emitEvent("settings-changed", clone(settings));
       return clone(settings);
     }

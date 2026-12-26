@@ -10,8 +10,20 @@ export function listSessions(): Promise<SessionSummary[]> {
   return invoke<SessionSummary[]>("list_sessions");
 }
 
-export function sessionSegments(sessionId: number): Promise<SubtitleSegment[]> {
-  return invoke<SubtitleSegment[]>("session_segments", { sessionId });
+/** 读取会话字幕段；传入 `limit` 时分页返回（`offset` 默认 0）。 */
+export function sessionSegments(
+  sessionId: number,
+  limit?: number,
+  offset?: number,
+): Promise<SubtitleSegment[]> {
+  return limit === undefined
+    ? invoke<SubtitleSegment[]>("session_segments", { sessionId })
+    : invoke<SubtitleSegment[]>("session_segments", { sessionId, limit, offset: offset ?? 0 });
+}
+
+/** 用当前翻译设置重新翻译单条失败字幕；返回更新后的字幕段。 */
+export function retranslateSegment(segmentId: number): Promise<SubtitleSegment> {
+  return invoke<SubtitleSegment>("retranslate_segment", { segmentId });
 }
 
 export function deleteSession(sessionId: number): Promise<void> {

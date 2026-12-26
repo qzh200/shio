@@ -16,7 +16,14 @@ import {
   onSubtitleInterim,
   type UnlistenFn,
 } from "@/lib/api/events";
-import { getPipelineState, startSession, stopSession } from "@/lib/api/session";
+import { retranslateSegment } from "@/lib/api/history";
+import {
+  getPipelineState,
+  pauseSession,
+  resumeSession,
+  startSession,
+  stopSession,
+} from "@/lib/api/session";
 import type {
   InterimSubtitle,
   PipelineErrorPayload,
@@ -57,6 +64,10 @@ export interface UsePipelineResult {
   elapsedSec: number;
   start: () => Promise<void>;
   stop: () => Promise<void>;
+  pause: () => Promise<void>;
+  resume: () => Promise<void>;
+  /** 重新翻译一条失败字幕；成功后按 id 就地替换字幕流中的条目并返回新字幕。 */
+  retrySegment: (segmentId: number) => Promise<SubtitleSegment>;
   clearError: () => void;
 }
 
@@ -168,10 +179,10 @@ function usePipelineState(): UsePipelineResult {
     register(
       onPipelineState((next) => {
         receivedStateRef.current = true;
-        runningRef.current = next.running;
+        runningRef.current = next.running && next.phase !== "paused";
         syncSession(next);
         setState(next);
-        if (!next.running) {
+        if (!next.running || next.phase === "paused") {
           setLevel(0);
           setInterims([]);
         }
@@ -193,10 +204,10 @@ function usePipelineState(): UsePipelineResult {
     getPipelineState()
       .then((current) => {
         if (disposed || receivedStateRef.current) return;
-        runningRef.current = current.running;
+        runningRef.current = current.running && current.phase !== "paused";
         syncSession(current);
         setState(current);
-        if (!current.running) {
+        if (!current.running || current.phase === "paused") {
           setLevel(0);
           setInterims([]);
         }
@@ -237,6 +248,38 @@ function usePipelineState(): UsePipelineResult {
     setInterims([]);
   }, [syncSession]);
 
+  const pause = useCallback(async () => {
+    const next = await pauseSession();
+    receivedStateRef.current = true;
+    runningRef.current = next.running && next.phase !== "paused";
+    syncSession(next);
+    setState(next);
+    if (!next.running || next.phase === "paused") {
+      setLevel(0);
+      setInterims([]);
+    }
+  }, [syncSession]);
+
+  const resume = useCallback(async () => {
+    const next = await resumeSession();
+    receivedStateRef.current = true;
+    runningRef.current = next.running && next.phase !== "paused";
+    syncSession(next);
+    setState(next);
+  }, [syncSession]);
+
+  const retrySegment = useCallback(async (segmentId: number) => {
+    const updated = await retranslateSegment(segmentId);
+    setSubtitles((prev) => {
+      const index = prev.findIndex((item) => item.id === segmentId);
+      if (index < 0) return prev;
+      const next = [...prev];
+      next[index] = updated;
+      return next;
+    });
+    return updated;
+  }, []);
+
   const clearError = useCallback(() => setError(null), []);
 
   return {
@@ -254,6 +297,9 @@ function usePipelineState(): UsePipelineResult {
     elapsedSec,
     start,
     stop,
+    pause,
+    resume,
+    retrySegment,
     clearError,
   };
 }

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { TriangleAlert, X } from "lucide-react";
+import { LoaderCircle, TriangleAlert, X } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { engineReadiness } from "@/lib/api/providers";
@@ -9,7 +9,15 @@ import { getSettings, saveSettings } from "@/lib/api/settings";
 import type { AudioSettings, AudioSourceKind, Settings } from "@/types";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
-import { SessionDeck } from "./SessionDeck";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { SessionDeck, type PipelinePending } from "./SessionDeck";
 import { SubtitleFeed } from "./SubtitleFeed";
 import { usePipeline } from "./usePipeline";
 
@@ -31,10 +39,15 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
     elapsedSec,
     start,
     stop,
+    pause,
+    resume,
+    retrySegment,
     clearError,
   } = usePipeline();
-  const [pending, setPending] = useState<"start" | "stop" | null>(null);
+  const [pending, setPending] = useState<PipelinePending>(null);
   const [saving, setSaving] = useState(false);
+  const [pendingSwitch, setPendingSwitch] = useState<Partial<AudioSettings> | null>(null);
+  const [retryingIds, setRetryingIds] = useState<ReadonlySet<number>>(() => new Set());
 
   const settingsQuery = useQuery({
     queryKey: ["settings"],
@@ -57,14 +70,12 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
   });
   const readinessIssues = !running && settings ? (readinessQuery.data?.issues ?? []) : [];
   const hasError = error !== null || state.error !== null;
-  const controlsDisabled = running || saving || pending !== null || !settings;
-  const disabledHint = running
-    ? "停止后可切换"
-    : saving
-      ? "正在保存设置…"
-      : pending !== null
-        ? "正在切换会话状态…"
-        : undefined;
+  const controlsDisabled = saving || pending !== null || !settings;
+  const disabledHint = saving
+    ? "正在保存设置…"
+    : pending !== null
+      ? "正在切换会话状态…"
+      : undefined;
 
   const persistAudio = async (patch: Partial<AudioSettings>) => {
     if (!settings) return;
@@ -81,13 +92,51 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
   };
 
   const handleSourceChange = (nextSource: AudioSourceKind) => {
-    if (!settings || settings.audio.source === nextSource || running || saving) return;
-    void persistAudio({ source: nextSource, deviceId: null });
+    if (!settings || settings.audio.source === nextSource || saving || pending !== null) return;
+    const patch: Partial<AudioSettings> = { source: nextSource, deviceId: null };
+    if (running) {
+      setPendingSwitch(patch);
+      return;
+    }
+    void persistAudio(patch);
   };
 
   const handleDeviceChange = (deviceId: string) => {
-    if (!settings || settings.audio.deviceId === deviceId || running || saving) return;
-    void persistAudio({ deviceId });
+    if (!settings || settings.audio.deviceId === deviceId || saving || pending !== null) return;
+    const patch: Partial<AudioSettings> = { deviceId };
+    if (running) {
+      setPendingSwitch(patch);
+      return;
+    }
+    void persistAudio(patch);
+  };
+
+  const handleConfirmSwitch = async () => {
+    if (!pendingSwitch || !settings || pending !== null || saving) return;
+    const patch = pendingSwitch;
+    let stage: "stop" | "save" | "start" = "stop";
+    try {
+      setPending("stop");
+      await stop();
+      stage = "save";
+      const next: Settings = { ...settings, audio: { ...settings.audio, ...patch } };
+      const saved = await saveSettings(next);
+      queryClient.setQueryData(["settings"], saved);
+      stage = "start";
+      setPending("start");
+      await start();
+      setPendingSwitch(null);
+    } catch (err) {
+      const label =
+        stage === "stop"
+          ? "停止当前会话失败"
+          : stage === "save"
+            ? "保存设置失败"
+            : "启动新会话失败";
+      toast.error(`${label}：${toErrorMessage(err)}`);
+    } finally {
+      setPending(null);
+    }
   };
 
   const handleToggle = async () => {
@@ -102,6 +151,50 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
       toast.error(`${label}：${toErrorMessage(err)}`);
     } finally {
       setPending(null);
+    }
+  };
+
+  const handlePause = async () => {
+    if (pending) return;
+    setPending("pause");
+    try {
+      await pause();
+    } catch (err) {
+      toast.error(`暂停翻译失败：${toErrorMessage(err)}`);
+    } finally {
+      setPending(null);
+    }
+  };
+
+  const handleResume = async () => {
+    if (pending) return;
+    setPending("resume");
+    try {
+      await resume();
+    } catch (err) {
+      toast.error(`继续翻译失败：${toErrorMessage(err)}`);
+    } finally {
+      setPending(null);
+    }
+  };
+
+  const handleRetry = async (segmentId: number) => {
+    if (retryingIds.has(segmentId)) return;
+    setRetryingIds((prev) => {
+      const next = new Set(prev);
+      next.add(segmentId);
+      return next;
+    });
+    try {
+      await retrySegment(segmentId);
+    } catch (err) {
+      toast.error(`重试翻译失败：${toErrorMessage(err)}`);
+    } finally {
+      setRetryingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(segmentId);
+        return next;
+      });
     }
   };
 
@@ -142,6 +235,8 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
           onSourceChange={handleSourceChange}
           onDeviceChange={handleDeviceChange}
           onToggle={() => void handleToggle()}
+          onPause={() => void handlePause()}
+          onResume={() => void handleResume()}
         />
 
         {readinessIssues.length > 0 ? (
@@ -198,8 +293,49 @@ export function LivePage({ onOpenSettings }: LivePageProps = {}) {
           </div>
         ) : null}
 
-        <SubtitleFeed subtitles={subtitles} interims={interims} running={running} />
+        <SubtitleFeed
+          subtitles={subtitles}
+          interims={interims}
+          running={running}
+          onRetry={(segmentId) => void handleRetry(segmentId)}
+          retryingIds={retryingIds}
+        />
       </div>
+
+      <Dialog
+        open={pendingSwitch !== null}
+        onOpenChange={(open) => {
+          if (!open && pending === null) setPendingSwitch(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>切换音频来源</DialogTitle>
+            <DialogDescription>
+              切换音频来源会结束当前的翻译会话，并使用新的音频设置立即开始一个新的会话。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setPendingSwitch(null)}
+              disabled={pending !== null}
+            >
+              取消
+            </Button>
+            <Button
+              onClick={() => void handleConfirmSwitch()}
+              disabled={pending !== null}
+              aria-busy={pending !== null}
+            >
+              {pending !== null ? (
+                <LoaderCircle className="animate-spin" aria-hidden="true" />
+              ) : null}
+              确认切换
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

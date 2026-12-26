@@ -5,7 +5,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { engineReadiness } from "@/lib/api/providers";
-import { getPipelineState, listAudioDevices, startSession, stopSession } from "@/lib/api/session";
+import { retranslateSegment } from "@/lib/api/history";
+import {
+  getPipelineState,
+  listAudioDevices,
+  pauseSession,
+  resumeSession,
+  startSession,
+  stopSession,
+} from "@/lib/api/session";
 import { getSettings, saveSettings } from "@/lib/api/settings";
 import type {
   AudioDeviceInfo,
@@ -68,8 +76,16 @@ vi.mock("@/lib/api/providers", () => ({
 vi.mock("@/lib/api/session", () => ({
   startSession: vi.fn(),
   stopSession: vi.fn(),
+  pauseSession: vi.fn(),
+  resumeSession: vi.fn(),
   getPipelineState: vi.fn(),
   listAudioDevices: vi.fn(),
+  testAsr: vi.fn(),
+  testTranslation: vi.fn(),
+}));
+
+vi.mock("@/lib/api/history", () => ({
+  retranslateSegment: vi.fn(),
 }));
 
 vi.mock("@/lib/api/settings", () => ({
@@ -93,12 +109,13 @@ const DEFAULT_SETTINGS: Settings = {
   asr: {
     provider: "whisper_local",
     openai: { baseUrl: "https://api.openai.com/v1", apiKey: "", model: "whisper-1" },
-    local: { modelPath: "~/.shio/models/ggml-base.bin" },
+    local: { modelPath: "~/.shio/models/ggml-base.bin", downloadSource: "official" },
   },
   translation: {
     provider: "google",
     sourceLanguage: "auto",
     targetLanguage: "zh-CN",
+    glossary: "",
     deepl: { apiKey: "", pro: false },
     microsoft: { apiKey: "", region: "" },
     llm: { baseUrl: "http://localhost:11434/v1", apiKey: "", model: "qwen3:4b-instruct" },
@@ -115,8 +132,22 @@ const DEFAULT_SETTINGS: Settings = {
     y: 100,
     clickThrough: false,
     locked: false,
+    contrast: "normal",
   },
-  general: { theme: "system" },
+  general: {
+    theme: "system",
+    shortcuts: {
+      toggleSession: "Ctrl+Shift+Space",
+      toggleOverlay: "Ctrl+Shift+H",
+      toggleClickThrough: "Ctrl+Shift+L",
+      toggleOriginal: "Ctrl+Shift+O",
+      togglePause: "Ctrl+Shift+P",
+    },
+    closeBehavior: "tray",
+    launchAtLogin: false,
+    onboarded: true,
+    trayHintShown: false,
+  },
 };
 
 const DEVICES: Record<AudioSourceKind, AudioDeviceInfo[]> = {
@@ -273,6 +304,11 @@ beforeEach(() => {
   vi.mocked(getPipelineState).mockReset().mockResolvedValue(IDLE_STATE);
   vi.mocked(startSession).mockReset().mockResolvedValue(RUNNING_STATE);
   vi.mocked(stopSession).mockReset().mockResolvedValue(IDLE_STATE);
+  vi.mocked(pauseSession)
+    .mockReset()
+    .mockResolvedValue({ ...RUNNING_STATE, phase: "paused" });
+  vi.mocked(resumeSession).mockReset().mockResolvedValue(RUNNING_STATE);
+  vi.mocked(retranslateSegment).mockReset();
   vi.mocked(listAudioDevices)
     .mockReset()
     .mockImplementation(async (kind) => DEVICES[kind]);
@@ -310,9 +346,10 @@ test("start button calls startSession and shows stop when running", async () => 
     expect(screen.getByRole("button", { name: "停止翻译" })).toBeInTheDocument(),
   );
   expect(screen.getByRole("status")).toHaveTextContent("监听中");
-  expect(screen.getByRole("button", { name: "系统声音" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "麦克风" })).toBeDisabled();
-  expect(screen.getByText("停止后可切换")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "系统声音" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "麦克风" })).toBeEnabled();
+  expect(screen.queryByText("停止后可切换")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "暂停" })).toBeEnabled();
 
   await emitState({ running: true, sessionId: 42, phase: "recognizing", error: null });
   expect(screen.getByRole("status")).toHaveTextContent("识别中");
@@ -324,6 +361,8 @@ test("start button calls startSession and shows stop when running", async () => 
   await waitFor(() => expect(screen.getByRole("button", { name: "开始翻译" })).toBeInTheDocument());
   expect(screen.getByRole("status")).toHaveTextContent("待机");
   expect(screen.getByRole("button", { name: "系统声音" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "暂停" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "继续翻译" })).not.toBeInTheDocument();
 });
 
 test("subtitle event renders original and translation; null translation shows failure badge", async () => {
@@ -706,4 +745,243 @@ test("subscribes to pipeline events on mount and unlistens on unmount", async ()
   expect(eventMocks.unlisten.state).toHaveBeenCalledTimes(1);
   expect(eventMocks.unlisten.error).toHaveBeenCalledTimes(1);
   expect(eventMocks.unlisten.level).toHaveBeenCalledTimes(1);
+});
+
+test("pause and resume swap the secondary button and reflect the paused phase", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  expect(screen.queryByRole("button", { name: "暂停" })).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "开始翻译" }));
+  const pauseButton = await screen.findByRole("button", { name: "暂停" });
+  expect(pauseButton).toBeEnabled();
+  await emitLevel(0.72);
+  expect(levelPercent()).toBe("72");
+  await emitInterim({ interimId: 1, original: "paused interim" });
+  expect(screen.getByTestId("interim-line-1")).toBeInTheDocument();
+
+  let resolvePause: (state: PipelineState) => void = () => {};
+  const pausePromise = new Promise<PipelineState>((resolve) => {
+    resolvePause = resolve;
+  });
+  vi.mocked(pauseSession).mockImplementationOnce(() => pausePromise);
+
+  await user.click(pauseButton);
+  await waitFor(() => expect(pauseSession).toHaveBeenCalledTimes(1));
+  const busyPause = screen.getByRole("button", { name: "暂停" });
+  await waitFor(() => expect(busyPause).toHaveAttribute("aria-busy", "true"));
+  expect(busyPause).toBeDisabled();
+  expect(screen.getByRole("button", { name: "停止翻译" })).toBeDisabled();
+
+  await act(async () => {
+    resolvePause({ ...RUNNING_STATE, phase: "paused" });
+  });
+
+  const resumeButton = await screen.findByRole("button", { name: "继续翻译" });
+  expect(resumeButton).toBeEnabled();
+  expect(screen.getByRole("status")).toHaveTextContent("已暂停");
+  expect(screen.getByRole("button", { name: "停止翻译" })).toBeEnabled();
+  expect(screen.queryByTestId("interim-line-1")).not.toBeInTheDocument();
+  expect(levelPercent()).toBe("0");
+
+  await user.click(resumeButton);
+  await waitFor(() => expect(resumeSession).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "暂停" })).toBeInTheDocument(),
+  );
+  expect(screen.getByRole("status")).toHaveTextContent("监听中");
+});
+
+test("pause failure shows toast and keeps running controls", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "开始翻译" }));
+  const pauseButton = await screen.findByRole("button", { name: "暂停" });
+  vi.mocked(pauseSession).mockRejectedValueOnce({ kind: "audio", message: "捕获已停止" });
+
+  await user.click(pauseButton);
+
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("捕获已停止")),
+  );
+  await waitFor(() => expect(screen.getByRole("button", { name: "暂停" })).toBeEnabled());
+  expect(screen.getByRole("status")).toHaveTextContent("监听中");
+});
+
+test("switching source while running confirms, stops, saves and restarts the session", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "开始翻译" }));
+  await screen.findByRole("button", { name: "暂停" });
+
+  const calls: string[] = [];
+  vi.mocked(stopSession).mockImplementation(async () => {
+    calls.push("stop");
+    return IDLE_STATE;
+  });
+  vi.mocked(saveSettings).mockImplementation(async (next) => {
+    calls.push("save");
+    return next;
+  });
+  vi.mocked(startSession).mockImplementation(async () => {
+    calls.push("start");
+    return RUNNING_STATE;
+  });
+
+  await user.click(screen.getByRole("button", { name: "麦克风" }));
+
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("切换音频来源")).toBeInTheDocument();
+  expect(dialog).toHaveTextContent(/结束当前的翻译会话/);
+  expect(within(dialog).getByRole("button", { name: "取消" })).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "确认切换" })).toBeInTheDocument();
+  expect(saveSettings).not.toHaveBeenCalled();
+
+  await user.click(within(dialog).getByRole("button", { name: "取消" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(saveSettings).not.toHaveBeenCalled();
+  expect(stopSession).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "停止翻译" })).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "麦克风" }));
+  const confirmDialog = await screen.findByRole("dialog");
+  await user.click(within(confirmDialog).getByRole("button", { name: "确认切换" }));
+
+  await waitFor(() => expect(calls).toEqual(["stop", "save", "start"]));
+  const saved = vi.mocked(saveSettings).mock.calls.at(-1)?.[0];
+  expect(saved?.audio.source).toBe("microphone");
+  expect(saved?.audio.deviceId).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "系统声音" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    ),
+  );
+});
+
+test("switching device while running confirms and restarts with the selected device", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "开始翻译" }));
+  await screen.findByRole("button", { name: "暂停" });
+
+  await user.click(screen.getByRole("combobox", { name: "输入设备" }));
+  const option = await screen.findByRole("option", { name: /显示器音频/ });
+  await user.click(option);
+
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("切换音频来源")).toBeInTheDocument();
+  await user.click(within(dialog).getByRole("button", { name: "确认切换" }));
+
+  await waitFor(() => expect(stopSession).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  const saved = vi.mocked(saveSettings).mock.calls.at(-1)?.[0];
+  expect(saved?.audio.deviceId).toBe("spk-2");
+  expect(saved?.audio.source).toBe("loopback");
+  await waitFor(() => expect(startSession).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+test("mid-session switch failure toasts and does not restart the session", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "开始翻译" }));
+  await screen.findByRole("button", { name: "暂停" });
+  vi.mocked(saveSettings).mockRejectedValueOnce({ kind: "validation", message: "设置无效" });
+
+  await user.click(screen.getByRole("button", { name: "麦克风" }));
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "确认切换" }));
+
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("设置无效")),
+  );
+  expect(stopSession).toHaveBeenCalledTimes(1);
+  expect(startSession).toHaveBeenCalledTimes(1);
+});
+
+test("failed subtitle row retries and replaces the translation in place", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const feed = () => screen.getByRole("log", { name: "字幕流" });
+
+  await emitSubtitle({ id: 7, original: "hello", translated: null, latencyMs: 350 });
+  await emitSubtitle({ id: 8, original: "other", translated: "其它", latencyMs: 200 });
+
+  let resolveRetry: (segment: SubtitleSegment) => void = () => {};
+  const retryPromise = new Promise<SubtitleSegment>((resolve) => {
+    resolveRetry = resolve;
+  });
+  vi.mocked(retranslateSegment).mockImplementationOnce(() => retryPromise);
+
+  await user.click(within(feed()).getByRole("button", { name: "重试翻译" }));
+  await waitFor(() => expect(retranslateSegment).toHaveBeenCalledWith(7));
+  const retryingButton = within(feed()).getByRole("button", { name: "重试翻译" });
+  expect(retryingButton).toBeDisabled();
+  expect(retryingButton).toHaveAttribute("aria-busy", "true");
+
+  await act(async () => {
+    resolveRetry({
+      id: 7,
+      sessionId: 42,
+      tsMs: new Date(2026, 11, 25, 12, 34, 56).getTime(),
+      original: "hello",
+      translated: "你好",
+      detectedLang: "en",
+      durationMs: 1200,
+      latencyMs: 350,
+    });
+  });
+
+  await waitFor(() =>
+    expect(within(feed()).queryByRole("button", { name: "重试翻译" })).not.toBeInTheDocument(),
+  );
+  expect(within(feed()).getByText("你好")).toBeInTheDocument();
+  const rows = within(feed()).getAllByRole("listitem");
+  expect(rows.map((row) => row.getAttribute("data-segment-id"))).toEqual(["7", "8"]);
+  expect(rows[0]).toHaveClass("virtual-row");
+});
+
+test("retry failure shows toast and re-enables the retry button", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  vi.mocked(retranslateSegment).mockRejectedValueOnce({
+    kind: "provider",
+    message: "翻译服务不可用",
+  });
+  await emitSubtitle({ id: 9, original: "retry me", translated: null });
+
+  await user.click(screen.getByRole("button", { name: "重试翻译" }));
+
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("翻译服务不可用")),
+  );
+  const retryButton = screen.getByRole("button", { name: "重试翻译" });
+  await waitFor(() => expect(retryButton).toBeEnabled());
+  expect(retryButton).not.toHaveAttribute("aria-busy", "true");
+});
+
+test("level meter renders a VAD threshold line at the sqrt-scaled RMS position", async () => {
+  await renderReady();
+
+  const line = screen.getByTestId("vad-threshold-line");
+  const expected = Math.min(100, Math.sqrt(DEFAULT_SETTINGS.audio.threshold) * 100);
+  expect(line).toHaveStyle({ bottom: `${expected}%` });
+  expect(line).toHaveAttribute("aria-label", "语音检测阈值");
+  expect(screen.getByText("语音检测阈值")).toBeInTheDocument();
+});
+
+test("feed header keeps the subtitle count without duplicating the running indicator", async () => {
+  await renderReady();
+  await emitState(RUNNING_STATE);
+  await emitSubtitle({ id: 1, original: "hello", translated: "你好" });
+
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+  expect(screen.getByRole("status")).toHaveTextContent("监听中");
+  expect(screen.getByRole("log", { name: "字幕流" })).toBeInTheDocument();
+  expect(screen.getByText("实时字幕")).toBeInTheDocument();
+  expect(screen.getByText("1 条")).toBeInTheDocument();
+  expect(screen.queryByText("正在监听新语音…")).not.toBeInTheDocument();
+  expect(screen.queryByText("停止后仍可回看本次字幕")).not.toBeInTheDocument();
 });

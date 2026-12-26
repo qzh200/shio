@@ -20,6 +20,14 @@ import { ASR_LABELS, TRANSLATION_LABELS } from "@/lib/providers";
 import { usePipeline } from "@/features/live/usePipeline";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import type { EngineReadiness, Settings } from "@/types";
 import { AsrSection } from "./sections/AsrSection";
@@ -245,6 +253,7 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
     queryFn: engineReadiness,
   });
   const [activeSection, setActiveSection] = useState<string>(SECTIONS[0].id);
+  const [resetOpen, setResetOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const hasDraft = draft !== null;
   const focusTarget = focusSection?.section ?? null;
@@ -304,6 +313,7 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
   const refreshDerivedQueries = () => {
     void queryClient.invalidateQueries({ queryKey: ["engine-readiness"] });
     void queryClient.invalidateQueries({ queryKey: ["whisper-models"] });
+    void queryClient.invalidateQueries({ queryKey: ["shortcut-status"] });
   };
 
   const handleSave = async () => {
@@ -311,9 +321,12 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
     if (ok) refreshDerivedQueries();
   };
 
-  const handleReset = async () => {
+  const handleConfirmReset = async () => {
     const ok = await reset();
-    if (ok) refreshDerivedQueries();
+    if (ok) {
+      refreshDerivedQueries();
+      setResetOpen(false);
+    }
   };
 
   const jumpToSection = (id: string) => {
@@ -349,7 +362,7 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void handleReset()}
+              onClick={() => setResetOpen(true)}
               disabled={saving || resetting}
               aria-busy={resetting}
             >
@@ -459,6 +472,7 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
               <AsrSection
                 value={draft.asr}
                 onChange={(asr) => updateDraft((previous) => ({ ...previous, asr }))}
+                settings={draft}
               />
             </Section>
 
@@ -473,6 +487,7 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
                 onChange={(translation) =>
                   updateDraft((previous) => ({ ...previous, translation }))
                 }
+                settings={draft}
               />
             </Section>
 
@@ -485,6 +500,7 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
               <OverlaySection
                 value={draft.overlay}
                 onChange={(overlay) => updateDraft((previous) => ({ ...previous, overlay }))}
+                dirty={dirty}
               />
             </Section>
 
@@ -497,11 +513,53 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
               <GeneralSection
                 value={draft.general}
                 onChange={(general) => updateDraft((previous) => ({ ...previous, general }))}
+                savedSettings={persisted}
               />
             </Section>
           </div>
         </div>
       </div>
+
+      <Dialog
+        open={resetOpen}
+        onOpenChange={(open) => {
+          if (!open && !resetting) setResetOpen(false);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>恢复默认设置</DialogTitle>
+            <DialogDescription>
+              确定恢复默认设置吗？所有自定义配置都会重置，包括 API
+              密钥、模型路径、悬浮窗位置与大小以及快捷键，且无法撤销。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setResetOpen(false)}
+              disabled={resetting}
+            >
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => void handleConfirmReset()}
+              disabled={resetting}
+              aria-busy={resetting}
+            >
+              {resetting ? (
+                <LoaderCircle className="animate-spin" aria-hidden="true" />
+              ) : (
+                <RotateCcw aria-hidden="true" />
+              )}
+              确认恢复
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -6,6 +6,7 @@ import { testTranslation } from "@/lib/api/session";
 import { languageLabel } from "@/lib/languages";
 import { TRANSLATION_PROVIDER_OPTIONS } from "@/lib/providers";
 import type {
+  Settings,
   TranslateOutput,
   TranslationProviderKind,
   TranslationSettings,
@@ -28,9 +29,11 @@ const TEST_SENTENCE = "Hello, how are you?";
 export interface TranslationSectionProps {
   value: TranslationSettings;
   onChange: (next: TranslationSettings) => void;
+  /** 当前完整表单草稿；「测试翻译」直接使用未保存的配置。 */
+  settings: Settings;
 }
 
-export function TranslationSection({ value, onChange }: TranslationSectionProps) {
+export function TranslationSection({ value, onChange, settings }: TranslationSectionProps) {
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<TranslateOutput | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -47,7 +50,7 @@ export function TranslationSection({ value, onChange }: TranslationSectionProps)
     setTesting(true);
     setFailure(null);
     try {
-      const output = await testTranslation(TEST_SENTENCE);
+      const output = await testTranslation(TEST_SENTENCE, settings);
       setResult(output);
       toast.success("测试翻译成功");
     } catch (error) {
@@ -258,6 +261,21 @@ export function TranslationSection({ value, onChange }: TranslationSectionProps)
         </div>
       ) : null}
 
+      <div className="panel-inset flex flex-col gap-2 p-4">
+        <Label htmlFor="settings-translation-glossary">术语表</Label>
+        <textarea
+          id="settings-translation-glossary"
+          rows={4}
+          value={value.glossary}
+          placeholder="原文 = 译文"
+          onChange={(event) => onChange({ ...value, glossary: event.target.value })}
+          className="min-h-24 w-full resize-y rounded-md border border-line-strong bg-[var(--surface-2)] px-3 py-2 text-[13px] leading-relaxed text-ink transition-[border-color,box-shadow] duration-150 placeholder:text-ink-faint focus-visible:border-primary focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-primary/15"
+        />
+        <p className="text-[11.5px] leading-relaxed text-ink-faint">
+          每行一条，用于 LLM 翻译与本地语音识别提示。
+        </p>
+      </div>
+
       <div className="flex flex-col gap-3 border-t border-line pt-4">
         <div className="flex flex-wrap items-center gap-3">
           <Button
@@ -274,7 +292,7 @@ export function TranslationSection({ value, onChange }: TranslationSectionProps)
             测试翻译
           </Button>
           <span className="text-[11.5px] text-ink-faint">
-            使用已保存的配置试译：“{TEST_SENTENCE}”
+            使用当前表单配置（含未保存修改）试译：“{TEST_SENTENCE}”
           </span>
         </div>
         {result ? (
