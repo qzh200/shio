@@ -55,3 +55,90 @@ impl TranslateProvider for LlmTranslator {
         Ok(TranslateOutput { text: content.trim().to_string(), detected_source: None })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_prompt_includes_language_glossary_and_context() {
+        let prompt = build_system_prompt("zh-CN", "Shio = 汐\nLLM = 大语言模型", &["hello => 你好".into(), "  ".into()]);
+        assert_eq!(
+            prompt,
+            "你是翻译引擎。把用户输入翻译为Simplified Chinese。只输出译文，不要解释、不要引号。\n\n\
+术语表（原文 = 译文，翻译时必须遵守）：\nShio = 汐\nLLM = 大语言模型\n\n\
+最近上下文（仅用于保持术语与语气一致，不要翻译这些内容）：\nhello => 你好"
+        );
+    }
+
+    #[test]
+    fn system_prompt_omits_empty_sections() {
+        assert_eq!(
+            build_system_prompt("ja", "  \n ", &[]),
+            "你是翻译引擎。把用户输入翻译为Japanese。只输出译文，不要解释、不要引号。"
+        );
+        let with_context_only = build_system_prompt("en", "", &["a => b".into()]);
+        assert!(!with_context_only.contains("术语表"));
+        assert!(with_context_only.contains("最近上下文"));
+    }
+}
+
+#[cfg(test)]
+mod wiremock_tests {
+    use super::*;
+    use crate::domain::error::AppError;
+    use crate::domain::settings::ProxySettings;
+    use crate::providers::{http_client, TranslateRequest};
+    use serde_json::json;
+    use wiremock::matchers::{body_json, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn llm_posts_chat_completions_and_returns_trimmed_content() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(header("Authorization", "Bearer llm-key"))
+            .and(body_json(json!({
+                "model": "test-model",
+                "messages": [
+                    {"role": "system", "content": "你是翻译引擎。把用户输入翻译为Simplified Chinese。只输出译文，不要解释、不要引号。"},
+                    {"role": "user", "content": "hello world"}
+                ]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"choices": [{"message": {"content": " 你好世界 "}}]})))
+            .mount(&server)
+            .await;
+        let p = LlmTranslator::new(http_client(&ProxySettings::default()).unwrap(), format!("{}/v1", server.uri()), "llm-key", "test-model", "");
+        let out = p.translate(TranslateRequest { text: "hello world".into(), source: "auto".into(), target: "zh-CN".into(), context: Vec::new() }).await.unwrap();
+        assert_eq!((out.text.as_str(), out.detected_source), ("你好世界", None));
+    }
+
+    #[tokio::test]
+    async fn llm_includes_glossary_and_context_in_system_prompt_only() {
+        let server = MockServer::start().await;
+        let glossary = "Shio = 汐\nLLM = 大语言模型";
+        let context = vec!["hello => 你好".to_string(), "world => 世界".to_string()];
+        let expected_system = "你是翻译引擎。把用户输入翻译为Simplified Chinese。只输出译文，不要解释、不要引号。\n\n\
+术语表（原文 = 译文，翻译时必须遵守）：\nShio = 汐\nLLM = 大语言模型\n\n\
+最近上下文（仅用于保持术语与语气一致，不要翻译这些内容）：\nhello => 你好\nworld => 世界";
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(body_json(json!({"model": "test-model", "messages": [{"role": "system", "content": expected_system}, {"role": "user", "content": "hello world"}]})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"choices": [{"message": {"content": "你好世界"}}]})))
+            .mount(&server)
+            .await;
+        let p = LlmTranslator::new(http_client(&ProxySettings::default()).unwrap(), format!("{}/v1", server.uri()), "llm-key", "test-model", glossary);
+        let out = p.translate(TranslateRequest { text: "hello world".into(), source: "auto".into(), target: "zh-CN".into(), context }).await.unwrap();
+        assert_eq!(out.text, "你好世界");
+    }
+
+    #[tokio::test]
+    async fn llm_maps_http_and_format_errors() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(500).set_body_string("boom")).mount(&server).await;
+        let p = LlmTranslator::new(http_client(&ProxySettings::default()).unwrap(), server.uri(), "", "model", "");
+        let err = p.translate(TranslateRequest { text: "hi".into(), source: "auto".into(), target: "zh-CN".into(), context: Vec::new() }).await.unwrap_err();
+        assert!(matches!(&err, AppError::Provider { provider, retryable, .. } if provider == "llm" && *retryable));
+    }
+}

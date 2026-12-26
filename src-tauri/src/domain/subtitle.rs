@@ -8,7 +8,22 @@ pub struct SubtitleSegment {
     pub ts_ms: i64,
     pub original: String,
     pub translated: Option<String>,
+    pub translated_secondary: Option<String>,
     pub detected_lang: Option<String>,
+    pub target_lang: Option<String>,
+    pub speaker: Option<String>,
+    pub duration_ms: u32,
+    pub latency_ms: u32,
+}
+/// 写入新字幕段时的完整字段集合。
+pub struct NewSegment<'a> {
+    pub ts_ms: i64,
+    pub original: &'a str,
+    pub translated: Option<&'a str>,
+    pub translated_secondary: Option<&'a str>,
+    pub detected_lang: Option<&'a str>,
+    pub target_lang: Option<&'a str>,
+    pub speaker: Option<&'a str>,
     pub duration_ms: u32,
     pub latency_ms: u32,
 }
@@ -65,4 +80,5 @@ pub enum PipelinePhase {
     Recognizing,
     Translating,
     Error,
+    Reconnecting,
 }

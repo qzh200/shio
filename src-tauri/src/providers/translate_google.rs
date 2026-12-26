@@ -84,3 +84,110 @@ impl TranslateProvider for GoogleTranslator {
         parse_single_response(&read_json_response(PROVIDER_NAME, resp).await?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_single_endpoint_segments_and_detected_language() {
+        let value = json!([[["你好", "hello", null, null, 10], ["世界", " world", null, null, 10]], null, "en"]);
+        let out = parse_single_response(&value).unwrap();
+        assert_eq!(out.text, "你好世界");
+        assert_eq!(out.detected_source.as_deref(), Some("en"));
+        let no_detected = parse_single_response(&json!([[["你好"]]])).unwrap();
+        assert_eq!((no_detected.text.as_str(), no_detected.detected_source), ("你好", None));
+    }
+
+    #[test]
+    fn rejects_malformed_single_responses() {
+        assert!(parse_single_response(&json!({})).is_err());
+        assert!(parse_single_response(&json!([null])).is_err());
+        assert!(parse_single_response(&json!([[["ok"]], null, "en", [["x"], [1]]])).is_ok());
+        assert!(parse_single_response(&json!([[[]], null, "en"])).is_err());
+        assert!(parse_single_response(&json!([[["ok"], [123]]])).is_err());
+    }
+
+    #[test]
+    fn parses_both_fallback_endpoint_shapes() {
+        let flat = parse_fallback_response(&json!([["你好世界", "en"]])).unwrap();
+        assert_eq!(flat.text, "你好世界");
+        assert_eq!(flat.detected_source.as_deref(), Some("en"));
+        let list = parse_fallback_response(&json!(["你好", "世界"])).unwrap();
+        assert_eq!(list.text, "你好世界");
+        assert_eq!(list.detected_source.as_deref(), Some("世界"));
+        let pair = parse_fallback_response(&json!([["你好", "en"], ["detected"]])).unwrap();
+        assert_eq!(pair.text, "你好");
+        assert_eq!(pair.detected_source.as_deref(), Some("en"));
+        assert!(parse_fallback_response(&json!([[""]])).is_err());
+        assert!(parse_fallback_response(&json!({"unexpected": true})).is_err());
+    }
+}
+
+#[cfg(test)]
+mod wiremock_tests {
+    use super::*;
+    use crate::domain::error::AppError;
+    use crate::domain::settings::ProxySettings;
+    use crate::providers::{http_client, TranslateRequest};
+    use serde_json::json;
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn client() -> reqwest::Client {
+        http_client(&ProxySettings::default()).unwrap()
+    }
+
+    fn req() -> TranslateRequest {
+        TranslateRequest { text: "hello world".into(), source: "auto".into(), target: "zh-CN".into(), context: Vec::new() }
+    }
+
+    #[tokio::test]
+    async fn google_parses_segments_and_detected_language() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/translate_a/single"))
+            .and(query_param("client", "gtx"))
+            .and(query_param("sl", "auto"))
+            .and(query_param("tl", "zh-CN"))
+            .and(query_param("q", "hello world"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([[["你好", "hello", null, null, 10], ["世界", " world", null, null, 10]], null, "en"])))
+            .mount(&server)
+            .await;
+        let p = GoogleTranslator::with_base_url(client(), server.uri());
+        let out = p.translate(req()).await.unwrap();
+        assert_eq!(out.text, "你好世界");
+        assert_eq!(out.detected_source.as_deref(), Some("en"));
+    }
+
+    #[tokio::test]
+    async fn google_maps_http_error_to_provider_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET")).respond_with(ResponseTemplate::new(400).set_body_string("bad request")).mount(&server).await;
+        let p = GoogleTranslator::with_base_url(client(), server.uri());
+        let err = p.translate(req()).await.unwrap_err();
+        assert!(matches!(&err, AppError::Provider { provider, message, retryable } if provider == "google" && message.contains("400") && !retryable));
+    }
+
+    #[tokio::test]
+    async fn google_falls_back_to_clients5_when_primary_rate_limited() {
+        let primary = MockServer::start().await;
+        let fallback = MockServer::start().await;
+        Mock::given(method("GET")).and(path("/translate_a/single")).respond_with(ResponseTemplate::new(429).set_body_string("<html>Sorry...</html>")).mount(&primary).await;
+        Mock::given(method("GET"))
+            .and(path("/translate_a/t"))
+            .and(query_param("client", "dict-chrome-ex"))
+            .and(query_param("sl", "auto"))
+            .and(query_param("tl", "zh-CN"))
+            .and(query_param("q", "hello world"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([["你好世界", "en"]])))
+            .mount(&fallback)
+            .await;
+        let fallback_uri = fallback.uri();
+        let p = GoogleTranslator::with_endpoints(client(), primary.uri(), Some(&fallback_uri));
+        let out = p.translate(req()).await.unwrap();
+        assert_eq!(out.text, "你好世界");
+        assert_eq!(out.detected_source.as_deref(), Some("en"));
+    }
+}

@@ -13,6 +13,7 @@ type Item = MenuItem<tauri::Wry>;
 const TRAY_ID: &str = "shio-tray";
 const MENU_SHOW_OVERLAY: &str = "toggle_overlay";
 const MENU_SHOW_ORIGINAL: &str = "toggle_overlay_original";
+const MENU_SHOW_TRANSLATION: &str = "toggle_overlay_translation";
 const MENU_CLICK_THROUGH: &str = "toggle_click_through";
 const MENU_LOCKED: &str = "toggle_overlay_locked";
 const MENU_TOGGLE_SESSION: &str = "toggle_session";
@@ -31,6 +32,7 @@ pub(crate) enum TrayPauseItem {
 pub(crate) struct TrayMenuModel {
     pub overlay_visible: bool,
     pub show_original: bool,
+    pub show_translation: bool,
     pub click_through: bool,
     pub locked: bool,
     pub session_label: &'static str,
@@ -44,7 +46,7 @@ impl TrayMenuModel {
             (true, false) => TrayPauseItem::Pause,
         };
         let (start, stop) = ("开始翻译", "停止翻译");
-        Self { overlay_visible: v, show_original: o.show_original, click_through: o.click_through, locked: o.locked, session_label: if p.running { stop } else { start }, pause_item }
+        Self { overlay_visible: v, show_original: o.show_original, show_translation: o.show_translation, click_through: o.click_through, locked: o.locked, session_label: if p.running { stop } else { start }, pause_item }
     }
     pub(crate) fn pause_label(&self) -> &'static str {
         match self.pause_item {
@@ -72,6 +74,7 @@ fn menu_item(app: &AppHandle, id: &str, text: &str, on: bool) -> tauri::Result<I
 fn build_menu(app: &AppHandle, m: &TrayMenuModel) -> tauri::Result<Menu<tauri::Wry>> {
     let show_overlay = check_item(app, MENU_SHOW_OVERLAY, "显示悬浮窗", m.overlay_visible)?;
     let show_original = check_item(app, MENU_SHOW_ORIGINAL, "显示原文", m.show_original)?;
+    let show_translation = check_item(app, MENU_SHOW_TRANSLATION, "显示译文", m.show_translation)?;
     let click_through = check_item(app, MENU_CLICK_THROUGH, "点击穿透", m.click_through)?;
     let locked = check_item(app, MENU_LOCKED, "锁定位置", m.locked)?;
     let toggle_session = menu_item(app, MENU_TOGGLE_SESSION, m.session_label, true)?;
@@ -84,7 +87,7 @@ fn build_menu(app: &AppHandle, m: &TrayMenuModel) -> tauri::Result<Menu<tauri::W
     let s2 = PredefinedMenuItem::separator(app)?;
     let s3 = PredefinedMenuItem::separator(app)?;
     let items: Vec<&dyn IsMenuItem<tauri::Wry>> =
-        vec![&show_overlay, &show_original, &click_through, &locked, &s1, &toggle_session, &toggle_pause, &s2, &show_main, &open_settings, &open_history, &s3, &quit];
+        vec![&show_overlay, &show_original, &show_translation, &click_through, &locked, &s1, &toggle_session, &toggle_pause, &s2, &show_main, &open_settings, &open_history, &s3, &quit];
     Menu::with_items(app, &items)
 }
 fn current_menu_model(app: &AppHandle) -> TrayMenuModel {
@@ -127,6 +130,10 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             match id {
                 MENU_SHOW_OVERLAY => we(cmd::toggle_overlay(app.clone()), "托盘切换悬浮窗失败"),
                 MENU_SHOW_ORIGINAL => we(cmd::toggle_overlay_show_original(app.clone()), "托盘切换原文显示失败"),
+                MENU_SHOW_TRANSLATION => {
+                    we(cmd::toggle_overlay_show_translation(app.clone()), "托盘切换译文显示失败");
+                    refresh(app);
+                }
                 MENU_CLICK_THROUGH => we(cmd::toggle_overlay_click_through(app), "托盘切换点击穿透失败"),
                 MENU_LOCKED => we(cmd::toggle_overlay_locked(app), "托盘切换悬浮窗锁定失败"),
                 MENU_TOGGLE_SESSION => toggle_session(app),
@@ -200,4 +207,65 @@ pub(crate) fn quit_app(app: &AppHandle) {
         }
         app.exit(0);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn running_state(phase: PipelinePhase) -> PipelineState {
+        PipelineState { running: true, session_id: Some(1), phase, error: None }
+    }
+
+    #[test]
+    fn menu_model_reflects_overlay_flags_including_show_translation() {
+        let overlay = OverlaySettings { show_original: false, show_translation: false, click_through: true, locked: true, ..OverlaySettings::default() };
+        let model = TrayMenuModel::new(true, &overlay, &PipelineState::idle());
+        assert!(model.overlay_visible);
+        assert!(!model.show_original);
+        assert!(!model.show_translation);
+        assert!(model.click_through);
+        assert!(model.locked);
+        assert_eq!(model.session_label, "开始翻译");
+        assert_eq!(model.pause_item, TrayPauseItem::DisabledPause);
+        assert_eq!(model.pause_label(), "暂停翻译");
+        assert!(!model.pause_enabled());
+
+        let hidden = TrayMenuModel::new(false, &OverlaySettings::default(), &PipelineState::idle());
+        assert!(!hidden.overlay_visible);
+        assert!(hidden.show_original);
+        assert!(hidden.show_translation);
+        assert!(!hidden.click_through);
+        assert!(!hidden.locked);
+    }
+
+    #[test]
+    fn menu_model_reflects_pipeline_phase() {
+        let overlay = OverlaySettings::default();
+        let idle = TrayMenuModel::new(false, &overlay, &PipelineState::idle());
+        assert_eq!(idle.session_label, "开始翻译");
+        assert!(!idle.pause_enabled());
+
+        let listening = TrayMenuModel::new(true, &overlay, &running_state(PipelinePhase::Listening));
+        assert_eq!(listening.session_label, "停止翻译");
+        assert!(listening.pause_enabled());
+        assert_eq!(listening.pause_label(), "暂停翻译");
+        assert_eq!(listening.pause_item, TrayPauseItem::Pause);
+
+        let paused = TrayMenuModel::new(true, &overlay, &running_state(PipelinePhase::Paused));
+        assert_eq!(paused.session_label, "停止翻译");
+        assert!(paused.pause_enabled());
+        assert_eq!(paused.pause_label(), "继续翻译");
+        assert_eq!(paused.pause_item, TrayPauseItem::Resume);
+    }
+
+    #[test]
+    fn menu_navigation_targets_match_frontend_pages() {
+        assert_eq!(navigation_target(MENU_OPEN_SETTINGS), Some("settings"));
+        assert_eq!(navigation_target(MENU_OPEN_HISTORY), Some("history"));
+        assert_eq!(navigation_target(MENU_SHOW_MAIN), None);
+        assert_eq!(navigation_target(MENU_TOGGLE_SESSION), None);
+        assert_eq!(navigation_target(MENU_SHOW_TRANSLATION), None);
+        assert_eq!(navigation_target("unknown"), None);
+    }
 }

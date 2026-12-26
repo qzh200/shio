@@ -43,3 +43,60 @@ impl TranslateProvider for DeepLTranslator {
         Ok(TranslateOutput { text: text.to_string(), detected_source })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::error::AppError;
+    use crate::domain::settings::ProxySettings;
+    use crate::providers::{http_client, TranslateRequest};
+    use serde_json::json;
+    use wiremock::matchers::{body_json, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn client() -> reqwest::Client {
+        http_client(&ProxySettings::default()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn deepl_sends_auth_and_maps_language_codes() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v2/translate"))
+            .and(header("Authorization", "DeepL-Auth-Key key:fx"))
+            .and(body_json(json!({"text": ["hello world"], "target_lang": "ZH-HANS"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"translations": [{"detected_source_language": "EN", "text": "你好世界"}]})))
+            .mount(&server)
+            .await;
+        let p = DeepLTranslator::with_endpoint(client(), format!("{}/", server.uri()), "key:fx");
+        let out = p.translate(TranslateRequest { text: "hello world".into(), source: "auto".into(), target: "zh-CN".into(), context: Vec::new() }).await.unwrap();
+        assert_eq!(out.text, "你好世界");
+        assert_eq!(out.detected_source.as_deref(), Some("EN"));
+        assert_eq!(p.name(), "deepl");
+    }
+
+    #[tokio::test]
+    async fn deepl_sends_source_lang_when_not_auto() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v2/translate"))
+            .and(body_json(json!({"text": ["hello"], "source_lang": "EN", "target_lang": "ZH-HANS"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"translations": [{"text": "你好"}]})))
+            .mount(&server)
+            .await;
+        let p = DeepLTranslator::with_endpoint(client(), server.uri(), "key");
+        let out = p.translate(TranslateRequest { text: "hello".into(), source: "en".into(), target: "zh-CN".into(), context: Vec::new() }).await.unwrap();
+        assert_eq!((out.text.as_str(), out.detected_source), ("你好", None));
+    }
+
+    #[tokio::test]
+    async fn deepl_maps_http_and_format_errors() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(403).set_body_string("forbidden")).mount(&server).await;
+        let p = DeepLTranslator::with_endpoint(client(), server.uri(), "bad-key");
+        let err = p.translate(TranslateRequest { text: "hi".into(), source: "auto".into(), target: "zh-CN".into(), context: Vec::new() }).await.unwrap_err();
+        assert!(matches!(&err, AppError::Provider { provider, message, retryable } if provider == "deepl" && message.contains("403") && !retryable));
+        let unsupported = p.translate(TranslateRequest { text: "hi".into(), source: "auto".into(), target: "th".into(), context: Vec::new() }).await.unwrap_err();
+        assert!(matches!(unsupported, AppError::Provider { ref provider, .. } if provider == "deepl"));
+    }
+}

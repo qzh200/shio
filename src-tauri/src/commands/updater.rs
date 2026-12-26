@@ -14,7 +14,7 @@ pub struct UpdateInfo {
     pub body: Option<String>,
 }
 fn uerr(m: impl Into<String>) -> AppError {
-    AppError::Provider { provider: "updater".into(), message: m.into() }
+    AppError::Provider { provider: "updater".into(), message: m.into(), retryable: false }
 }
 fn build_updater(app: &AppHandle, state: &AppState) -> AppResult<Updater> {
     let proxy = state.settings.read().unwrap().proxy.clone();

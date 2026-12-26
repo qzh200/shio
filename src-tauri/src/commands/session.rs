@@ -30,20 +30,27 @@ pub struct TranslationTestOutput {
     pub text: String,
     pub detected_source: Option<String>,
 }
-pub async fn start_pipeline(app: &AppHandle, state: &AppState) -> AppResult<PipelineState> {
+pub async fn start_pipeline(app: &AppHandle, state: &AppState, resume: bool) -> AppResult<PipelineState> {
     let settings = state.settings.read().unwrap().clone();
-    let next = state.pipeline.start(&settings).await?;
+    let next = state.pipeline.start(&settings, resume).await?;
     if let Some(win) = app.get_webview_window("overlay") {
         let _ = win.show();
         crate::tray::refresh(app);
     }
     Ok(next)
 }
+fn prune_after_stop(state: &AppState) {
+    if let Err(err) = crate::commands::history::prune_with_settings(state) {
+        log::warn!("停止会话后按保留策略清理历史失败：{err}");
+    }
+}
 pub async fn toggle_pipeline_session(app: &AppHandle, state: &AppState) -> AppResult<PipelineState> {
     if state.pipeline.state().running {
-        state.pipeline.stop().await
+        let next = state.pipeline.stop().await?;
+        prune_after_stop(state);
+        Ok(next)
     } else {
-        start_pipeline(app, state).await
+        start_pipeline(app, state, false).await
     }
 }
 pub async fn toggle_pause_pipeline(state: &AppState) -> AppResult<PipelineState> {
@@ -51,6 +58,7 @@ pub async fn toggle_pause_pipeline(state: &AppState) -> AppResult<PipelineState>
     if !cur.running {
         return Ok(cur);
     }
+    // 重连中视为未暂停：切换会暂停（终止重连）而不是恢复。
     if cur.phase == PipelinePhase::Paused {
         state.pipeline.resume().await
     } else {
@@ -61,8 +69,14 @@ fn resolve_test_settings(state: &AppState, draft: Option<Settings>) -> Settings 
     resolve_draft_settings(state, draft)
 }
 #[tauri::command]
-pub async fn start_session(app: H, state: St<'_>) -> Res<PipelineState> {
-    start_pipeline(&app, &state).await
+pub async fn start_session(app: H, state: St<'_>, resume: bool) -> Res<PipelineState> {
+    start_pipeline(&app, &state, resume).await
+}
+#[tauri::command]
+pub async fn stop_session(state: St<'_>) -> Res<PipelineState> {
+    let next = state.pipeline.stop().await?;
+    prune_after_stop(&state);
+    Ok(next)
 }
 macro_rules! session_cmd {
     ($($name:ident => $m:ident),* $(,)?) => {
@@ -72,7 +86,7 @@ macro_rules! session_cmd {
         })*
     };
 }
-session_cmd!(stop_session => stop, pause_session => pause, resume_session => resume);
+session_cmd!(pause_session => pause, resume_session => resume);
 #[tauri::command]
 pub fn pipeline_state(state: St<'_>) -> Res<PipelineState> {
     Ok(state.pipeline.state())

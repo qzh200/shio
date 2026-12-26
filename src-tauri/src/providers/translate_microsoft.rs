@@ -42,3 +42,66 @@ impl TranslateProvider for MicrosoftTranslator {
         Ok(TranslateOutput { text: text.to_string(), detected_source })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::error::AppError;
+    use crate::domain::settings::ProxySettings;
+    use crate::providers::{http_client, TranslateRequest};
+    use serde_json::json;
+    use wiremock::matchers::{body_json, header, method, path, query_param, query_param_is_missing};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn client() -> reqwest::Client {
+        http_client(&ProxySettings::default()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn microsoft_sends_key_region_and_parses_translation() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/translate"))
+            .and(query_param("api-version", "3.0"))
+            .and(query_param("to", "zh-Hans"))
+            .and(query_param("from", "en"))
+            .and(header("Ocp-Apim-Subscription-Key", "ms-key"))
+            .and(header("Ocp-Apim-Subscription-Region", "eastasia"))
+            .and(body_json(json!([{"Text": "hello world"}])))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"detectedLanguage": {"language": "en", "score": 1.0}, "translations": [{"text": "你好世界", "to": "zh-Hans"}]}])))
+            .mount(&server)
+            .await;
+        let p = MicrosoftTranslator::with_endpoint(client(), server.uri(), "ms-key", "eastasia");
+        let out = p.translate(TranslateRequest { text: "hello world".into(), source: "en".into(), target: "zh-CN".into(), context: Vec::new() }).await.unwrap();
+        assert_eq!(out.text, "你好世界");
+        assert_eq!(out.detected_source.as_deref(), Some("en"));
+    }
+
+    #[tokio::test]
+    async fn microsoft_omits_from_when_source_auto() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/translate"))
+            .and(query_param("to", "zh-Hans"))
+            .and(query_param_is_missing("from"))
+            .and(header("Ocp-Apim-Subscription-Key", "ms-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"translations": [{"text": "你好世界", "to": "zh-Hans"}]}])))
+            .mount(&server)
+            .await;
+        let p = MicrosoftTranslator::with_endpoint(client(), server.uri(), "ms-key", "");
+        let out = p.translate(TranslateRequest { text: "hello world".into(), source: "auto".into(), target: "zh-CN".into(), context: Vec::new() }).await.unwrap();
+        assert_eq!(out.text, "你好世界");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0].headers.contains_key("ocp-apim-subscription-region"));
+    }
+
+    #[tokio::test]
+    async fn microsoft_maps_http_error_to_provider_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(401).set_body_string("unauthorized")).mount(&server).await;
+        let p = MicrosoftTranslator::with_endpoint(client(), server.uri(), "bad", "");
+        let err = p.translate(TranslateRequest { text: "hi".into(), source: "auto".into(), target: "zh-CN".into(), context: Vec::new() }).await.unwrap_err();
+        assert!(matches!(&err, AppError::Provider { provider, message, .. } if provider == "microsoft" && message.contains("401")));
+    }
+}

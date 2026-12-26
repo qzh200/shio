@@ -12,7 +12,7 @@ pub enum AppError {
     #[error("音频错误：{0}")]
     Audio(String),
     #[error("服务商 {provider} 错误：{message}")]
-    Provider { provider: String, message: String },
+    Provider { provider: String, message: String, retryable: bool },
     #[error("IO 错误：{0}")]
     Io(String),
     #[error("未找到：{0}")]
@@ -29,6 +29,9 @@ impl AppError {
             Self::Io(_) => "io",
             Self::NotFound(_) => "not_found",
         }
+    }
+    pub fn is_retryable(&self) -> bool {
+        matches!(self, Self::Provider { retryable: true, .. })
     }
     fn message(&self) -> String {
         match self {
@@ -63,5 +66,44 @@ impl From<serde_json::Error> for AppError {
 impl From<reqwest::Error> for AppError {
     fn from(err: reqwest::Error) -> Self {
         Self::Io(format!("网络请求失败：{err}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serializes_kind_and_message() {
+        let err = AppError::Validation("语言无效".into());
+        let value = serde_json::to_value(&err).unwrap();
+        assert_eq!(value["kind"], "validation");
+        assert_eq!(value["message"], "语言无效");
+
+        let err = AppError::Provider { provider: "google".into(), message: "HTTP 500".into(), retryable: true };
+        let value = serde_json::to_value(&err).unwrap();
+        assert_eq!(value["kind"], "provider");
+        assert_eq!(value["message"], "HTTP 500");
+
+        for (err, kind) in [
+            (AppError::Config("x".into()), "config"),
+            (AppError::Storage("x".into()), "storage"),
+            (AppError::Audio("x".into()), "audio"),
+            (AppError::Io("x".into()), "io"),
+            (AppError::NotFound("x".into()), "not_found"),
+        ] {
+            assert_eq!(serde_json::to_value(&err).unwrap()["kind"], kind);
+            assert!(!err.is_retryable());
+        }
+    }
+
+    #[test]
+    fn only_provider_errors_marked_retryable_are_retryable() {
+        let retryable = AppError::Provider { provider: "google".into(), message: "HTTP 429".into(), retryable: true };
+        let fatal = AppError::Provider { provider: "google".into(), message: "HTTP 400".into(), retryable: false };
+        assert!(retryable.is_retryable());
+        assert!(!fatal.is_retryable());
+        assert_eq!(retryable.to_string(), "服务商 google 错误：HTTP 429");
+        assert_eq!(AppError::NotFound("会话不存在：1".into()).to_string(), "未找到：会话不存在：1");
     }
 }

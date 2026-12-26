@@ -1,6 +1,6 @@
 use super::settings::{emit_changed, persist_settings};
 use crate::domain::error::{AppError, AppResult};
-use crate::domain::settings::{OverlaySettings, Settings};
+use crate::domain::settings::{OverlayPosition, OverlaySettings, Settings};
 use crate::state::AppState;
 use crate::storage::secrets;
 use std::sync::atomic::Ordering;
@@ -101,6 +101,18 @@ fn werr(err: tauri::Error) -> AppError {
 fn owin(app: &AppHandle) -> AppResult<WebviewWindow> {
     app.get_webview_window("overlay").ok_or(AppError::NotFound("悬浮窗不存在".into()))
 }
+fn monitor_key(m: &Monitor) -> String {
+    match m.name() {
+        Some(name) if !name.trim().is_empty() => name.clone(),
+        _ => {
+            let p = m.position();
+            format!("monitor-{}-{}", p.x, p.y)
+        }
+    }
+}
+fn overlay_monitor_key(win: &WebviewWindow) -> Option<String> {
+    win.current_monitor().ok().flatten().map(|m| monitor_key(&m))
+}
 pub fn apply_overlay_settings(app: &AppHandle, overlay: &OverlaySettings) {
     let Some(win) = app.get_webview_window("overlay") else {
         return;
@@ -109,7 +121,8 @@ pub fn apply_overlay_settings(app: &AppHandle, overlay: &OverlaySettings) {
     let _ = win.set_size(LogicalSize::new(w, h));
     let ms = win.available_monitors().unwrap_or_default();
     let areas: Vec<_> = ms.iter().filter_map(marea).collect();
-    let (ox, oy) = (overlay.x as f64, overlay.y as f64);
+    let saved = overlay_monitor_key(&win).and_then(|name| overlay.per_monitor_positions.get(&name).copied());
+    let (ox, oy) = saved.map_or((overlay.x as f64, overlay.y as f64), |p| (p.x as f64, p.y as f64));
     let (x, y) = clamp_overlay_position(ox, oy, w, h, &areas);
     let _ = win.set_position(LogicalPosition::new(x, y));
     let _ = win.set_ignore_cursor_events(overlay.click_through);
@@ -196,10 +209,14 @@ pub fn merge_live_overlay_window(app: &AppHandle, overlay: &mut OverlaySettings)
 }
 pub fn handle_overlay_moved(app: &AppHandle, state: &AppState, pos: PPos, scale: f64) {
     let (x, y) = logical_overlay_position(pos, scale);
+    let monitor = app.get_webview_window("overlay").and_then(|win| overlay_monitor_key(&win));
     let generation = {
         let _write = state.settings_write.lock().unwrap();
         let mut s = state.settings.write().unwrap();
         (s.overlay.x, s.overlay.y) = (x, y);
+        if let Some(name) = monitor {
+            s.overlay.per_monitor_positions.insert(name, OverlayPosition { x, y });
+        }
         drop(s);
         state.overlay_move_generation.fetch_add(1, Ordering::SeqCst) + 1
     };
@@ -333,17 +350,32 @@ pub fn toggle_overlay_show_original(app: H) -> Res<Settings> {
     upd(&app, &state, |o| o.show_original = next)
 }
 #[tauri::command]
+pub fn toggle_overlay_show_translation(app: H) -> Res<Settings> {
+    let state = app.state::<AppState>();
+    let next = !state.settings.read().unwrap().overlay.show_translation;
+    upd(&app, &state, |o| o.show_translation = next)
+}
+#[tauri::command]
 pub fn set_overlay_preset(app: H, state: St<'_>, preset: Str) -> Res<Settings> {
     let preset = OverlayPreset::parse(&preset)?;
     let (w, h) = {
         let s = state.settings.read().unwrap();
         (s.overlay.width as f64, s.overlay.height as f64)
     };
-    let Some(area) = app.get_webview_window("overlay").and_then(|win| win_area!(win)) else {
+    let Some(win) = app.get_webview_window("overlay") else {
+        return Ok(secrets::redact(&state.settings.read().unwrap()));
+    };
+    let Some(area) = win_area!(win) else {
         return Ok(secrets::redact(&state.settings.read().unwrap()));
     };
     let (x, y) = preset_overlay_position(preset, w, h, area);
-    upd(&app, &state, |o| (o.x, o.y) = (x, y))
+    let monitor = overlay_monitor_key(&win);
+    upd(&app, &state, |o| {
+        (o.x, o.y) = (x, y);
+        if let Some(name) = monitor {
+            o.per_monitor_positions.insert(name, OverlayPosition { x, y });
+        }
+    })
 }
 #[tauri::command]
 pub fn show_overlay(app: H) -> Res<()> {
@@ -383,5 +415,82 @@ pub fn set_overlay_click_through(app: H, state: St<'_>, enabled: bool) -> Res<Se
 }
 #[tauri::command]
 pub fn reset_overlay_position(app: H, state: St<'_>) -> Res<Settings> {
-    upd(&app, &state, |o| (o.x, o.y) = (POS, POS))
+    upd(&app, &state, |o| {
+        o.per_monitor_positions.clear();
+        (o.x, o.y) = (POS, POS);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn single_monitor() -> Vec<MonitorArea> {
+        vec![MonitorArea { x: 0.0, y: 0.0, width: 1920.0, height: 1040.0 }]
+    }
+
+    #[test]
+    fn preset_parse_accepts_known_positions_and_rejects_unknown() {
+        assert_eq!(OverlayPreset::parse("top-center").unwrap(), OverlayPreset::TopCenter);
+        assert_eq!(OverlayPreset::parse("bottom-center").unwrap(), OverlayPreset::BottomCenter);
+        assert_eq!(OverlayPreset::parse("top-right").unwrap(), OverlayPreset::TopRight);
+        assert!(matches!(OverlayPreset::parse("middle"), Err(AppError::Validation(_))));
+    }
+
+    #[test]
+    fn clamp_keeps_inside_work_area_unchanged() {
+        assert_eq!(clamp_overlay_position(300.0, 200.0, 760.0, 260.0, &single_monitor()), (300.0, 200.0));
+    }
+
+    #[test]
+    fn clamp_keeps_minimum_visible_margin_on_single_monitor() {
+        let monitor = single_monitor();
+        assert_eq!(clamp_overlay_position(5000.0, 5000.0, 760.0, 260.0, &monitor), (1920.0 - 80.0, 1040.0 - 40.0));
+        assert_eq!(clamp_overlay_position(-5000.0, -5000.0, 760.0, 260.0, &monitor), (-(760.0 - 80.0), -(260.0 - 40.0)));
+    }
+
+    #[test]
+    fn clamp_picks_monitor_containing_point_in_multi_monitor_setup() {
+        let monitors = vec![
+            MonitorArea { x: -1920.0, y: 0.0, width: 1920.0, height: 1040.0 },
+            MonitorArea { x: 0.0, y: 0.0, width: 1920.0, height: 1040.0 },
+            MonitorArea { x: 1920.0, y: 0.0, width: 2560.0, height: 1400.0 },
+        ];
+        assert_eq!(clamp_overlay_position(2500.0, 500.0, 760.0, 260.0, &monitors), (2500.0, 500.0));
+        assert_eq!(clamp_overlay_position(9999.0, 9999.0, 760.0, 260.0, &monitors), (1920.0 + 2560.0 - 80.0, 1400.0 - 40.0));
+        assert_eq!(clamp_overlay_position(-1500.0, 100.0, 760.0, 260.0, &monitors), (-1500.0, 100.0));
+        assert_eq!(clamp_overlay_position(2000.0, -500.0, 760.0, 260.0, &monitors), (2000.0, -220.0));
+    }
+
+    #[test]
+    fn clamp_without_monitors_or_window_larger_than_screen() {
+        assert_eq!(clamp_overlay_position(10.0, 20.0, 760.0, 260.0, &[]), (10.0, 20.0));
+        let small = vec![MonitorArea { x: 0.0, y: 0.0, width: 600.0, height: 200.0 }];
+        assert_eq!(clamp_overlay_position(400.0, 100.0, 760.0, 260.0, &small), (400.0, 100.0));
+        let (x, _) = clamp_overlay_position(5000.0, 0.0, 760.0, 260.0, &small);
+        assert!(x <= 600.0 - 80.0 + 1e-6);
+        let (_, y) = clamp_overlay_position(0.0, 5000.0, 760.0, 260.0, &small);
+        assert!(y <= 200.0 - 40.0 + 1e-6);
+    }
+
+    #[test]
+    fn logical_position_converts_with_scale_factor() {
+        assert_eq!(logical_overlay_position(PhysicalPosition::new(300, 150), 1.5), (200, 100));
+        assert_eq!(logical_overlay_position(PhysicalPosition::new(300, 150), 1.0), (300, 150));
+        assert_eq!(logical_overlay_position(PhysicalPosition::new(10, 20), 0.0), (10, 20));
+    }
+
+    #[test]
+    fn preset_positions_use_work_area_with_24px_margin() {
+        let area = MonitorArea { x: 0.0, y: 0.0, width: 1920.0, height: 1040.0 };
+        assert_eq!(preset_overlay_position(OverlayPreset::TopCenter, 760.0, 260.0, area), (580, 24));
+        assert_eq!(preset_overlay_position(OverlayPreset::BottomCenter, 760.0, 260.0, area), (580, 756));
+        assert_eq!(preset_overlay_position(OverlayPreset::TopRight, 760.0, 260.0, area), (1136, 24));
+        let left = MonitorArea { x: -1920.0, y: 0.0, width: 1920.0, height: 1040.0 };
+        assert_eq!(preset_overlay_position(OverlayPreset::BottomCenter, 760.0, 260.0, left), (-1340, 756));
+        assert_eq!(preset_overlay_position(OverlayPreset::TopRight, 760.0, 260.0, left), (-784, 24));
+        let tiny = MonitorArea { x: 0.0, y: 0.0, width: 500.0, height: 200.0 };
+        assert_eq!(preset_overlay_position(OverlayPreset::TopCenter, 760.0, 260.0, tiny), (24, 24));
+        assert_eq!(preset_overlay_position(OverlayPreset::BottomCenter, 760.0, 260.0, tiny), (24, 24));
+    }
 }

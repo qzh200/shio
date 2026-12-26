@@ -1,3 +1,4 @@
+use aws_lc_sqlcipher as _;
 pub mod audio;
 pub mod commands;
 pub mod domain;
@@ -6,6 +7,7 @@ pub mod notifications;
 pub mod paths;
 pub mod pipeline;
 pub mod providers;
+pub mod runtime_stats;
 pub mod shortcuts;
 pub mod state;
 pub mod storage;
@@ -13,8 +15,9 @@ pub mod tray;
 use crate::commands::{adopt_main_window_size, apply_overlay_settings, handle_overlay_moved, handle_overlay_resized};
 use crate::domain::settings::CloseBehavior;
 use crate::frontend_events::{
-    AudioLevelPayload, PipelineErrorPayload, EVENT_AUDIO_LEVEL, EVENT_PIPELINE_ERROR,
-    EVENT_PIPELINE_STATE, EVENT_SUBTITLE, EVENT_SUBTITLE_INTERIM,
+    AudioLevelPayload, PipelineDroppedPayload, PipelineErrorPayload, RetranslateProgressPayload,
+    EVENT_AUDIO_LEVEL, EVENT_PIPELINE_DROPPED, EVENT_PIPELINE_ERROR, EVENT_PIPELINE_STATE,
+    EVENT_RETRANSLATE_PROGRESS, EVENT_SUBTITLE, EVENT_SUBTITLE_INTERIM,
 };
 use crate::pipeline::{EventSink, PipelineEvent};
 use crate::state::AppState;
@@ -80,7 +83,28 @@ fn show_main(app: &AppHandle) {
         let _ = w.set_focus();
     }
 }
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let dir = paths::log_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let line = format!(
+            "[{}] {info}\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+        );
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("shio-panic.log"))
+        {
+            let _ = file.write_all(line.as_bytes());
+        }
+        default_hook(info);
+    }));
+}
 pub fn run() {
+    install_panic_hook();
     tauri::Builder::default()
         .plugin(build_log_plugin())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
@@ -120,6 +144,16 @@ pub fn run() {
                         EVENT_PIPELINE_ERROR,
                         PipelineErrorPayload { phase, message },
                     ),
+                    PipelineEvent::Dropped { session_id, dropped } => sink_handle.emit(
+                        EVENT_PIPELINE_DROPPED,
+                        PipelineDroppedPayload { session_id, dropped },
+                    ),
+                    PipelineEvent::RetranslateProgress { session_id, done, total } => {
+                        sink_handle.emit(
+                            EVENT_RETRANSLATE_PROGRESS,
+                            RetranslateProgressPayload { session_id, done, total },
+                        )
+                    }
                 };
                 if let Err(err) = result {
                     log::warn!("发送前端事件失败：{err}");
@@ -174,13 +208,17 @@ pub fn run() {
         .invoke_handler(app_commands![
             get_settings patch_settings reset_settings reset_settings_section secret_status clear_api_key
             shortcut_status export_diagnostics check_update install_update list_audio_devices
-            start_session stop_session pause_session resume_session pipeline_state list_sessions
-            session_segments retranslate_segment delete_session clear_history search_history
-            rename_session export_session set_session_favorite delete_segment show_overlay hide_overlay
-            toggle_overlay toggle_overlay_show_original set_overlay_preset show_main_window
-            set_overlay_click_through reset_overlay_position test_asr test_translation list_whisper_models
-            download_whisper_model delete_whisper_model engine_readiness open_data_dir open_logs_dir
-            data_stats app_info
+            list_audio_processes start_session stop_session pause_session resume_session pipeline_state
+            list_sessions_page session_segments retranslate_segment retranslate_session delete_session
+            clear_history search_history rename_session export_session export_library set_session_favorite
+            delete_segment usage_stats session_diagnostics prune_history backup_data restore_backup
+            session_audio_path last_open_session end_open_session set_history_encryption show_overlay
+            hide_overlay toggle_overlay toggle_overlay_show_original toggle_overlay_show_translation
+            set_overlay_preset show_main_window set_overlay_click_through reset_overlay_position test_asr
+            test_translation list_speech_models download_speech_model delete_speech_model benchmark_asr
+            engine_readiness open_data_dir open_logs_dir data_stats app_info import_glossary
+            export_glossary clear_translation_cache detect_docker runtime_stats notify_user
+            toggle_mic_mute apply_scene_preset cycle_scene_preset cycle_target_language
         ])
         .run(tauri::generate_context!())
         .expect("error while running Shio");

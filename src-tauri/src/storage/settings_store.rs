@@ -44,3 +44,64 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     name.push(suffix);
     PathBuf::from(name)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::error::AppError;
+    use crate::domain::settings::{AudioSourceKind, Settings};
+
+    #[test]
+    fn load_missing_returns_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        assert_eq!(store.load(), Settings::default());
+    }
+
+    #[test]
+    fn save_then_load_roundtrips_and_creates_parent_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(dir.path().join("nested").join("settings.json"));
+        let mut settings = Settings::default();
+        settings.audio.source = AudioSourceKind::Mix;
+        settings.audio.queue_capacity = 16;
+        settings.translation.target_language = "ja".into();
+        store.save(&settings).unwrap();
+        assert_eq!(store.load(), settings);
+        assert!(!dir.path().join("nested").join("settings.json.tmp").exists());
+    }
+
+    #[test]
+    fn save_rejects_invalid_settings_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let mut settings = Settings::default();
+        settings.overlay.opacity = 0.1;
+        let err = store.save(&settings).unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)));
+        assert!(!dir.path().join("settings.json").exists());
+    }
+
+    #[test]
+    fn corrupt_file_is_backed_up_and_defaults_returned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        let store = SettingsStore::new(path.clone());
+        assert_eq!(store.load(), Settings::default());
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_to_string(dir.path().join("settings.json.bak")).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn legacy_json_loads_with_defaults_for_new_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"audio":{"source":"microphone"},"general":{"theme":"dark"}}"#).unwrap();
+        let loaded = SettingsStore::new(path).load();
+        assert_eq!(loaded.audio.source, AudioSourceKind::Microphone);
+        assert_eq!(loaded.audio.queue_capacity, 8);
+        assert_eq!(loaded.general.theme, crate::domain::settings::ThemeMode::Dark);
+        assert_eq!(loaded.general.shortcuts, Default::default());
+    }
+}

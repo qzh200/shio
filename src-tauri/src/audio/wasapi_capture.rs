@@ -1,15 +1,15 @@
 //! Windows WASAPI 音频采集：系统回环与麦克风。
-use crate::audio::pcm::{bytes_to_mono_f32, resample_linear, TARGET_SAMPLE_RATE};
+use crate::audio::pcm::{bytes_to_mono_f32, resample, TARGET_SAMPLE_RATE};
 use crate::audio::{AudioDeviceInfo, AudioSource};
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::AudioSourceKind;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wasapi::{AudioCaptureClient, AudioClient, DeviceEnumerator, Direction, Handle, SampleType, StreamMode, WaveFormat};
-fn wasapi_err(context: &str, err: impl std::fmt::Display) -> AppError {
+pub(crate) fn wasapi_err(context: &str, err: impl std::fmt::Display) -> AppError {
     AppError::Audio(format!("{context}：{err}"))
 }
-trait WasapiResult<T> {
+pub(crate) trait WasapiResult<T> {
     fn ctx(self, context: &str) -> AppResult<T>;
 }
 impl<T, E: std::fmt::Display> WasapiResult<T> for Result<T, E> {
@@ -21,7 +21,7 @@ thread_local! {
     static COM_INITIALIZED: Cell<bool> = const { Cell::new(false) };
 }
 const EVENT_TIMEOUT_MS: u32 = 200;
-fn ensure_mta() -> AppResult<()> {
+pub(crate) fn ensure_mta() -> AppResult<()> {
     COM_INITIALIZED.with(|initialized| {
         if initialized.get() {
             return Ok(());
@@ -33,16 +33,16 @@ fn ensure_mta() -> AppResult<()> {
 }
 fn direction_for(kind: AudioSourceKind) -> Direction {
     match kind {
-        AudioSourceKind::Loopback => Direction::Render,
+        AudioSourceKind::Loopback | AudioSourceKind::Mix | AudioSourceKind::Process => Direction::Render,
         AudioSourceKind::Microphone => Direction::Capture,
     }
 }
-struct CaptureFormat {
-    sample_rate: u32,
-    channels: u16,
-    bits_per_sample: u16,
-    is_float: bool,
-    block_align: usize,
+pub(crate) struct CaptureFormat {
+    pub(crate) sample_rate: u32,
+    pub(crate) channels: u16,
+    pub(crate) bits_per_sample: u16,
+    pub(crate) is_float: bool,
+    pub(crate) block_align: usize,
 }
 impl CaptureFormat {
     fn from_wave_format(format: &WaveFormat) -> AppResult<Self> {
@@ -92,13 +92,18 @@ pub fn open_wasapi_source(kind: AudioSourceKind, device_id: Option<&str>) -> App
     client.start_stream().ctx("无法启动音频采集流")?;
     Ok(Box::new(WasapiSource { client, capture, event, format, buffer: Vec::new(), stopped: AtomicBool::new(false) }))
 }
-struct WasapiSource {
+pub(crate) struct WasapiSource {
     client: AudioClient,
     capture: AudioCaptureClient,
     event: Handle,
     format: CaptureFormat,
     buffer: Vec<u8>,
     stopped: AtomicBool,
+}
+impl WasapiSource {
+    pub(crate) fn from_parts(client: AudioClient, capture: AudioCaptureClient, event: Handle, format: CaptureFormat) -> Self {
+        Self { client, capture, event, format, buffer: Vec::new(), stopped: AtomicBool::new(false) }
+    }
 }
 unsafe impl Send for WasapiSource {}
 impl AudioSource for WasapiSource {
@@ -138,7 +143,7 @@ impl AudioSource for WasapiSource {
         let f = &self.format;
         let (rate, ch, bits, flt) = (f.sample_rate, f.channels, f.bits_per_sample, f.is_float);
         let mono = bytes_to_mono_f32(&pcm, rate, ch, bits, flt)?;
-        Ok(Some(resample_linear(&mono, rate, TARGET_SAMPLE_RATE)))
+        Ok(Some(resample(&mono, rate, TARGET_SAMPLE_RATE)))
     }
     fn stop(&mut self) {
         self.stopped.store(true, Ordering::SeqCst);

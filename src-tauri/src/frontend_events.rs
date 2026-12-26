@@ -9,6 +9,21 @@ pub const EVENT_SETTINGS_CHANGED: &str = "settings-changed";
 pub const EVENT_MODEL_DOWNLOAD: &str = "model-download";
 pub const EVENT_UPDATE_PROGRESS: &str = "update-progress";
 pub const EVENT_NAVIGATE: &str = "navigate";
+pub const EVENT_PIPELINE_DROPPED: &str = "pipeline-dropped";
+pub const EVENT_RETRANSLATE_PROGRESS: &str = "retranslate-progress";
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineDroppedPayload {
+    pub session_id: i64,
+    pub dropped: u64,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetranslateProgressPayload {
+    pub session_id: i64,
+    pub done: u32,
+    pub total: u32,
+}
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PipelineErrorPayload {

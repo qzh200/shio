@@ -23,3 +23,6 @@ pub fn log_dir() -> PathBuf {
 pub fn log_path() -> PathBuf {
     log_dir().join("shio.log")
 }
+pub fn audio_dir() -> PathBuf {
+    data_dir().join("audio")
+}

@@ -10,6 +10,23 @@ pub const ACCOUNT_TRANSLATION_DEEPL: &str = "translation.deepl.apiKey";
 pub const ACCOUNT_TRANSLATION_MICROSOFT: &str = "translation.microsoft.apiKey";
 pub const ACCOUNT_TRANSLATION_LLM: &str = "translation.llm.apiKey";
 pub const ACCOUNT_TRANSLATION_LIBRETRANSLATE: &str = "translation.libretranslate.apiKey";
+pub const ACCOUNT_DB_KEY: &str = "db_key";
+/// 读取历史库加密密钥（64 位十六进制原始密钥）；不存在或为空时返回 `None`。
+pub fn db_key(store: &dyn SecretStore) -> AppResult<Option<String>> {
+    Ok(store.get(ACCOUNT_DB_KEY)?.map(|key| key.trim().to_string()).filter(|key| !key.is_empty()))
+}
+/// 生成 32 字节随机密钥并编码为 64 位十六进制字符串（SQLCipher 原始密钥）。
+pub fn generate_db_key() -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut bytes = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut bytes);
+    let mut out = String::with_capacity(64);
+    for byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
 pub trait SecretStore: Send + Sync {
     fn get(&self, account: &str) -> AppResult<Option<String>>;
     fn set(&self, account: &str, value: &str) -> AppResult<()>;
