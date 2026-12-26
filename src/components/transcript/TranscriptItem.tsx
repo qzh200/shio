@@ -16,7 +16,6 @@ export function TranscriptItem({ segment, highlight = false, onCopy, onRetry, re
   const { t } = useI18n();
   const reducedMotion = useReducedMotion() ?? false;
   const failed = segment.translated === null;
-  const duplicateOriginal = !failed && segment.translated !== null && segment.translated.trim() === segment.original.trim();
   const showDirection = Boolean(segment.detectedLang && segment.targetLang && segment.detectedLang.toLowerCase() !== segment.targetLang.toLowerCase());
   const hasMeta = (showLang && segment.detectedLang) || segment.speaker || showDirection || failed;
   return <motion.li ref={measureRef} data-segment-id={segment.id} data-index={virtualIndex} data-highlighted={highlight ? "true" : undefined} style={style}
@@ -49,7 +48,7 @@ export function TranscriptItem({ segment, highlight = false, onCopy, onRetry, re
         ) : null}
         {failed ? <p className="text-[13px] leading-relaxed text-destructive-text">{t("翻译未完成，已保留识别原文。")}</p> : <p className="text-[15px] font-medium leading-relaxed tracking-[-0.01em] text-ink">{segment.translated}</p>}
         {!failed && segment.translatedSecondary ? <p data-testid="transcript-translated-secondary" className="text-[13px] leading-relaxed text-ink-muted">{segment.translatedSecondary}</p> : null}
-        {duplicateOriginal ? null : <p className={cn("text-[12.5px] leading-relaxed", failed ? "text-ink/80" : "text-ink-muted")}>{segment.original}</p>}
+        <p className={cn("text-[12.5px] leading-relaxed", failed ? "text-ink/80" : "text-ink-muted")}>{segment.original}</p>
       </div>
   </motion.li>;
 }

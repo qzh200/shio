@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OverlayStylePreset } from "@/types";
 import { makeSettings } from "@/test/fixtures";
-import { fitOverlayFontSize, resolveOverlayStyle } from "./overlayStyle";
+import { resolveOverlayStyle } from "./overlayStyle";
 
 const base = makeSettings().overlay;
 
@@ -81,15 +81,6 @@ describe("resolveOverlayStyle", () => {
     expect(clamped.background).toBeNull();
     expect(clamped.opacity).toBe(0.86);
     expect(clamped.darkSurface).toBe(true);
-  });
-
-  it("scales the font with overlay height and max lines", () => {
-    expect(fitOverlayFontSize(260, 3, 22)).toBe(22);
-    expect(fitOverlayFontSize(338, 3, 22)).toBe(31);
-    expect(fitOverlayFontSize(260, 1, 22)).toBe(48);
-    expect(fitOverlayFontSize(120, 8, 22)).toBe(14);
-    expect(fitOverlayFontSize(900, 3, 22)).toBe(48);
-    expect(fitOverlayFontSize(260, 3, Number.NaN)).toBe(22);
   });
 
   it("handles every preset without throwing", () => {

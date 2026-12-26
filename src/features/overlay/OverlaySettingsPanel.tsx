@@ -14,7 +14,7 @@ const COLOR_DEFAULTS: Record<ResolvedTheme, { background: string; text: string }
 };
 const APPEARANCE_DEFAULTS: Partial<OverlaySettings> = {
   opacity: 0.86, fontSize: 22, maxLines: 3, showOriginal: true, contrast: "normal", backgroundColor: "", textColor: "",
-  showTranslation: true, fontFamily: "", stylePreset: "classic", highlightTerms: false, speakerLabels: true, directionLabels: false,
+  showTranslation: true, autoFont: false, fontFamily: "", stylePreset: "classic", highlightTerms: false, speakerLabels: true, directionLabels: false,
 };
 const STYLE_PRESET_OPTIONS: ReadonlyArray<{ value: OverlayStylePreset; label: string }> = [
   { value: "classic", label: "经典" },
@@ -114,6 +114,7 @@ export function OverlaySettingsPanel({ settings, theme, onPatch, onClose }: Over
     { id: "speaker-labels", label: t("说话人标签"), checked: settings.speakerLabels, onChange: (speakerLabels) => onPatch({ speakerLabels }) },
     { id: "direction-labels", label: t("方向标签"), checked: settings.directionLabels, onChange: (directionLabels) => onPatch({ directionLabels }) },
     { id: "highlight-terms", label: t("关键词高亮"), checked: settings.highlightTerms, onChange: (highlightTerms) => onPatch({ highlightTerms }) },
+    { id: "auto-font", label: t("自动字号"), checked: settings.autoFont, onChange: (autoFont) => onPatch({ autoFont }) },
     { id: "contrast-high", label: t("高对比"), checked: settings.contrast === "high", disabled: styleLocked, onChange: (high) => onPatch({ contrast: high ? "high" : "normal" }) },
     { id: "locked", label: t("锁定位置"), checked: settings.locked, onChange: (locked) => onPatch({ locked }) },
   ];
@@ -155,7 +156,7 @@ export function OverlaySettingsPanel({ settings, theme, onPatch, onClose }: Over
       ) : null}
       <div className="grid shrink-0 gap-x-5 gap-y-2 sm:grid-cols-3">
         <CompactSlider label={t("不透明度")} value={settings.opacity} min={0.2} max={1} step={0.01} decimals={2} disabled={styleLocked} onCommit={(opacity) => onPatch({ opacity })} />
-        <CompactSlider label={t("字号")} value={settings.fontSize} min={14} max={48} step={1} unit="px" onCommit={(fontSize) => onPatch({ fontSize })} />
+        <CompactSlider label={t("字号")} value={settings.fontSize} min={14} max={48} step={1} unit="px" disabled={settings.autoFont} onCommit={(fontSize) => onPatch({ fontSize })} />
         <CompactSlider label={t("最大行数")} value={settings.maxLines} min={1} max={8} step={1} unit={t("行")} onCommit={(maxLines) => onPatch({ maxLines })} />
       </div>
       {styleLocked ? <p className="shrink-0 text-[11px] leading-relaxed text-ink-faint">{t("该预设使用固定的颜色与透明度，切换到自定义可调整。")}</p> : null}

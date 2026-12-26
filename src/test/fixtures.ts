@@ -59,6 +59,7 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
       backgroundColor: "",
       textColor: "",
       showTranslation: true,
+      autoFont: false,
       fontFamily: "",
       stylePreset: "classic",
       highlightTerms: false,
