@@ -3,12 +3,15 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { PipelineProvider } from "@/features/live/usePipeline";
 import { toggleOverlay } from "@/lib/api/overlay";
 import { downloadWhisperModel, listWhisperModels } from "@/lib/api/providers";
 import {
   appInfo,
   getPipelineState,
   listAudioDevices,
+  startSession,
+  stopSession,
   testAsr,
   testTranslation,
 } from "@/lib/api/session";
@@ -27,10 +30,15 @@ const eventMocks = vi.hoisted(() => ({
   handlers: {} as {
     settingsChanged?: (payload: Settings) => void;
     modelDownload?: (payload: ModelDownloadPayload) => void;
+    pipelineState?: (payload: PipelineState) => void;
   },
   unlisten: {
     settingsChanged: vi.fn(),
     modelDownload: vi.fn(),
+    subtitle: vi.fn(),
+    pipelineState: vi.fn(),
+    pipelineError: vi.fn(),
+    audioLevel: vi.fn(),
   },
 }));
 
@@ -43,6 +51,13 @@ vi.mock("@/lib/api/events", () => ({
     eventMocks.handlers.modelDownload = cb;
     return Promise.resolve(eventMocks.unlisten.modelDownload);
   }),
+  onSubtitle: vi.fn(() => Promise.resolve(eventMocks.unlisten.subtitle)),
+  onPipelineState: vi.fn((cb: (payload: PipelineState) => void) => {
+    eventMocks.handlers.pipelineState = cb;
+    return Promise.resolve(eventMocks.unlisten.pipelineState);
+  }),
+  onPipelineError: vi.fn(() => Promise.resolve(eventMocks.unlisten.pipelineError)),
+  onAudioLevel: vi.fn(() => Promise.resolve(eventMocks.unlisten.audioLevel)),
 }));
 
 vi.mock("@/lib/api/settings", () => ({
@@ -54,6 +69,8 @@ vi.mock("@/lib/api/settings", () => ({
 vi.mock("@/lib/api/session", () => ({
   listAudioDevices: vi.fn(),
   getPipelineState: vi.fn(),
+  startSession: vi.fn(),
+  stopSession: vi.fn(),
   testAsr: vi.fn(),
   testTranslation: vi.fn(),
   appInfo: vi.fn(),
@@ -177,7 +194,9 @@ function renderPage() {
   return render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <SettingsPage />
+        <PipelineProvider>
+          <SettingsPage />
+        </PipelineProvider>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -197,6 +216,7 @@ async function renderReady() {
   await waitFor(() => {
     expect(eventMocks.handlers.settingsChanged).toBeTypeOf("function");
     expect(eventMocks.handlers.modelDownload).toBeTypeOf("function");
+    expect(eventMocks.handlers.pipelineState).toBeTypeOf("function");
   });
   return view;
 }
@@ -208,6 +228,7 @@ function translationRegion() {
 beforeEach(() => {
   eventMocks.handlers.settingsChanged = undefined;
   eventMocks.handlers.modelDownload = undefined;
+  eventMocks.handlers.pipelineState = undefined;
   for (const fn of Object.values(eventMocks.unlisten)) fn.mockClear();
 
   vi.mocked(getSettings).mockReset().mockResolvedValue(cloneSettings());
@@ -219,6 +240,8 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(async (kind) => DEVICES[kind]);
   vi.mocked(getPipelineState).mockReset().mockResolvedValue(IDLE_STATE);
+  vi.mocked(startSession).mockReset().mockResolvedValue(RUNNING_STATE);
+  vi.mocked(stopSession).mockReset().mockResolvedValue(IDLE_STATE);
   vi.mocked(testAsr)
     .mockReset()
     .mockResolvedValue({ text: "hello world", detectedLanguage: "en" });
@@ -313,11 +336,39 @@ test("save sends updated provider and target language", async () => {
   );
 });
 
-test("shows notice when session is running", async () => {
+test("shows notice when session is running and follows pipeline-state events", async () => {
   vi.mocked(getPipelineState).mockResolvedValue(RUNNING_STATE);
   await renderReady();
 
+  await waitFor(() => expect(screen.getByText(RUNNING_NOTICE)).toBeInTheDocument());
+  // 初始状态由共享 PipelineProvider 同步一次，SettingsPage 不再额外调用 pipeline_state。
+  expect(getPipelineState).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    eventMocks.handlers.pipelineState?.(IDLE_STATE);
+  });
+  expect(screen.queryByText(RUNNING_NOTICE)).not.toBeInTheDocument();
+
+  await act(async () => {
+    eventMocks.handlers.pipelineState?.(RUNNING_STATE);
+  });
   expect(screen.getByText(RUNNING_NOTICE)).toBeInTheDocument();
+});
+
+test("renders settings when initial pipeline_state sync fails", async () => {
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.mocked(getPipelineState).mockRejectedValueOnce({ kind: "io", message: "状态读取失败" });
+  try {
+    await renderReady();
+
+    expect(screen.getByRole("button", { name: "保存设置" })).toBeEnabled();
+    expect(screen.queryByText(RUNNING_NOTICE)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(getPipelineState).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalled();
+  } finally {
+    consoleError.mockRestore();
+  }
 });
 
 test("save validation error surfaces message", async () => {
@@ -525,5 +576,29 @@ test("test asr button shows recognized text", async () => {
   await waitFor(() =>
     expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("nice to meet you")),
   );
+});
+
+test("switching asr provider clears previous test result", async () => {
+  await renderReady();
+  vi.mocked(testAsr)
+    .mockResolvedValueOnce({ text: "nice to meet you", detectedLanguage: "en" })
+    .mockRejectedValueOnce({ kind: "provider", message: "openai: HTTP 401" });
+  const user = userEvent.setup();
+  const asrRegion = () => screen.getByRole("region", { name: "语音识别" });
+
+  await user.click(screen.getByRole("button", { name: "测试识别" }));
+  expect(await screen.findByText("nice to meet you")).toBeInTheDocument();
+
+  await user.click(within(asrRegion()).getByRole("button", { name: "OpenAI 兼容" }));
+  expect(screen.queryByText("nice to meet you")).not.toBeInTheDocument();
+  expect(screen.queryByText(/识别结果/)).not.toBeInTheDocument();
+  expect(within(asrRegion()).queryByRole("alert")).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "测试识别" }));
+  expect(await within(asrRegion()).findByText(/openai: HTTP 401/)).toBeInTheDocument();
+
+  await user.click(within(asrRegion()).getByRole("button", { name: "本地 Whisper" }));
+  expect(within(asrRegion()).queryByText(/openai: HTTP 401/)).not.toBeInTheDocument();
+  expect(within(asrRegion()).queryByRole("alert")).not.toBeInTheDocument();
 });
 

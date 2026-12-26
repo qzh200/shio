@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
 import {
   Cpu,
   Info,
@@ -16,7 +15,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { toErrorMessage } from "@/lib/api/errors";
-import { getPipelineState } from "@/lib/api/session";
+import { usePipeline } from "@/features/live/usePipeline";
 import { TiltCard } from "@/components/glass/TiltCard";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -107,12 +106,8 @@ export function SettingsPage() {
     save,
     reset,
   } = useSettings();
-  const stateQuery = useQuery({
-    queryKey: ["pipeline-state"],
-    queryFn: getPipelineState,
-    staleTime: 0,
-  });
-  const running = stateQuery.data?.running ?? false;
+  const { state: pipelineState } = usePipeline();
+  const running = pipelineState.running;
 
   if (!draft) {
     if (isError) {

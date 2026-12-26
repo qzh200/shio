@@ -30,6 +30,13 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
   const [result, setResult] = useState<AsrOutput | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
 
+  const handleProviderChange = (provider: AsrProviderKind) => {
+    if (provider === value.provider) return;
+    onChange({ ...value, provider });
+    setResult(null);
+    setFailure(null);
+  };
+
   const handleTest = async () => {
     if (testing) return;
     setTesting(true);
@@ -71,9 +78,7 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
                 key={option.value}
                 type="button"
                 aria-pressed={active}
-                onClick={() => {
-                  if (!active) onChange({ ...value, provider: option.value });
-                }}
+                onClick={() => handleProviderChange(option.value)}
                 className={cn(
                   "inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
                   active
