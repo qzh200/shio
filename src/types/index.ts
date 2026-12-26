@@ -127,6 +127,66 @@ export interface Settings {
   general: GeneralSettings;
 }
 
+/** 局部设置补丁：仅包含需要修改的字段；`patch_settings` 在后端深度合并。 */
+export interface SettingsPatch {
+  audio?: Partial<AudioSettings>;
+  asr?: {
+    provider?: AsrProviderKind;
+    openai?: Partial<OpenAiAsrConfig>;
+    local?: Partial<LocalWhisperConfig>;
+  };
+  translation?: {
+    provider?: TranslationProviderKind;
+    sourceLanguage?: string;
+    targetLanguage?: string;
+    glossary?: string;
+    deepl?: Partial<DeepLConfig>;
+    microsoft?: Partial<MicrosoftConfig>;
+    llm?: Partial<LlmConfig>;
+    libretranslate?: Partial<LibreTranslateConfig>;
+  };
+  overlay?: Partial<OverlaySettings>;
+  general?: {
+    theme?: ThemeMode;
+    shortcuts?: Partial<ShortcutSettings>;
+    closeBehavior?: CloseBehavior;
+    launchAtLogin?: boolean;
+    mainWindowWidth?: number;
+    mainWindowHeight?: number;
+    onboarded?: boolean;
+    trayHintShown?: boolean;
+  };
+}
+
+/** 各服务商 API Key 是否已在系统凭据库配置（明文永不回传前端）。 */
+export interface SecretStatus {
+  asrOpenai: boolean;
+  translationDeepl: boolean;
+  translationMicrosoft: boolean;
+  translationLlm: boolean;
+  translationLibretranslate: boolean;
+}
+
+export type ApiKeyField = keyof SecretStatus;
+
+/** 可分节恢复默认的设置分区。 */
+export type SettingsResetSection =
+  | "audio"
+  | "asr"
+  | "translation"
+  | "overlay"
+  | "appearance"
+  | "shortcuts";
+
+/** 数据目录占用与历史库统计（「关于与数据」分区）。 */
+export interface DataStats {
+  dbSizeBytes: number;
+  modelSizeBytes: number;
+  modelsDownloaded: number;
+  sessionCount: number;
+  segmentCount: number;
+}
+
 export interface SubtitleSegment {
   id: number;
   sessionId: number;
@@ -147,6 +207,7 @@ export interface SessionSummary {
   targetLang: string;
   /** 用户重命名的会话标题；未命名时为 null。 */
   title: string | null;
+  favorite: boolean;
   segmentCount: number;
   preview: string | null;
 }

@@ -5,10 +5,12 @@
 import type {
   AsrOutput,
   ShortcutRegistration,
+  SecretStatus,
   UpdateInfo,
   UpdateProgressPayload,
   AudioDeviceInfo,
   AudioSourceKind,
+  DataStats,
   EngineReadiness,
   InterimSubtitle,
   PipelineState,
@@ -211,6 +213,7 @@ let sessions: SessionSummary[] = [
     sourceLang: "en",
     targetLang: "zh-CN",
     title: "产品晨会",
+    favorite: true,
     segmentCount: 3,
     preview: "Good morning everyone, thanks for joining the call.",
   },
@@ -221,6 +224,7 @@ let sessions: SessionSummary[] = [
     sourceLang: "ja",
     targetLang: "zh-CN",
     title: null,
+    favorite: false,
     segmentCount: 2,
     preview: "今日は新しい機能について説明します。",
   },
@@ -296,6 +300,85 @@ const liveTimeouts = new Set<number>();
 
 function clone<T>(value: T): T {
   return structuredClone(value);
+}
+
+/** 公开给前端的设置快照：所有 API Key 置空（与后端脱敏契约一致）。 */
+function publicSettings(): Settings {
+  const next = clone(settings);
+  next.asr.openai.apiKey = "";
+  next.translation.deepl.apiKey = "";
+  next.translation.microsoft.apiKey = "";
+  next.translation.llm.apiKey = "";
+  next.translation.libretranslate.apiKey = "";
+  return next;
+}
+
+function secretStatusMock(): SecretStatus {
+  return {
+    asrOpenai: settings.asr.openai.apiKey.trim() !== "",
+    translationDeepl: settings.translation.deepl.apiKey.trim() !== "",
+    translationMicrosoft: settings.translation.microsoft.apiKey.trim() !== "",
+    translationLlm: settings.translation.llm.apiKey.trim() !== "",
+    translationLibretranslate: settings.translation.libretranslate.apiKey.trim() !== "",
+  };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** 深度合并补丁：对象递归合并，其余值直接替换（与后端 patch_settings 一致）。 */
+function mergePatch<T>(base: T, patch: unknown): T {
+  if (!isPlainObject(base) || !isPlainObject(patch)) return clone(patch) as T;
+  const result: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    const current = result[key];
+    result[key] = isPlainObject(current) && isPlainObject(value) ? mergePatch(current, value) : clone(value);
+  }
+  return result as T;
+}
+
+/** 应用设置变更：保留空 API Key 字段的已存值，广播并返回脱敏快照。 */
+function applySettings(next: Settings): Settings {
+  const previous = settings;
+  next.asr.openai.apiKey = next.asr.openai.apiKey.trim() === "" ? previous.asr.openai.apiKey : next.asr.openai.apiKey;
+  next.translation.deepl.apiKey =
+    next.translation.deepl.apiKey.trim() === "" ? previous.translation.deepl.apiKey : next.translation.deepl.apiKey;
+  next.translation.microsoft.apiKey =
+    next.translation.microsoft.apiKey.trim() === "" ? previous.translation.microsoft.apiKey : next.translation.microsoft.apiKey;
+  next.translation.llm.apiKey =
+    next.translation.llm.apiKey.trim() === "" ? previous.translation.llm.apiKey : next.translation.llm.apiKey;
+  next.translation.libretranslate.apiKey =
+    next.translation.libretranslate.apiKey.trim() === ""
+      ? previous.translation.libretranslate.apiKey
+      : next.translation.libretranslate.apiKey;
+  settings = next;
+  const pub = publicSettings();
+  emitEvent("settings-changed", clone(pub));
+  return clone(pub);
+}
+
+function clearSecret(account: string): void {
+  switch (account) {
+    case "asrOpenai":
+      settings.asr.openai.apiKey = "";
+      break;
+    case "translationDeepl":
+      settings.translation.deepl.apiKey = "";
+      break;
+    case "translationMicrosoft":
+      settings.translation.microsoft.apiKey = "";
+      break;
+    case "translationLlm":
+      settings.translation.llm.apiKey = "";
+      break;
+    case "translationLibretranslate":
+      settings.translation.libretranslate.apiKey = "";
+      break;
+    default:
+      throw appError("validation", `未知的密钥字段：${account}`);
+  }
 }
 
 function appError(kind: string, message: string): { kind: string; message: string } {
@@ -462,6 +545,7 @@ function startLiveSession(): PipelineState {
       sourceLang: settings.translation.sourceLanguage === "auto" ? "en" : settings.translation.sourceLanguage,
       targetLang: settings.translation.targetLanguage,
       title: null,
+      favorite: false,
       segmentCount: 0,
       preview: null,
     },
@@ -521,11 +605,32 @@ function modelsWithActive(): WhisperModelStatus[] {
   return models.map((model) => ({ ...model, active: model.path.toLowerCase() === activePath }));
 }
 
-function readinessMock(): EngineReadiness {
+function resolveDraft(input: Settings): Settings {
+  const draft = clone(input);
+  const current = secretStatusMock();
+  if (draft.asr.openai.apiKey.trim() === "" && current.asrOpenai) {
+    draft.asr.openai.apiKey = settings.asr.openai.apiKey;
+  }
+  if (draft.translation.deepl.apiKey.trim() === "" && current.translationDeepl) {
+    draft.translation.deepl.apiKey = settings.translation.deepl.apiKey;
+  }
+  if (draft.translation.microsoft.apiKey.trim() === "" && current.translationMicrosoft) {
+    draft.translation.microsoft.apiKey = settings.translation.microsoft.apiKey;
+  }
+  if (draft.translation.llm.apiKey.trim() === "" && current.translationLlm) {
+    draft.translation.llm.apiKey = settings.translation.llm.apiKey;
+  }
+  if (draft.translation.libretranslate.apiKey.trim() === "" && current.translationLibretranslate) {
+    draft.translation.libretranslate.apiKey = settings.translation.libretranslate.apiKey;
+  }
+  return draft;
+}
+
+function readinessMock(source: Settings = settings): EngineReadiness {
   const issues: string[] = [];
 
   let asr: ReadinessItem;
-  if (settings.asr.provider === "whisper_local") {
+  if (source.asr.provider === "whisper_local") {
     const active = models.find((model) => model.path.toLowerCase() === activeModelPath());
     const ready = Boolean(active?.downloaded);
     const detail = ready ? "本地 Whisper 模型已就绪" : "缺少本地 Whisper 模型，请在设置中下载";
@@ -533,38 +638,38 @@ function readinessMock(): EngineReadiness {
     asr = { ready, detail };
   } else {
     const ready =
-      settings.asr.openai.baseUrl.trim() !== "" && settings.asr.openai.apiKey.trim() !== "";
+      source.asr.openai.baseUrl.trim() !== "" && source.asr.openai.apiKey.trim() !== "";
     const detail = ready ? "OpenAI 兼容识别已配置" : "请填写 Base URL 与 API Key";
     if (!ready) issues.push(`语音识别：${detail}`);
     asr = { ready, detail };
   }
 
   let translation: ReadinessItem;
-  switch (settings.translation.provider) {
+  switch (source.translation.provider) {
     case "google":
       translation = { ready: true, detail: "Google 翻译（免费端点）" };
       break;
     case "deepl": {
-      const ready = settings.translation.deepl.apiKey.trim() !== "";
+      const ready = source.translation.deepl.apiKey.trim() !== "";
       translation = { ready, detail: ready ? "DeepL 已配置" : "请填写 DeepL API Key" };
       break;
     }
     case "microsoft": {
       const ready =
-        settings.translation.microsoft.apiKey.trim() !== "" &&
-        settings.translation.microsoft.region.trim() !== "";
+        source.translation.microsoft.apiKey.trim() !== "" &&
+        source.translation.microsoft.region.trim() !== "";
       translation = { ready, detail: ready ? "Microsoft Translator 已配置" : "请填写 API Key 与区域" };
       break;
     }
     case "llm": {
       const ready =
-        settings.translation.llm.baseUrl.trim() !== "" &&
-        settings.translation.llm.model.trim() !== "";
+        source.translation.llm.baseUrl.trim() !== "" &&
+        source.translation.llm.model.trim() !== "";
       translation = { ready, detail: ready ? "LLM 翻译已配置" : "请填写 Base URL 与模型" };
       break;
     }
     case "libretranslate": {
-      const ready = settings.translation.libretranslate.baseUrl.trim() !== "";
+      const ready = source.translation.libretranslate.baseUrl.trim() !== "";
       translation = { ready, detail: ready ? "LibreTranslate 已配置" : "请填写 Base URL" };
       break;
     }
@@ -633,20 +738,71 @@ async function invoke(cmd: string, args?: InvokeArgs): Promise<unknown> {
       return null;
 
     case "get_settings":
-      return clone(settings);
-    case "save_settings": {
-      const next = args?.settings;
-      if (!isSettings(next)) {
+      return publicSettings();
+    case "patch_settings": {
+      const patch = args?.patch;
+      if (!isPlainObject(patch)) {
         throw appError("validation", "设置格式无效");
       }
-      settings = clone(next);
-      emitEvent("settings-changed", clone(settings));
-      return clone(settings);
+      return applySettings(mergePatch(settings, patch));
     }
-    case "reset_settings":
+    case "reset_settings": {
       settings = clone(MOCK_DEFAULT_SETTINGS);
-      emitEvent("settings-changed", clone(settings));
-      return clone(settings);
+      const pub = publicSettings();
+      emitEvent("settings-changed", clone(pub));
+      return clone(pub);
+    }
+    case "reset_settings_section": {
+      const section = argString(args, "section");
+      const defaults = MOCK_DEFAULT_SETTINGS;
+      if (section === "audio") return applySettings({ ...settings, audio: clone(defaults.audio) });
+      if (section === "asr") {
+        clearSecret("asrOpenai");
+        return applySettings({ ...settings, asr: clone(defaults.asr) });
+      }
+      if (section === "translation") {
+        for (const field of [
+          "translationDeepl",
+          "translationMicrosoft",
+          "translationLlm",
+          "translationLibretranslate",
+        ]) {
+          clearSecret(field);
+        }
+        return applySettings({ ...settings, translation: clone(defaults.translation) });
+      }
+      if (section === "overlay") {
+        return applySettings({ ...settings, overlay: clone(defaults.overlay) });
+      }
+      if (section === "appearance") {
+        return applySettings({
+          ...settings,
+          general: {
+            ...settings.general,
+            theme: defaults.general.theme,
+            closeBehavior: defaults.general.closeBehavior,
+            launchAtLogin: defaults.general.launchAtLogin,
+            mainWindowWidth: defaults.general.mainWindowWidth,
+            mainWindowHeight: defaults.general.mainWindowHeight,
+          },
+        });
+      }
+      if (section === "shortcuts") {
+        return applySettings({
+          ...settings,
+          general: { ...settings.general, shortcuts: clone(defaults.general.shortcuts) },
+        });
+      }
+      throw appError("validation", `未知的设置分区：${section}`);
+    }
+    case "secret_status":
+      return secretStatusMock();
+    case "clear_api_key": {
+      clearSecret(argString(args, "field"));
+      const pub = publicSettings();
+      emitEvent("settings-changed", clone(pub));
+      return clone(pub);
+    }
 
     case "list_audio_devices": {
       const kind: AudioSourceKind = argString(args, "kind") === "microphone" ? "microphone" : "loopback";
@@ -687,6 +843,19 @@ async function invoke(cmd: string, args?: InvokeArgs): Promise<unknown> {
     }
     case "app_info":
       return { version: "0.1.0", dataDir: "C:\\Users\\demo\\.shio" };
+    case "data_stats": {
+      const segmentCount = [...segmentsBySession.values()].reduce((sum, rows) => sum + rows.length, 0);
+      const downloadedModels = models.filter((model) => model.downloaded);
+      return {
+        dbSizeBytes: 1024 * 1024 * 2 + segmentCount * 1024,
+        modelSizeBytes: downloadedModels.reduce((sum, model) => sum + model.sizeBytes, 0),
+        modelsDownloaded: downloadedModels.length,
+        sessionCount: sessions.length,
+        segmentCount,
+      } satisfies DataStats;
+    }
+    case "open_logs_dir":
+      return null;
     case "shortcut_status": {
       const bindings: Array<[string, string]> = [
         ["toggleSession", settings.general.shortcuts.toggleSession],
@@ -732,8 +901,10 @@ async function invoke(cmd: string, args?: InvokeArgs): Promise<unknown> {
       }
       return null;
     }
-    case "engine_readiness":
-      return readinessMock();
+    case "engine_readiness": {
+      const draft = args?.settings;
+      return isSettings(draft) ? readinessMock(resolveDraft(draft)) : readinessMock();
+    }
 
     case "list_sessions":
       return clone(sessions);
@@ -780,6 +951,36 @@ async function invoke(cmd: string, args?: InvokeArgs): Promise<unknown> {
       segmentsBySession.delete(sessionId);
       return null;
     }
+    case "set_session_favorite": {
+      const sessionId = argNumber(args, "sessionId");
+      const target = sessions.find((item) => item.id === sessionId);
+      if (!target) {
+        throw appError("not_found", `会话 ${sessionId} 不存在`);
+      }
+      target.favorite = args?.favorite === true;
+      return null;
+    }
+    case "delete_segment": {
+      const segmentId = argNumber(args, "segmentId");
+      let removed = false;
+      for (const [sessionId, rows] of segmentsBySession.entries()) {
+        const index = rows.findIndex((item) => item.id === segmentId);
+        if (index >= 0) {
+          rows.splice(index, 1);
+          removed = true;
+          const summary = sessions.find((item) => item.id === sessionId);
+          if (summary) {
+            summary.segmentCount = rows.length;
+            summary.preview = rows[0]?.original ?? null;
+          }
+          break;
+        }
+      }
+      if (!removed) {
+        throw appError("not_found", `字幕段 ${segmentId} 不存在`);
+      }
+      return null;
+    }
     case "clear_history":
       sessions = [];
       segmentsBySession.clear();
@@ -797,15 +998,13 @@ async function invoke(cmd: string, args?: InvokeArgs): Promise<unknown> {
       return null;
     case "set_overlay_click_through": {
       const enabled = args?.enabled === true;
-      settings = { ...settings, overlay: { ...settings.overlay, clickThrough: enabled } };
-      emitEvent("settings-changed", clone(settings));
-      return clone(settings);
+      return applySettings({
+        ...settings,
+        overlay: { ...settings.overlay, clickThrough: enabled },
+      });
     }
-    case "reset_overlay_position": {
-      settings = { ...settings, overlay: { ...settings.overlay, x: 100, y: 100 } };
-      emitEvent("settings-changed", clone(settings));
-      return clone(settings);
-    }
+    case "reset_overlay_position":
+      return applySettings({ ...settings, overlay: { ...settings.overlay, x: 100, y: 100 } });
     case "set_overlay_preset": {
       const preset = argString(args, "preset");
       const { width, height } = settings.overlay;
@@ -823,18 +1022,13 @@ async function invoke(cmd: string, args?: InvokeArgs): Promise<unknown> {
       } else {
         throw appError("validation", `未知的悬浮窗位置预设：${preset}`);
       }
-      settings = { ...settings, overlay: { ...settings.overlay, x, y } };
-      emitEvent("settings-changed", clone(settings));
-      return clone(settings);
+      return applySettings({ ...settings, overlay: { ...settings.overlay, x, y } });
     }
-    case "toggle_overlay_show_original": {
-      settings = {
+    case "toggle_overlay_show_original":
+      return applySettings({
         ...settings,
         overlay: { ...settings.overlay, showOriginal: !settings.overlay.showOriginal },
-      };
-      emitEvent("settings-changed", clone(settings));
-      return clone(settings);
-    }
+      });
     case "open_data_dir":
       return null;
 

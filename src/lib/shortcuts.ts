@@ -37,6 +37,14 @@ export const GLOBAL_SHORTCUT_ACTIONS: ReadonlyArray<ShortcutActionMeta> = [
   },
 ];
 
+/** 窗口内固定快捷键（不可自定义）：快捷键设置分区、快捷键帮助共用。 */
+export const WINDOW_SHORTCUTS: ReadonlyArray<{ keys: string; label: string }> = [
+  { keys: "Ctrl+K", label: "命令面板" },
+  { keys: "Ctrl+1", label: "实时翻译" },
+  { keys: "Ctrl+2", label: "历史记录" },
+  { keys: "Ctrl+3", label: "设置" },
+];
+
 const MODIFIERS = new Set([
   "ctrl",
   "control",

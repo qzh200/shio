@@ -1,21 +1,35 @@
 import { invoke } from "@tauri-apps/api/core";
 import { vi } from "vitest";
 import {
+  deleteSegment,
   deleteSession,
   exportSession,
   renameSession,
   retranslateSegment,
   searchHistory,
   sessionSegments,
+  setSessionFavorite,
 } from "./history";
-import { checkUpdate, exportDiagnostics, installUpdate, shortcutStatus } from "./app";
+import {
+  checkUpdate,
+  dataStats,
+  exportDiagnostics,
+  installUpdate,
+  openLogsDir,
+  shortcutStatus,
+} from "./app";
 import {
   resetOverlayPosition,
   setOverlayClickThrough,
   setOverlayPreset,
   toggleOverlayShowOriginal,
 } from "./overlay";
-import { deleteWhisperModel, engineReadiness, listWhisperModels } from "./providers";
+import {
+  deleteWhisperModel,
+  downloadWhisperModel,
+  engineReadiness,
+  listWhisperModels,
+} from "./providers";
 import {
   appInfo,
   getPipelineState,
@@ -27,7 +41,14 @@ import {
   testAsr,
   testTranslation,
 } from "./session";
-import { getSettings, resetSettings, saveSettings } from "./settings";
+import {
+  clearApiKey,
+  getSettings,
+  patchSettings,
+  resetSettings,
+  resetSettingsSection,
+  secretStatus,
+} from "./settings";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -53,11 +74,17 @@ test("session lookup commands pass sessionId", async () => {
 test("settings commands follow the backend contract", async () => {
   await getSettings();
   expect(invoke).toHaveBeenLastCalledWith("get_settings");
+  const patch = { general: { theme: "dark" } };
+  await patchSettings(patch as never);
+  expect(invoke).toHaveBeenLastCalledWith("patch_settings", { patch });
   await resetSettings();
   expect(invoke).toHaveBeenLastCalledWith("reset_settings");
-  const settings = { general: { theme: "dark" } };
-  await saveSettings(settings as never);
-  expect(invoke).toHaveBeenLastCalledWith("save_settings", { settings });
+  await resetSettingsSection("appearance");
+  expect(invoke).toHaveBeenLastCalledWith("reset_settings_section", { section: "appearance" });
+  await secretStatus();
+  expect(invoke).toHaveBeenLastCalledWith("secret_status");
+  await clearApiKey("translationDeepl");
+  expect(invoke).toHaveBeenLastCalledWith("clear_api_key", { field: "translationDeepl" });
 });
 
 test("session commands pass camelCase args and no args", async () => {
@@ -97,8 +124,16 @@ test("overlay and whisper commands pass camelCase args", async () => {
   expect(invoke).toHaveBeenLastCalledWith("list_whisper_models");
   await deleteWhisperModel("tiny");
   expect(invoke).toHaveBeenLastCalledWith("delete_whisper_model", { name: "tiny" });
+  await downloadWhisperModel("base", "mirror");
+  expect(invoke).toHaveBeenLastCalledWith("download_whisper_model", {
+    name: "base",
+    source: "mirror",
+  });
   await engineReadiness();
   expect(invoke).toHaveBeenLastCalledWith("engine_readiness");
+  const draft = { general: { theme: "dark" } } as never;
+  await engineReadiness(draft);
+  expect(invoke).toHaveBeenLastCalledWith("engine_readiness", { settings: draft });
 });
 
 test("history search, rename and export follow the backend contract", async () => {
@@ -110,6 +145,10 @@ test("history search, rename and export follow the backend contract", async () =
   expect(invoke).toHaveBeenLastCalledWith("rename_session", { sessionId: 4, title: null });
   await exportSession(5, "srt");
   expect(invoke).toHaveBeenLastCalledWith("export_session", { sessionId: 5, format: "srt" });
+  await setSessionFavorite(5, true);
+  expect(invoke).toHaveBeenLastCalledWith("set_session_favorite", { sessionId: 5, favorite: true });
+  await deleteSegment(12);
+  expect(invoke).toHaveBeenLastCalledWith("delete_segment", { segmentId: 12 });
 });
 
 test("openDataDir invokes the backend opener", async () => {
@@ -126,4 +165,8 @@ test("app-level commands follow the backend contract", async () => {
   expect(invoke).toHaveBeenLastCalledWith("install_update");
   await exportDiagnostics();
   expect(invoke).toHaveBeenLastCalledWith("export_diagnostics");
+  await dataStats();
+  expect(invoke).toHaveBeenLastCalledWith("data_stats");
+  await openLogsDir();
+  expect(invoke).toHaveBeenLastCalledWith("open_logs_dir");
 });

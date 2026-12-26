@@ -49,3 +49,8 @@ export function onModelDownload(cb: (payload: ModelDownloadPayload) => void): Pr
 export function onUpdateProgress(cb: (payload: UpdateProgressPayload) => void): Promise<UnlistenFn> {
   return subscribe("update-progress", cb);
 }
+
+/** 托盘等原生入口请求页面跳转（`live` / `history` / `settings`）。 */
+export function onNavigate(cb: (page: string) => void): Promise<UnlistenFn> {
+  return subscribe("navigate", cb);
+}

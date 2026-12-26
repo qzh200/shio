@@ -48,3 +48,13 @@ export function renameSession(sessionId: number, title: string | null): Promise<
 export function exportSession(sessionId: number, format: ExportFormat): Promise<string | null> {
   return invoke<string | null>("export_session", { sessionId, format });
 }
+
+/** 收藏 / 取消收藏会话。 */
+export function setSessionFavorite(sessionId: number, favorite: boolean): Promise<void> {
+  return invoke<void>("set_session_favorite", { sessionId, favorite });
+}
+
+/** 删除单条字幕段。 */
+export function deleteSegment(segmentId: number): Promise<void> {
+  return invoke<void>("delete_segment", { segmentId });
+}
