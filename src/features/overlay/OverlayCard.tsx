@@ -1,8 +1,9 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion, type Transition } from "framer-motion";
-import { AudioLines, Eye, EyeOff, GripHorizontal, Lock, PanelTopClose, PanelTopOpen, Play, PointerOff, Settings as SettingsIcon, Square, TriangleAlert } from "lucide-react";
+import { AudioLines, Eye, EyeOff, GripHorizontal, Lock, PanelTopClose, PanelTopOpen, Play, PointerOff, Settings as SettingsIcon, Square, TriangleAlert, Unlock } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ContextMenu, useContextMenu, type ContextMenuItem } from "@/components/layout/ContextMenu";
 import { PHASE_META } from "@/lib/pipeline-status";
 import { cn } from "@/lib/utils";
 import type { ResolvedTheme } from "@/lib/theme";
@@ -69,6 +70,7 @@ export function OverlayCard({
   const transition: Transition = reducedMotion ? { duration: 0 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] };
   const [idle, setIdle] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
+  const { menu: contextMenuState, open: openContextMenu, close: closeContextMenu } = useContextMenu();
   useEffect(() => {
     setIdle(false);
     if (!state.running || state.phase === "paused") return;
@@ -79,10 +81,23 @@ export function OverlayCard({
   const subtitleVars: CSSProperties | undefined = settings.textColor
     ? ({ color: settings.textColor, "--text-strong": settings.textColor, "--text-muted": `color-mix(in srgb, ${settings.textColor} 78%, transparent)` } as CSSProperties)
     : undefined;
+  const handleContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const items: ContextMenuItem[] = [
+      { label: panelOpen ? "关闭悬浮窗设置" : "悬浮窗设置", icon: SettingsIcon, onSelect: () => setPanelOpen((open) => !open) },
+      { label: settings.showOriginal ? "隐藏原文" : "显示原文", icon: settings.showOriginal ? EyeOff : Eye, onSelect: onToggleShowOriginal },
+      { label: settings.locked ? "解锁位置" : "锁定位置", icon: settings.locked ? Unlock : Lock, onSelect: () => onPatchSettings({ locked: !settings.locked }) },
+      { separator: true, label: "" },
+      { label: state.running ? "停止翻译" : "开始翻译", icon: state.running ? Square : Play, onSelect: state.running ? onStop : onStart },
+      { label: "打开主窗口", icon: PanelTopOpen, onSelect: onOpenMain },
+      { label: "隐藏悬浮窗", icon: PanelTopClose, onSelect: onHide },
+    ];
+    openContextMenu(event, items);
+  };
   return (
     <div
       data-testid="overlay-frame"
       data-idle={idle ? "true" : "false"}
+      onContextMenu={handleContextMenu}
       className={cn("group/frame relative h-full w-full", !reducedMotion && "transition-opacity duration-500", panelOpen ? "opacity-100" : idle && "opacity-60 hover:opacity-100")}
     >
       <div
@@ -243,6 +258,7 @@ export function OverlayCard({
           </div>
         ) : null}
       </div>
+      <ContextMenu state={contextMenuState} onClose={closeContextMenu} />
     </div>
   );
 }

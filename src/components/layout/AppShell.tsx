@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { toast } from "sonner";
-import { ChevronRight, Download, Keyboard, LoaderCircle, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
+import { ChevronRight, ClipboardPaste, Copy, Download, Keyboard, LoaderCircle, PanelLeftClose, PanelLeftOpen, RotateCcw, Scissors, Search, Settings as SettingsIcon, TextSelect } from "lucide-react";
 import { checkUpdate, installUpdate, UPDATE_INFO_QUERY_KEY } from "@/lib/api/app";
 import { toErrorMessage } from "@/lib/api/errors";
 import { appInfo } from "@/lib/api/session";
@@ -24,6 +24,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Kbd } from "@/components/ui/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { CommandPalette } from "./CommandPalette";
+import { ContextMenu, useContextMenu, type ContextMenuItem } from "./ContextMenu";
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const editable = target.getAttribute("contenteditable");
@@ -32,8 +33,14 @@ function isEditableTarget(target: EventTarget | null): boolean {
 function BrandMark({ className }: { className?: string }) {
   return <svg viewBox="0 0 32 32" fill="none" aria-hidden="true" focusable="false" className={cn("block shrink-0", className)}><path d="M6 17.5 C 10 11.8, 14.6 11.8, 17.5 15.6 S 23.2 19.4, 26 14.5" stroke="var(--text-strong)" strokeWidth="3" strokeLinecap="round" /><rect x="9.4" y="22.8" width="13.2" height="2.6" rx="1.3" fill="hsl(var(--primary))" /></svg>;
 }
-function TopBar({ title, onOpenPalette }: { title: string; onOpenPalette: () => void }) {
-  return <header className="surface-glass relative z-10 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--glass-border)] pl-6 pr-4"><h1 className="min-w-0 truncate text-[15px] font-semibold leading-6 tracking-tight text-ink">{title}</h1><Button variant="outline" size="sm" onClick={onOpenPalette} className="h-8 shrink-0 gap-2 rounded-lg pl-2.5 pr-2 text-ink-muted" aria-label="打开命令面板"><Search aria-hidden="true" /><span className="hidden sm:inline">搜索命令</span><span className="ml-1 flex items-center gap-0.5"><Kbd>Ctrl</Kbd><Kbd>K</Kbd></span></Button></header>;
+function TopBar({ title, onOpenPalette, height, resizing, onHeightChange, onBeginResize, onResetHeight }: { title: string; onOpenPalette: () => void; height: number; resizing: boolean; onHeightChange: (height: number) => void; onBeginResize: (event: ReactPointerEvent<HTMLElement>) => void; onResetHeight: () => void }) {
+  return (
+    <header style={{ height }} className={cn("surface-glass relative z-10 flex shrink-0 items-center justify-between gap-3 border-b border-[var(--glass-border)] pl-6 pr-4", !resizing && "transition-[height] duration-150")}>
+      <h1 className="min-w-0 truncate text-[15px] font-semibold leading-6 tracking-tight text-ink">{title}</h1>
+      <Button variant="outline" size="sm" onClick={onOpenPalette} className="h-8 shrink-0 gap-2 rounded-lg pl-2.5 pr-2 text-ink-muted" aria-label="打开命令面板"><Search aria-hidden="true" /><span className="hidden sm:inline">搜索命令</span><span className="ml-1 flex items-center gap-0.5"><Kbd>Ctrl</Kbd><Kbd>K</Kbd></span></Button>
+      <div role="separator" aria-orientation="horizontal" aria-label="调整顶栏高度" aria-valuenow={height} aria-valuemin={TOPBAR_MIN_HEIGHT} aria-valuemax={TOPBAR_MAX_HEIGHT} tabIndex={0} title="拖拽调整顶栏高度，双击恢复默认" data-testid="topbar-resize-handle" onPointerDown={onBeginResize} onDoubleClick={onResetHeight} onKeyDown={(event) => { if (event.key === "ArrowUp") { event.preventDefault(); onHeightChange(clampLayoutSize(height - 4, TOPBAR_MIN_HEIGHT, TOPBAR_MAX_HEIGHT)); } else if (event.key === "ArrowDown") { event.preventDefault(); onHeightChange(clampLayoutSize(height + 4, TOPBAR_MIN_HEIGHT, TOPBAR_MAX_HEIGHT)); } else if (event.key === "Home") { event.preventDefault(); onResetHeight(); } }} className="absolute inset-x-0 -bottom-[3px] z-30 h-1.5 cursor-row-resize touch-none outline-none after:absolute after:inset-x-0 after:top-1/2 after:h-[2px] after:-translate-y-1/2 after:bg-transparent after:transition-colors after:content-[''] hover:after:bg-primary/60 focus-visible:after:bg-primary" />
+    </header>
+  );
 }
 function ShortcutTokens({ accelerator }: { accelerator: string }) {
   const tokens = formatAccelerator(accelerator);
@@ -61,9 +68,23 @@ function ShortcutHelpDialog({ open, onOpenChange, settings, onNavigate }: { open
 }
 const COLLAPSED_STORAGE_KEY = "shio.sidebar.collapsed";
 const SETTINGS_EXPANDED_STORAGE_KEY = "shio.sidebar.settings-expanded";
+const SIDEBAR_WIDTH_KEY = "shio.sidebar.width";
+const TOPBAR_HEIGHT_KEY = "shio.topbar.height";
+const SIDEBAR_DEFAULT_WIDTH = 208, SIDEBAR_MIN_WIDTH = 160, SIDEBAR_MAX_WIDTH = 360, SIDEBAR_COLLAPSED_WIDTH = 68;
+const TOPBAR_DEFAULT_HEIGHT = 48, TOPBAR_MIN_HEIGHT = 40, TOPBAR_MAX_HEIGHT = 96;
+type ResizeTarget = "sidebar" | "topbar" | null;
+function clampLayoutSize(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+function readLayoutSize(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const parsed = Number.parseFloat(localStorage.getItem(key) ?? "");
+    return Number.isFinite(parsed) ? clampLayoutSize(parsed, min, max) : fallback;
+  } catch { return fallback; }
+}
 const REVEAL = "pointer-events-none opacity-0 outline-none transition-[opacity,background-color,color] duration-150 hover:bg-[var(--surface-2)] hover:text-ink focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/70 motion-reduce:transition-none";
 /** 左侧导航栏：品牌、主导航（设置分区可展开）与页脚状态；可收起为图标栏。 */
-function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version, update, updating, onInstallUpdate, className }: { route: Route; onNavigate: (page: PageKey, section?: SettingsSectionId) => void; collapsed: boolean; onToggleCollapsed: () => void; version?: string; update: UpdateInfo | null; updating: boolean; onInstallUpdate?: () => void; className?: string }) {
+function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version, update, updating, onInstallUpdate, width, resizing, onWidthChange, onBeginResize, onResetWidth, className }: { route: Route; onNavigate: (page: PageKey, section?: SettingsSectionId) => void; collapsed: boolean; onToggleCollapsed: () => void; version?: string; update: UpdateInfo | null; updating: boolean; onInstallUpdate?: () => void; width: number; resizing: boolean; onWidthChange: (width: number) => void; onBeginResize: (event: ReactPointerEvent<HTMLElement>) => void; onResetWidth: () => void; className?: string }) {
   const { state } = usePipeline();
   const [settingsExpanded, setSettingsExpanded] = useState(() => { try { return localStorage.getItem(SETTINGS_EXPANDED_STORAGE_KEY) === "1"; } catch { return false; } });
   const toggleSettingsExpanded = () => {
@@ -85,7 +106,7 @@ function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version,
   const updateIcon = (size: string) => (updating ? <LoaderCircle className={cn("animate-spin", size)} aria-hidden="true" /> : <Download className={size} aria-hidden="true" />);
   const status = state.phase === "error" ? { label: "错误", dot: "bg-destructive", pulse: false } : !state.running ? { label: "待机", dot: "bg-muted-foreground/60", pulse: false } : state.phase === "paused" ? { label: "已暂停", dot: "bg-warning", pulse: false } : { label: "翻译中", dot: "bg-primary", pulse: true };
   return (
-    <aside id="app-sidebar" data-collapsed={collapsed ? "true" : "false"} className={cn("group/sidebar relative z-20 flex shrink-0 flex-col border-r border-[var(--rail-border)] bg-rail py-3 transition-[width] duration-200 ease-out motion-reduce:transition-none", collapsed ? "w-[68px] items-center" : "w-[208px]", className)}>
+    <aside id="app-sidebar" data-collapsed={collapsed ? "true" : "false"} style={{ width: collapsed ? SIDEBAR_COLLAPSED_WIDTH : width }} className={cn("group/sidebar relative z-20 flex shrink-0 flex-col border-r border-[var(--rail-border)] bg-rail py-3", !resizing && "transition-[width] duration-200 ease-out motion-reduce:transition-none", collapsed && "items-center", className)}>
       {collapsed ? (
         <div className="group/rail-toggle relative mb-3 flex h-10 w-10 items-center justify-center" title={brandTitle}>
           <BrandMark className="h-8 w-8 transition-opacity duration-150 group-hover/rail-toggle:opacity-0 group-focus-within/rail-toggle:opacity-0 motion-reduce:transition-none" />
@@ -168,6 +189,9 @@ function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version,
           )}
         </div>
       )}
+      {!collapsed ? (
+        <div role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" aria-valuenow={width} aria-valuemin={SIDEBAR_MIN_WIDTH} aria-valuemax={SIDEBAR_MAX_WIDTH} tabIndex={0} title="拖拽调整侧边栏宽度，双击恢复默认" data-testid="sidebar-resize-handle" onPointerDown={onBeginResize} onDoubleClick={onResetWidth} onKeyDown={(event) => { if (event.key === "ArrowLeft") { event.preventDefault(); onWidthChange(clampLayoutSize(width - 8, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)); } else if (event.key === "ArrowRight") { event.preventDefault(); onWidthChange(clampLayoutSize(width + 8, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)); } else if (event.key === "Home") { event.preventDefault(); onResetWidth(); } }} className="absolute -right-[3px] bottom-0 top-0 z-30 w-1.5 cursor-col-resize touch-none outline-none after:absolute after:inset-y-0 after:left-1/2 after:w-[2px] after:-translate-x-1/2 after:bg-transparent after:transition-colors after:content-[''] hover:after:bg-primary/60 focus-visible:after:bg-primary" />
+      ) : null}
     </aside>
   );
 }
@@ -182,6 +206,44 @@ export function AppShell() {
       return next;
     });
   }, []);
+  const [sidebarWidth, setSidebarWidth] = useState(() => readLayoutSize(SIDEBAR_WIDTH_KEY, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH));
+  const [topBarHeight, setTopBarHeight] = useState(() => readLayoutSize(TOPBAR_HEIGHT_KEY, TOPBAR_DEFAULT_HEIGHT, TOPBAR_MIN_HEIGHT, TOPBAR_MAX_HEIGHT));
+  const [resizing, setResizing] = useState<ResizeTarget>(null);
+  useEffect(() => { try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth)); } catch { /* 存储不可用时仅保留当前会话内的宽度。 */ } }, [sidebarWidth]);
+  useEffect(() => { try { localStorage.setItem(TOPBAR_HEIGHT_KEY, String(topBarHeight)); } catch { /* 存储不可用时仅保留当前会话内的高度。 */ } }, [topBarHeight]);
+  useEffect(() => {
+    if (!resizing) return;
+    const previousCursor = document.body.style.cursor, previousSelect = document.body.style.userSelect;
+    document.body.style.cursor = resizing === "sidebar" ? "col-resize" : "row-resize";
+    document.body.style.userSelect = "none";
+    return () => { document.body.style.cursor = previousCursor; document.body.style.userSelect = previousSelect; };
+  }, [resizing]);
+  const beginResize = useCallback((target: Exclude<ResizeTarget, null>, event: ReactPointerEvent<HTMLElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* 指针捕获失败时仍使用窗口事件。 */ }
+    const startPos = target === "sidebar" ? event.clientX : event.clientY;
+    const startValue = target === "sidebar" ? sidebarWidth : topBarHeight;
+    setResizing(target);
+    const onMove = (moveEvent: PointerEvent) => {
+      if (target === "sidebar") setSidebarWidth(clampLayoutSize(startValue + moveEvent.clientX - startPos, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH));
+      else setTopBarHeight(clampLayoutSize(startValue + moveEvent.clientY - startPos, TOPBAR_MIN_HEIGHT, TOPBAR_MAX_HEIGHT));
+    };
+    const finish = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      setResizing(null);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  }, [sidebarWidth, topBarHeight]);
+  const beginSidebarResize = useCallback((event: ReactPointerEvent<HTMLElement>) => beginResize("sidebar", event), [beginResize]);
+  const beginTopBarResize = useCallback((event: ReactPointerEvent<HTMLElement>) => beginResize("topbar", event), [beginResize]);
+  const resetSidebarWidth = useCallback(() => setSidebarWidth(SIDEBAR_DEFAULT_WIDTH), []);
+  const resetTopBarHeight = useCallback(() => setTopBarHeight(TOPBAR_DEFAULT_HEIGHT), []);
   const lastSettingsSection = useRef<SettingsSectionId>(DEFAULT_SETTINGS_SECTION);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
@@ -197,6 +259,45 @@ export function AppShell() {
     lastSettingsSection.current = target;
     setRoute({ page: "settings", section: target });
   }, []);
+  const { menu: contextMenuState, open: openContextMenu, close: closeContextMenu } = useContextMenu();
+  const handleContextMenu = useCallback((event: MouseEvent) => {
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const editable = (target?.closest("input, textarea, [contenteditable='true'], [contenteditable='']") ?? null) as HTMLInputElement | HTMLTextAreaElement | HTMLElement | null;
+    const selection = window.getSelection()?.toString() ?? "";
+    const items: ContextMenuItem[] = [];
+    if (editable) {
+      const textControl = editable instanceof HTMLInputElement || editable instanceof HTMLTextAreaElement;
+      const readOnly = textControl ? editable.readOnly || editable.disabled : editable.getAttribute("contenteditable") === "false";
+      const hasSelection = textControl ? (editable.selectionStart ?? 0) !== (editable.selectionEnd ?? 0) : selection.length > 0;
+      const paste = () => {
+        const fallback = () => { document.execCommand("paste"); };
+        if (navigator.clipboard?.readText) void navigator.clipboard.readText().then((text) => { if (!text) return; editable.focus(); document.execCommand("insertText", false, text); }).catch(fallback);
+        else fallback();
+      };
+      items.push(
+        { label: "剪切", icon: Scissors, disabled: readOnly || !hasSelection, onSelect: () => { document.execCommand("cut"); } },
+        { label: "复制", icon: Copy, disabled: !hasSelection, onSelect: () => { document.execCommand("copy"); } },
+        { label: "粘贴", icon: ClipboardPaste, disabled: readOnly, onSelect: paste },
+        { label: "全选", icon: TextSelect, onSelect: () => { if (editable instanceof HTMLInputElement || editable instanceof HTMLTextAreaElement) editable.select(); else document.execCommand("selectAll"); } },
+        { separator: true, label: "" },
+      );
+    } else if (selection) {
+      items.push({ label: "复制", icon: Copy, onSelect: () => { if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(selection).catch(() => { document.execCommand("copy"); }); else document.execCommand("copy"); } }, { separator: true, label: "" });
+    }
+    items.push(
+      { label: sidebarCollapsed ? "展开侧边栏" : "收起侧边栏", icon: sidebarCollapsed ? PanelLeftOpen : PanelLeftClose, onSelect: toggleSidebar },
+      { label: "重置侧边栏宽度", disabled: sidebarWidth === SIDEBAR_DEFAULT_WIDTH, onSelect: resetSidebarWidth },
+      { label: "重置顶栏高度", disabled: topBarHeight === TOPBAR_DEFAULT_HEIGHT, onSelect: resetTopBarHeight },
+      { label: "恢复默认布局", icon: RotateCcw, disabled: sidebarWidth === SIDEBAR_DEFAULT_WIDTH && topBarHeight === TOPBAR_DEFAULT_HEIGHT, onSelect: () => { setSidebarWidth(SIDEBAR_DEFAULT_WIDTH); setTopBarHeight(TOPBAR_DEFAULT_HEIGHT); } },
+      { separator: true, label: "" },
+      { label: "打开设置", icon: SettingsIcon, onSelect: () => navigate("settings") },
+    );
+    openContextMenu(event, items);
+  }, [openContextMenu, resetSidebarWidth, resetTopBarHeight, sidebarCollapsed, sidebarWidth, toggleSidebar, topBarHeight, navigate]);
+  useEffect(() => {
+    window.addEventListener("contextmenu", handleContextMenu);
+    return () => window.removeEventListener("contextmenu", handleContextMenu);
+  }, [handleContextMenu]);
   const handleInstallUpdate = useCallback(async () => {
     if (updating) return;
     setUpdating(true);
@@ -243,9 +344,9 @@ export function AppShell() {
   return (
     <PipelineProvider>
       <div className="flex h-full w-full overflow-hidden text-ink">
-        <SidebarRail route={route} onNavigate={navigate} collapsed={sidebarCollapsed} onToggleCollapsed={toggleSidebar} version={info?.version} update={availableUpdate ?? null} updating={updating} onInstallUpdate={() => void handleInstallUpdate()} />
+        <SidebarRail route={route} onNavigate={navigate} collapsed={sidebarCollapsed} onToggleCollapsed={toggleSidebar} version={info?.version} update={availableUpdate ?? null} updating={updating} onInstallUpdate={() => void handleInstallUpdate()} width={sidebarWidth} resizing={resizing === "sidebar"} onWidthChange={setSidebarWidth} onBeginResize={beginSidebarResize} onResetWidth={resetSidebarWidth} />
         <div className="flex min-w-0 flex-1 flex-col">
-          <TopBar title={routeTitle(route)} onOpenPalette={() => setPaletteOpen(true)} />
+          <TopBar title={routeTitle(route)} onOpenPalette={() => setPaletteOpen(true)} height={topBarHeight} resizing={resizing === "topbar"} onHeightChange={setTopBarHeight} onBeginResize={beginTopBarResize} onResetHeight={resetTopBarHeight} />
           <main className="relative min-h-0 flex-1 overflow-hidden">
             <AnimatePresence mode="wait" initial={false}>
               <motion.div key={route.page} initial={reducedMotion ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={reducedMotion ? { opacity: 1 } : { opacity: 0, y: -6 }} transition={reducedMotion ? { duration: 0 } : { duration: 0.18, ease: [0.22, 1, 0.36, 1] }} className="h-full min-h-0">
@@ -258,6 +359,7 @@ export function AppShell() {
       {settings && settings.general.onboarded === false ? <OnboardingDialog settings={settings} onNavigate={navigate} /> : null}
       <ShortcutHelpDialog open={shortcutHelpOpen} onOpenChange={setShortcutHelpOpen} settings={settings} onNavigate={navigate} />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} page={route.page} onNavigate={navigate} onOpenOnboarding={reopenOnboarding} onOpenShortcutHelp={() => setShortcutHelpOpen(true)} />
+      <ContextMenu state={contextMenuState} onClose={closeContextMenu} />
     </PipelineProvider>
   );
 }

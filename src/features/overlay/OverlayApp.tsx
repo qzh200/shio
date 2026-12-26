@@ -11,7 +11,7 @@ export function OverlayApp() {
   }, []);
   if (!settings) return <div data-testid="overlay-root" className="h-full w-full" style={{ background: "transparent" }} />;
   return (
-    <div data-testid="overlay-root" className="h-full w-full p-2" style={{ background: "transparent" }}>
+    <div data-testid="overlay-root" className="h-full w-full p-2" style={{ background: "transparent" }} onContextMenu={(event) => event.preventDefault()}>
       <OverlayCard
         settings={settings.overlay} lines={lines} interim={interim} state={state} level={level} theme={resolvedTheme}
         onStart={start} onStop={stop} onHide={hide} onOpenMain={openMain} onToggleShowOriginal={toggleShowOriginal} onPatchSettings={patchOverlay}
