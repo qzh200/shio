@@ -1,6 +1,6 @@
 # Shio 实时音频翻译 — 设计文档
 
-日期：2026-12-25（2026-12-26 更新：前端界面重构为 Tide Console，设计细节见 `docs/design-system.md`；同日 feature wave 2：自动更新与安装包签名纳入范围、全局快捷键可配置、会话暂停/继续、API Key 迁移至系统凭据库、收紧 CSP；wave 3：可折叠侧边栏、主窗口与悬浮窗尺寸可调、更亮的应用图标）
+日期：2026-12-25（2026-12-26 更新：前端界面重构为 Tide Console，设计细节见 `docs/design-system.md`；同日 feature wave 2：自动更新与安装包签名纳入范围、全局快捷键可配置、会话暂停/继续、API Key 迁移至系统凭据库、收紧 CSP；wave 3：可折叠侧边栏、主窗口与悬浮窗尺寸可调、更亮的应用图标；wave 4：设置页改为自动保存主从布局与分区重置、`save_settings` 移除并改用 `patch_settings`、API Key 经 IPC 脱敏、历史收藏与删除单条字幕/自动标题、托盘动态菜单与 `--minimized` 隐藏启动）
 状态：已实施
 
 ## 1. 意图与为什么
@@ -16,7 +16,7 @@
 - 悬浮窗：无边框、透明、置顶、不占任务栏；可拖动、可调透明度/字号/行数/宽度/高度（默认 760×260）、显示原文+译文、点击穿透开关、锁定位置；托盘可显示/隐藏/开始/停止。
 - 主窗口：实时页（开始/停止、来源切换、设备选择、电平表、字幕流、会话统计）、设置页、历史页；窗口可自由缩放（最小 720×480）并记住尺寸。
 - 设置：音频来源（系统声音回环 / 麦克风）、识别后端（OpenAI 兼容云端 / 本地 whisper.cpp）、翻译后端（Google 默认、DeepL、Microsoft、LLM/OpenAI 兼容、LibreTranslate）、源/目标语言、分段参数、悬浮窗外观与宽高、主窗口尺寸。
-- 历史：SQLite 存会话与字幕行，可查看、导出 Markdown、删除、清空。
+- 历史：SQLite 存会话与字幕行，可查看、搜索、收藏、重命名、删除单条字幕 / 单条会话 / 清空、导出 Markdown / SRT / WebVTT；新会话首段自动生成标题。
 - 界面：默认跟随系统主题（浅色/深色/跟随系统三选一，默认跟随系统）；Tide Console 视觉语言（表面层级、潮汐青单一强调色、玻璃仅用于顶栏与悬浮窗，详见 `docs/design-system.md`）；组件采用 Radix 原语 + class-variance-authority + tailwind-merge + lucide-react + sonner + framer-motion。
 - 视觉验证覆盖浅色与深色两套主题、系统主题切换、以及悬浮窗在两种主题下的可读性。
 - 可靠性与翻译质量（wave 2）：会话暂停/继续；运行中确认后切换音频来源并开启新会话；失败段重试；LLM 携带同会话上下文、术语表、本地 Whisper 幻觉过滤；本地模型可选下载源并做 SHA256 校验；悬浮窗高对比与位置预设；历史分页。
@@ -148,9 +148,9 @@ pub trait AudioSource: Send {
 
 并发与背压（裁定）：单一消费任务串行处理分段（保证字幕顺序与语音顺序一致）；采集到处理之间用容量 4 的有界队列，队列满时丢弃最旧的未处理段（实时性优先，旧段已过时）。识别或翻译失败时：发 `pipeline-error`；若识别成功而翻译失败，仍以 `translated: None` 发出并入库该条字幕（界面显示原文 + 「翻译失败」徽标），不伪造译文。停止时：先停采集，给正在处理的分段最多 2 秒宽限完成并落库/发事件，再写 `ended_at` 并发 `pipeline-state`；退出应用同样给 2 秒宽限后结束进程。
 
-运行中修改设置（裁定）：管线在会话开始时对设置做快照；会话进行中保存设置，悬浮窗外观（透明度/字号/行数/宽度/高度/显示原文/锁定/点击穿透/高对比）与主题立即生效，其余影响管线的设置（音频来源/设备、识别、翻译、语言、分段参数）从下一次会话开始生效，保存时界面提示「下次开始会话生效」；全局快捷键保存后立即重新注册。主窗口尺寸保存后立即应用，手动缩放会同步回设置并广播事件（见 5.9）。
+运行中修改设置（裁定，wave 4 更新）：设置页自动保存，每次修改经 `patch_settings` 字段级落盘；管线在会话开始时对设置做快照。会话进行中，悬浮窗外观（透明度/字号/行数/宽度/高度/显示原文/锁定/点击穿透/高对比）随补丁立即应用并预览，主题立即生效，主窗口尺寸变更后立即应用；其余影响管线的设置（音频来源/设备、识别、翻译、语言、分段参数）从下一次会话开始生效，设置页提示「会话进行中：悬浮窗外观、主题与窗口尺寸立即生效，其余设置下次开始会话时生效」；全局快捷键修改后立即重新注册。手动缩放会同步回设置并广播事件（见 5.9）。
 
-暂停/继续（wave 2 裁定）：`pause_session` 停止采集但保持会话打开（阶段 `paused`、`running: true`）；`resume_session` 为同一会话重启采集；暂停中停止等同正常停止；待机时暂停/继续为无操作并返回当前状态。运行中切换音频来源由前端确认后结束当前会话、保存新音频设置并重新开始会话。
+暂停/继续（wave 2 裁定）：`pause_session` 停止采集但保持会话打开（阶段 `paused`、`running: true`）；`resume_session` 为同一会话重启采集；暂停中停止等同正常停止；待机时暂停/继续为无操作并返回当前状态。运行中切换音频来源由前端确认后经 `patch_settings` 更新音频设置、结束当前会话并重新开始会话。
 
 失败段重试（wave 2 裁定）：`retranslate_segment(segment_id)` 用当前已保存的翻译设置（含术语表与同会话前文上下文）重译单条；成功更新数据库并返回新段，provider 失败返回错误且不改库，未知 id 返回 `NotFound`。悬浮窗位置预设通过 `set_overlay_preset` 在当前显示器工作区内定位（距边缘 24px）。
 
@@ -158,7 +158,9 @@ pub trait AudioSource: Send {
 
 `test_translation`（裁定）：把一段固定测试文本（可被前端传入）走当前翻译后端，返回译文或错误。
 
-Markdown 导出（裁定）：后端命令 `export_session_markdown(id)` 用 `tauri-plugin-dialog` 打开系统保存对话框并写文件，返回保存路径（用户取消返回 `None`）；另提供 `session_markdown(id) -> String` 供测试与复制。
+`test_asr` / `test_translation` / `engine_readiness`（wave 4 更新）：可接受可选的前端当前设置作为测试输入，不落盘；其中留空 / 空白的 API Key 字段由后端套用已保存凭据库密钥后再构造 provider。
+
+导出（裁定，wave 4 更新）：后端命令 `export_session(session_id, format)` 按 Markdown / SRT / WebVTT 格式经 `tauri-plugin-dialog` 打开系统保存对话框并写文件，返回保存路径（用户取消返回 `None`）；历史搜索、重命名、收藏与删除单条字幕分别由 `search_history`、`rename_session`、`set_session_favorite`、`delete_segment` 提供。
 
 悬浮窗联动（裁定）：`start_session` 时若悬浮窗隐藏则自动显示；`stop_session` 不隐藏悬浮窗，保留最后字幕，由用户通过悬浮窗按钮/托盘隐藏。
 
@@ -203,36 +205,39 @@ Settings {
 }
 ```
 
-缺失字段经 `#[serde(default)]` 使用默认值。保存时校验：语言码在表中；数值范围（opacity 0.2–1.0、font_size 14–48、max_lines 1–8、overlay.width 320–2400、overlay.height 120–1200、main_window_width 720–2400、main_window_height 480–1600、分段参数下限）；provider 取值合法；快捷键每条非空绑定须含修饰键 + 非修饰键且互不重复（大小写不敏感），空字符串表示未绑定/禁用。API Key 持久化到系统凭据库，`settings.json` 中始终序列化为空字符串；恢复默认时清除已存密钥。无效设置返回 `AppError::Validation`，不写入文件。
+缺失字段经 `#[serde(default)]` 使用默认值。`patch_settings` 对部分设置做字段级深合并（对象递归合并，数组与标量替换），再做校验：语言码在表中；数值范围（opacity 0.2–1.0、font_size 14–48、max_lines 1–8、overlay.width 320–2400、overlay.height 120–1200、main_window_width 720–2400、main_window_height 480–1600、分段参数下限）；provider 取值合法；快捷键每条非空绑定须含修饰键 + 非修饰键且互不重复（大小写不敏感），空字符串表示未绑定/禁用。API Key 持久化到系统凭据库，`settings.json` 中始终序列化为空字符串；`patch_settings` 收到空 / 空白密钥时保留已存密钥，非空值写入凭据库；`get_settings`、所有返回 `Settings` 的命令与 `settings-changed` 事件都返回脱敏后的空 `apiKey`，密钥仅能通过 `clear_api_key(field)` 或重置（`reset_settings` / `reset_settings_section` 的 `asr`、`translation`）清除。无效设置返回 `AppError::Validation`，不修改内存状态也不写入文件。`reset_settings_section` 按 `audio | asr | translation | overlay | appearance | shortcuts` 重置对应分区（`appearance` 保留快捷键、引导与托盘提示标记），其余输入返回校验错误。
 
 ### 5.7 存储
 
 - `settings.json`：临时文件 + rename 原子写；加载失败/不存在时返回默认值（损坏文件备份为 `.bak` 并回到默认）。API Key 经 `keyring` 存入 Windows 凭据管理器，`settings.json` 中 apiKey 恒为空字符串。
 - 日志与诊断：`~/.shio/logs/shio.log`（轮转保留 1 份，上限 2 MiB）；`export_diagnostics` 默认保存 `shio-diagnostics-YYYYMMDD-HHmmss.txt`，含版本、OS/arch、WebView2 版本、数据目录、脱敏设置摘要、音频设备、数据库计数与最近约 150 行日志。
 - `shio.db`（SQLite，WAL，`rusqlite` bundled）：
-  - `sessions(id INTEGER PK AUTOINCREMENT, started_at TEXT, ended_at TEXT, source_lang TEXT, target_lang TEXT, title TEXT)`
+  - `sessions(id INTEGER PK AUTOINCREMENT, started_at TEXT, ended_at TEXT, source_lang TEXT, target_lang TEXT, title TEXT, favorite INTEGER NOT NULL DEFAULT 0)`（旧库启动时按 `pragma table_info` 判断并 `ALTER TABLE` 补 `favorite` 列）
   - `segments(id INTEGER PK AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, ts_ms INTEGER, original TEXT, translated TEXT, detected_lang TEXT, duration_ms INTEGER, latency_ms INTEGER)`（`translated` 允许 NULL 表示翻译失败）
-  - 操作：`create_session`、`end_session`、`add_segment`、`list_sessions`（含段数/首句摘要）、`session_segments`（支持 `limit`/`offset` 分页）、`retranslate` 更新段、`delete_session`、`clear_all`、`export_markdown(session_id)`。`Mutex<Connection>` 保护。
+  - 操作：`create_session`、`end_session`、`add_segment`、`list_sessions`（含段数/首句摘要与 `favorite`）、`session_segments`（支持 `limit`/`offset` 分页）、`retranslate` 更新段、`delete_session`、`delete_segment`（同时保持 FTS 索引同步，缺失 id 返回 `NotFound`）、`set_session_favorite`、`rename_session`、`search_history`、`clear_all`、`export_markdown(session_id)`。`add_segment` 在会话标题为空且此前无字幕时自动生成标题：取译文首行（为空 / 空白时回退原文），合并空白、最多 32 字，超出加 `…`；已有标题或用户清空后的标题不再改写。`Mutex<Connection>` 保护。
 
 ### 5.8 Tauri 命令与事件
 
-命令（invoke）：`get_settings`、`save_settings`、`reset_settings`、`list_audio_devices(kind)`、`start_session`、`stop_session`、`pause_session`、`resume_session`、`pipeline_state`、`list_sessions`、`session_segments(session_id, limit?, offset?)`（不传 limit 返回全部）、`retranslate_segment(segment_id)`、`delete_session`、`clear_history`、`session_markdown(id)`、`export_session_markdown(id)`、`show_overlay`、`hide_overlay`、`toggle_overlay`、`set_overlay_click_through`、`set_overlay_preset(preset)`、`toggle_overlay_show_original`、`test_asr(settings?)`、`test_translation(text, settings?)`、`list_whisper_models`、`download_whisper_model(name)`、`shortcut_status`、`check_update`、`install_update`、`export_diagnostics`、`app_info`。`test_*` 传入草稿 `Settings` 时只测该配置不落盘；`save_settings` / `reset_settings` 校验快捷键、写入或清除系统凭据、重新注册全局快捷键、应用悬浮窗设置、同步开机自启并广播 `settings-changed`。
+命令（invoke）：`get_settings`、`patch_settings(patch)`、`reset_settings`、`reset_settings_section(section)`、`secret_status`、`clear_api_key(field)`、`list_audio_devices(kind)`、`start_session`、`stop_session`、`pause_session`、`resume_session`、`pipeline_state`、`list_sessions`、`session_segments(session_id, limit?, offset?)`（不传 limit 返回全部）、`search_history(query)`、`rename_session(session_id, title)`、`retranslate_segment(segment_id)`、`delete_session(session_id)`、`delete_segment(segment_id)`、`set_session_favorite(session_id, favorite)`、`clear_history`、`export_session(session_id, format)`、`show_overlay`、`hide_overlay`、`toggle_overlay`、`toggle_overlay_show_original`、`set_overlay_preset(preset)`、`set_overlay_click_through(enabled)`、`reset_overlay_position`、`show_main_window`、`test_asr(settings?)`、`test_translation(text, settings?)`、`engine_readiness(settings?)`、`list_whisper_models`、`download_whisper_model(name, source?)`、`delete_whisper_model(name)`、`shortcut_status`、`open_data_dir`、`open_logs_dir`、`data_stats`、`app_info`、`check_update`、`install_update`、`export_diagnostics`。`save_settings` 与前端 `saveSettings` 已移除。所有返回 `Settings` 的命令与事件都脱敏（`apiKey` 为空）；`patch_settings` 深合并补丁、校验、持久化、仅对变化字段应用副作用（悬浮窗、主窗口尺寸、开机自启、快捷键）、刷新托盘并广播 `settings-changed`；`reset_settings` 清空全部密钥并恢复默认；`reset_settings_section` 重置指定分区；`secret_status` 返回 `{ asrOpenai, translationDeepl, translationMicrosoft, translationLlm, translationLibretranslate }`；`clear_api_key(field)` 移除指定密钥。`test_asr` / `test_translation` / `engine_readiness` 传入可选的当前草稿 `Settings` 时只测该配置不落盘，留空的 API Key 沿用后端已保存密钥；`download_whisper_model` 显式 `source` 优先于设置中的下载源。
 
 事件（Rust → 前端）：
-  - `subtitle`：`{ sessionId, id, tsMs, original, translated: string | null, detectedLang, durationMs, latencyMs, error? }`（翻译失败时 `translated` 为 `null`，`error` 字段给出阶段与信息）
+- `subtitle`：`{ sessionId, id, tsMs, original, translated: string | null, detectedLang, durationMs, latencyMs, error? }`（翻译失败时 `translated` 为 `null`，`error` 字段给出阶段与信息）
+- `subtitle-interim`：识别完成、译文返回前的临时字幕
 - `pipeline-state`：`{ running, sessionId, phase: "idle"|"listening"|"paused"|"recognizing"|"translating"|"error", error? }`
+- `pipeline-error`：`{ phase, message }`
 - `audio-level`：`{ rms }`（约 10Hz）
-- `settings-changed`：完整 `Settings`
+- `settings-changed`：脱敏的完整 `Settings`
 - `model-download`：`{ name, downloaded, total, done }`
 - `update-progress`：`{ downloaded, total }`（下载更新时；`total` 为 0 表示未知）
+- `navigate`：`"settings" | "history"`（托盘「打开设置…」「打开历史记录…」触发页面跳转）
 
 ### 5.9 窗口与托盘
 
 - `main`（主窗口）：默认 980×680，最小 720×480，标题「Shio」；Windows 11 启用 Mica/Acrylic 窗口效果（`windowEffects`），其余系统回退纯色背景；位置与尺寸由 `tauri-plugin-window-state` 记忆（SIZE | POSITION | MAXIMIZED，存于 `%APPDATA%/com.shio.translator/.window-state.json`）并在下次启动恢复；`overlay` 被排除在该插件之外。
-- 主窗口尺寸（wave 3）：保存于 `general.mainWindowWidth` / `mainWindowHeight`（u32，默认 980 / 680，范围 720–2400 / 480–1600）。保存设置与恢复默认时经 `apply_main_window_size` 应用到 `main`；最大化或最小化期间把按当前显示器工作区夹取后的目标暂存到 `AppState.pending_main_size`，窗口恢复后由首次 `Resized` 应用该目标并忽略系统恢复尺寸，保留保存的偏好。启动时不按设置调整窗口：window-state 插件先恢复已记住的尺寸，再由 `adopt_main_window_size` 把实际逻辑尺寸（跳过最大化/最小化、夹取到主窗口边界、只写内存与设置文件、不广播）同步进设置，升级或首次启动因此保留原有窗口尺寸。手动拖动/缩放由 `WindowEvent::Resized` 进入 `handle_main_resized`：与当前值相等或等于按当前显示器工作区夹取后的已保存偏好（`is_clamped_preference`，防止小显示器临时缩小覆盖偏好）时忽略；否则更新内存，300ms 防抖落盘（`main_resize_generation` 代数保护，`persist_settings` 同时递增该代数与 `overlay_move_generation`，过期任务被丢弃），成功落盘后广播 `settings-changed` 快照，前端据此同步查询缓存与设置草稿。
-- `overlay`：初始隐藏，窗口尺寸取自 `settings.overlay.width` / `height`（默认 760×260，范围 320–2400 / 120–1200，可在设置中调整，`apply_overlay_settings` 应用尺寸并按工作区夹取位置），`decorations:false, transparent:true, alwaysOnTop:true, skipTaskbar:true, shadow:false, resizable:true`；内容 `background: transparent`，内部卡片自绘背景；顶部 `data-tauri-drag-region` 拖动（锁定时禁用）；点击穿透用 `set_ignore_cursor_events`；位置在 `WindowEvent::Moved` 时 300ms 防抖记忆，保存设置时只合并实时位置、不覆盖草稿宽高；x/y/w/h 持久化在 `settings.json`。
-- 主窗口关闭事件：按 `general.closeBehavior` 处理——`tray`（默认）且 `!quitting` 时阻止并隐藏到托盘，`quit` 直接退出；托盘「退出」置 `quitting` 并退出。`launchAtLogin` 同步到开机自启动项。
-- 托盘菜单：显示/隐藏悬浮窗、开始/停止翻译、打开主窗口、退出。左键单击主窗口切换显示。
+- 主窗口尺寸（wave 3）：保存于 `general.mainWindowWidth` / `mainWindowHeight`（u32，默认 980 / 680，范围 720–2400 / 480–1600）。经 `patch_settings` 变更或恢复默认时经 `apply_main_window_size` 应用到 `main`；最大化或最小化期间把按当前显示器工作区夹取后的目标暂存到 `AppState.pending_main_size`，窗口恢复后由首次 `Resized` 应用该目标并忽略系统恢复尺寸，保留保存的偏好。启动时不按设置调整窗口：window-state 插件先恢复已记住的尺寸，再由 `adopt_main_window_size` 把实际逻辑尺寸（跳过最大化/最小化、夹取到主窗口边界、只写内存与设置文件、不广播）同步进设置，升级或首次启动因此保留原有窗口尺寸；`--minimized`（开机自启）启动时不显示主窗口。手动拖动/缩放由 `WindowEvent::Resized` 进入 `handle_main_resized`：与当前值相等或等于按当前显示器工作区夹取后的已保存偏好（`is_clamped_preference`，防止小显示器临时缩小覆盖偏好）时忽略；否则更新内存，300ms 防抖落盘（`main_resize_generation` 代数保护，`persist_settings` 同时递增该代数与 `overlay_move_generation`，过期任务被丢弃），成功落盘后广播 `settings-changed` 快照，前端据此同步查询缓存与设置界面。
+- `overlay`：初始隐藏，窗口尺寸取自 `settings.overlay.width` / `height`（默认 760×260，范围 320–2400 / 120–1200，可在设置中调整，`apply_overlay_settings` 应用尺寸并按工作区夹取位置），`decorations:false, transparent:true, alwaysOnTop:true, skipTaskbar:true, shadow:false, resizable:true`；内容 `background: transparent`，内部卡片自绘背景；顶部 `data-tauri-drag-region` 拖动（锁定时禁用）；点击穿透用 `set_ignore_cursor_events`；位置在 `WindowEvent::Moved` 时 300ms 防抖记忆，持久化设置时只合并实时位置、不覆盖设置中的宽高；x/y/w/h 持久化在 `settings.json`。
+- 主窗口关闭事件：按 `general.closeBehavior` 处理——`tray`（默认）且 `!quitting` 时阻止并隐藏到托盘，`quit` 直接退出；托盘「退出」置 `quitting` 并退出。`launchAtLogin` 同步到开机自启动项，自启动注册参数 `["--minimized"]`；`tauri.conf.json` 中主窗口 `visible: false`，启动时仅在进程参数不含 `--minimized` 时显示并聚焦主窗口，隐藏启动不破坏 `adopt_main_window_size` 与 window-state 恢复。
+- 托盘菜单（动态重建）：`tray::refresh(app)` 在设置持久化、管线状态变化与悬浮窗显示/隐藏时重建菜单（启动早期通过 `try_state` 安全跳过）。带勾选的复选项：`显示悬浮窗`（悬浮窗可见）、`显示原文`、`点击穿透`、`锁定位置`；`开始翻译` / `停止翻译` 随管线状态切换；`暂停翻译` / `继续翻译`（待机时禁用 `暂停翻译`）；`打开主窗口`、`打开设置…`、`打开历史记录…`（显示主窗口并发送 `navigate` 事件）、`退出`。左键单击托盘图标切换主窗口显示。
 - 单实例插件避免重复启动。
 
 ## 6. 前端设计
@@ -251,27 +256,29 @@ Settings {
 - **图标**：统一 lucide-react，不用 Emoji。
 
 ### 6.2 页面
-- **外壳**：可折叠侧边栏（`aside#app-sidebar`，`data-collapsed="true|false"`；展开 208px 含品牌标记、Shio 字标、文字标签与底部版本号，折叠 68px 仅图标且标签 `sr-only`，`nav[aria-label="主导航"]`，状态存于 `localStorage` 键 `shio.sidebar.collapsed`，默认展开）+ 48px 玻璃顶栏（会话状态/引擎链路、搜索命令按钮）+ 命令面板（`Ctrl+K`，含「最近使用」与暂停/继续、显隐原文、悬浮窗位置预设、重新打开引导、查看快捷键等命令）+ `Ctrl+1/2/3` 切页 + `?` 快捷键帮助 + 首次使用引导三步对话框 + 页面切换动画。
-- **实时翻译**：`PageHeader` 之下是会话控制台面板（相位环与唯一 `role="status"`、引擎链路、开始/暂停/继续/停止按钮、音频输入行、三宫格统计、32 段波形电平与 VAD 阈值线），随后是错误横幅与字幕流面板（`role="log"`，逐行时间戳/延迟胶囊、语言码、译文与原文，失败条目保留原文并标记并提供「重试翻译」）。空状态给出明确引导。
-- **设置**：左侧分区导航（音频、语音识别、翻译服务、悬浮窗、通用）带滚动高亮，右侧滚动表单；页头右侧在改动后显示「未保存的更改」，并提供「恢复默认」（二次确认）「保存设置」。通用分区含主窗口尺寸（宽度 720–2400 / 高度 480–1600，保存后立即调整；手动缩放 300ms 防抖写回并广播 `settings-changed`，设置页收到仅尺寸变化的外部事件时合并新尺寸且保留其他未保存修改或本地已编辑的宽高滑块）、快捷键编辑器与注册状态、关闭行为、开机自启、重新打开引导、检查/安装更新、诊断导出；表单字段按 provider 动态显示，包含术语表、模型下载源、悬浮窗宽度/高度滑块、对比度与位置预设、用草稿配置的测试识别/测试翻译与带进度的模型下载列表。
-- **历史记录**：两栏面板布局。左栏会话列表带搜索、时间、段数、摘要、进行中徽标与悬停删除；右栏详情展示日期、语言对、字幕条数、「导出」与分页（「加载更多」）字幕时间线。「清空历史」位于会话列表标题栏，运行中禁用。删除与清空均二次确认。
+- **外壳**：可折叠侧边栏（`aside#app-sidebar`，`data-collapsed="true|false"`；展开 208px 含品牌标记、Shio 字标、文字标签与底部版本号，折叠 68px 仅图标且标签 `sr-only`，`nav[aria-label="主导航"]`，状态存于 `localStorage` 键 `shio.sidebar.collapsed`，默认展开）+ 48px 玻璃顶栏（搜索命令按钮）+ 命令面板（`Ctrl+K`，含「最近使用」与暂停/继续、显隐原文、悬浮窗位置预设、重新打开引导、查看快捷键、检查更新、打开数据目录、导出诊断信息、7 个设置分区跳转等命令，设置写入经 `patch_settings`）+ `Ctrl+1/2/3` 切页 + `?` 快捷键帮助 + 首次使用引导三步对话框（第 2 步可配置引擎并即时保存）+ 页面切换动画；订阅 `navigate` 事件切换页面。
+- **实时翻译**：`PageHeader` 之下是会话控制台面板（相位环与唯一 `role="status"`、引擎链路、开始/暂停/继续/停止按钮、音频输入行、三宫格统计、32 段波形电平与 VAD 阈值线），随后是就绪预检、错误横幅（含「重新开始」/「检查设置」）、可关闭的会话摘要卡与字幕流面板（`role="log"`，逐行时间戳/延迟胶囊、语言码、译文与原文，失败条目保留原文并标记并提供「重试翻译」，每条可复制；超过 200 条时提示仅显示最近 200 条并可查看历史记录）。空状态给出明确引导。
+- **设置**：自动保存的主从设置页——没有「保存设置」按钮、未保存标记、草稿或滚动高亮。左栏 `nav[aria-label="设置分区"]` 按「识别与翻译」（音频 / 语音识别 / 翻译服务）、「外观与系统」（悬浮窗 / 外观与行为 / 快捷键）、「数据与关于」（关于与数据）三组导航，右栏只渲染当前分区；顶部为紧凑「引擎就绪」条（语音识别 / 翻译服务两行与「重新检测」）与会话运行中提示。前 6 个分区有「恢复本节默认」（二次确认），「关于与数据」包含应用信息、打开数据目录 / 日志目录、更新、诊断导出、重新打开引导、数据占用统计、清空历史（二次确认）与全局「恢复默认设置」。共享原语提供防抖文本输入、`SecretField`（显示/隐藏、已保存、清除）、滑块 + 数值输入框；API Key 经 IPC 脱敏，仅能显式清除或重置；测试识别/测试翻译使用当前设置并由后端沿用已存密钥；模型下载进度全局缓存并显式传入下载源；悬浮窗外观修改即时预览；主窗口尺寸（宽度 720–2400 / 高度 480–1600）与手动缩放外部同步逻辑保持（见 4.3 与上方 5.9）。
+- **历史记录**：两栏面板布局。左栏会话列表带搜索、收藏筛选（全部 / 收藏）、时间、段数、摘要、收藏星标、进行中徽标与悬停删除；右栏详情展示日期、语言对、收藏、字幕条数、重命名/导出/复制与分页（「加载更多」）字幕时间线，每条字幕可复制或打开「删除字幕」确认后删除；新会话首段自动生成标题（最多 32 字 + `…`）。「清空历史」位于会话列表标题栏，运行中禁用。删除会话、删除字幕、清空均二次确认。
 - **悬浮窗**：透明窗口上的玻璃卡片；顶栏为拖动手柄、状态点（含相位色类名）、阶段文案、迷你波形与悬停显示的圆形按钮（开始/停止、显示/隐藏原文、主窗口、隐藏），锁定时禁止拖动；字幕区按 `max_lines` 显示最近若干条，译文大字、原文小字（可关），新条目轻量上浮入场；空状态「等待音频…」；窗口宽高、字体大小、透明度、高对比模式与位置预设实时响应设置。
 
 ### 6.3 代码组织
 ```
 src/
   main.tsx               按窗口 label 挂载主窗口或悬浮窗
-  App.tsx                QueryClientProvider、主题、settings-changed 订阅、窗口分流与 Toaster
-  components/layout/     AppShell、SidebarRail、TopBar、PageHeader、CommandPalette
+  App.tsx                QueryClientProvider、主题、settings-changed / model-download 等事件订阅（含模型下载进度全局缓存）、窗口分流与 Toaster
+  components/layout/     AppShell、SidebarRail、TopBar、PageHeader、CommandPalette、ShortcutHelpDialog
+  components/settings/   SettingTextInput、SecretField、NumberSliderField、SectionHeading、SettingsSection 等共享设置原语
   components/transcript/ TranscriptItem（实时流与历史详情共用）
   components/ui/         button, badge, dialog, input, label, kbd, progress, select, skeleton, slider, switch, tooltip
   features/live/         LivePage、SessionDeck、SessionStats、LevelMeter、SourceControl、SubtitleFeed、usePipeline
   features/settings/     SettingsPage、useSettings、ModelManager、LanguageSelect、sections/*
   features/history/      HistoryPage、useHistory
   features/overlay/      OverlayApp、OverlayCard、useOverlay
+  features/onboarding/   OnboardingDialog（含可操作的引擎配置步骤）
   lib/api/               invoke 封装（每个领域一个文件）+ 事件订阅
-  lib/                   format、providers、navigation、pipeline-status、theme、utils
-  types/                 Settings、SubtitleSegment、SessionSummary 等（与 Rust serde camelCase 对齐）
+  lib/                   clipboard、format、providers、navigation、pipeline-status、shortcuts、icons、theme、utils
+  types/                 Settings、SubtitleSegment、SessionSummary（含 favorite）、SecretStatus、DataStats 等（与 Rust serde camelCase 对齐）
   index.css              设计令牌、基础样式与组件层
 ```
 Tauri 命令参数/返回统一 camelCase（`#[serde(rename_all = "camelCase")]`），前端类型镜像。
@@ -285,9 +292,10 @@ Tauri 命令参数/返回统一 camelCase（`#[serde(rename_all = "camelCase")]`
   - providers：用本地 mock HTTP（`wiremock` 或 std TcpListener）验证 Google/DeepL/Microsoft/LLM/LibreTranslate/OpenAI-ASR 的请求形状、解析与错误映射；
   - `history_store`：临时目录建库、写会话与段、列表、导出、删除、清空；
   - `pipeline`：假 `AudioSource` + 假 ASR/翻译 + 内存历史 + 收集 sink，验证事件序列、历史落库、识别失败发错误事件且不中断；
-  - `commands::overlay`：主窗口尺寸夹取（最小/最大边界与工作区）、显示器钳制偏好守卫（`clamped_preference_guard_detects_monitor_capped_sizes`）、悬浮窗保存只合并实时位置并保留草稿宽高、主窗口缩放 300ms 防抖落盘的代数保护（成功返回快照；显式保存递增代数后过期任务返回 `None` 被丢弃）。
+  - `commands::overlay`：主窗口尺寸夹取（最小/最大边界与工作区）、显示器钳制偏好守卫（`clamped_preference_guard_detects_monitor_capped_sizes`）、悬浮窗持久化只合并实时位置并保留设置中的宽高、主窗口缩放 300ms 防抖落盘的代数保护（成功返回快照；显式变更递增代数后过期任务返回 `None` 被丢弃）；
+  - `commands::settings`：`patch_settings` 深合并与校验失败不改状态、空密钥保留已存密钥、`clear_api_key` 清除凭据与内存、所有返回与 `settings-changed` 脱敏（内存保持已填充）、`reset_settings_section` 各分区与保留字段、`test_*` / `engine_readiness` 草稿按空密钥沿用已存密钥解析、`download_whisper_model` 显式下载源；`history_store` 收藏列迁移与列表/搜索、`delete_segment` 同步 FTS、首段自动标题、`data_stats` 统计。
 - Rust 集成/烟测：本地 Ollama（已运行，`qwen3:4b-instruct`）验证 LLM 翻译真实请求；Google 端点真实请求验证；WASAPI 设备枚举与短时采集烟测（可选，取决于当前声卡）；whisper 模型下载后本地转写烟测（网络允许时）。
-- 前端：`pnpm check:versions`、`pnpm typecheck`、`pnpm test:unit`（vitest + testing-library：工具函数、快捷键、设置页（含窗口尺寸滑块、外部主窗口尺寸同步且保留其他未保存修改与本地已编辑滑块）、字幕流、悬浮窗、历史分页/重试、引导与命令面板、侧边栏折叠与持久化）、`pnpm build:renderer`；发布流水线见 `.github/workflows/release.yml`。
+- 前端：`pnpm check:versions`、`pnpm typecheck`、`pnpm test:unit`（vitest + testing-library：工具函数、快捷键、设置页（主从分区切换、自动保存字段级补丁、分区重置与全局重置、密钥脱敏/清除、模型下载进度缓存、窗口尺寸防抖提交与外部同步）、实时页（错误操作、会话摘要、截断提示、复制、来源切换补丁）、字幕流、悬浮窗、历史（收藏切换/筛选、删除字幕确认、分页/重试）、引导与命令面板、侧边栏折叠与持久化、`navigate` 事件切页）、`pnpm build:renderer`；发布流水线见 `.github/workflows/release.yml`。
 - 视觉验证：`scripts/visual-check.mjs` 用本机 Chrome / Edge（`playwright-core`）打开 Vite 预览（devMock 提供数据），在 1440×900 浅/深色下截取实时页、历史页、设置页与悬浮窗，页面或控制台错误会使脚本失败；另用 980×680（真实窗口尺寸）逐页检查布局与命令面板。
 - 整体：`cargo clippy --all-targets -- -D warnings`、`cargo test`、`cargo build`；启动构建出的 exe 确认存活后关闭。
 - 未验证项（交付时说明）：真实 GPU 悬浮窗透明/置顶/拖动、真实声卡回环长时间稳定性、真实云 API Key 调用。
@@ -316,7 +324,7 @@ Tauri 命令参数/返回统一 camelCase（`#[serde(rename_all = "camelCase")]`
 2. **会话中改设置**：管线快照设置；悬浮窗外观即时生效，其余下次会话生效并提示。
 3. **`test_asr`**：用内置 `assets/test_speech.wav` 走当前识别后端，不临时录音。
 4. **识别成功翻译失败**：仍发出并入库原文，`translated: null`，界面显示原文 + 失败徽标，并发 `pipeline-error`。
-5. **Markdown 导出**：Rust 命令经 `tauri-plugin-dialog` 保存对话框写文件并返回路径；另提供 `session_markdown(id)`。
+5. **导出**：Rust 命令 `export_session(session_id, format)` 按 Markdown / SRT / WebVTT 经 `tauri-plugin-dialog` 保存对话框写文件并返回路径（取消返回 `None`）。
 6. **悬浮窗联动**：开始时自动显示；停止时保留悬浮窗与最后字幕。
 7. **停止/退出时在途分段**：最多 2 秒宽限完成落库，再结束会话/退出。
 
