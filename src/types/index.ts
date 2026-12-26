@@ -46,7 +46,7 @@ export interface OverlayPosition { x: number; y: number }
 export interface OverlaySettings {
   opacity: number; fontSize: number; showOriginal: boolean; maxLines: number; width: number; height: number;
   x: number; y: number; clickThrough: boolean; locked: boolean; contrast: OverlayContrast;
-  backgroundColor: string; textColor: string; showTranslation: boolean; autoFont: boolean; fontFamily: string;
+  backgroundColor: string; textColor: string; showTranslation: boolean; fontFamily: string;
   stylePreset: OverlayStylePreset; highlightTerms: boolean; speakerLabels: boolean; directionLabels: boolean;
   perMonitorPositions: Record<string, OverlayPosition>;
 }

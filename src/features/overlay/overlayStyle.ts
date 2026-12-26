@@ -17,6 +17,16 @@ function isDarkHex(hex: string): boolean {
   return 0.299 * r + 0.587 * g + 0.114 * b < 140;
 }
 const clampOpacity = (value: number) => Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.86;
+const BASE_HEIGHT = 260;
+const BASE_LINES = 3;
+const CHROME = 64;
+/** 悬浮窗字号随窗口高度与最大行数自动缩放：基准字号对应默认 260 高、3 行字幕。 */
+export function fitOverlayFontSize(height: number, maxLines: number, baseFontSize: number): number {
+  const usable = Math.max(60, height - CHROME);
+  const base = Number.isFinite(baseFontSize) && baseFontSize > 0 ? baseFontSize : 22;
+  const lines = Math.max(1, Math.floor(Number.isFinite(maxLines) ? maxLines : BASE_LINES));
+  return Math.min(48, Math.max(14, Math.round((base * usable * BASE_LINES) / ((BASE_HEIGHT - CHROME) * lines))));
+}
 /** 根据样式预设解析悬浮窗最终生效的背景、文字颜色、不透明度与对比度。 */
 export function resolveOverlayStyle(settings: OverlaySettings, theme: ResolvedTheme): ResolvedOverlayStyle {
   switch (settings.stylePreset) {

@@ -325,7 +325,6 @@ pub struct OverlaySettings {
     pub background_color: String,
     pub text_color: String,
     pub show_translation: bool,
-    pub auto_font: bool,
     pub font_family: String,
     pub style_preset: OverlayStylePreset,
     pub highlight_terms: bool,
@@ -335,7 +334,7 @@ pub struct OverlaySettings {
 }
 impl Default for OverlaySettings {
     fn default() -> Self {
-        Self { opacity: 0.86, font_size: 22, show_original: true, max_lines: 3, width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false, contrast: OverlayContrast::Normal, background_color: String::new(), text_color: String::new(), show_translation: true, auto_font: false, font_family: String::new(), style_preset: OverlayStylePreset::Classic, highlight_terms: false, speaker_labels: true, direction_labels: false, per_monitor_positions: std::collections::BTreeMap::new() }
+        Self { opacity: 0.86, font_size: 22, show_original: true, max_lines: 3, width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false, contrast: OverlayContrast::Normal, background_color: String::new(), text_color: String::new(), show_translation: true, font_family: String::new(), style_preset: OverlayStylePreset::Classic, highlight_terms: false, speaker_labels: true, direction_labels: false, per_monitor_positions: std::collections::BTreeMap::new() }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]

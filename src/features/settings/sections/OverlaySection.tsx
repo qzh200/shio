@@ -18,17 +18,16 @@ const DEFAULT_FONT_VALUE = "__default__";
 const FONT_FAMILIES: ReadonlyArray<string> = ["Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", "Cascadia Code", "Consolas"];
 const SLIDERS: ReadonlyArray<{ key: "opacity" | "fontSize" | "maxLines" | "width" | "height"; label: string; min: number; max: number; step: number; unit?: string; decimals?: number; hint?: string }> = [
   { key: "opacity", label: "不透明度", min: 0.2, max: 1, step: 0.01, decimals: 2 },
-  { key: "fontSize", label: "字号", min: 14, max: 48, step: 1, unit: "px" },
+  { key: "fontSize", label: "字号", min: 14, max: 48, step: 1, unit: "px", hint: "基准字号，按悬浮窗高度与最大行数自动缩放。" },
   { key: "maxLines", label: "最大行数", min: 1, max: 8, step: 1, unit: "行" },
   { key: "width", label: "悬浮窗宽度", min: 320, max: 1200, step: 10, unit: "px" },
   { key: "height", label: "悬浮窗高度", min: 120, max: 900, step: 10, unit: "px" },
 ];
-const SWITCHES: ReadonlyArray<{ key: "showOriginal" | "showTranslation" | "clickThrough" | "locked" | "autoFont" | "highlightTerms" | "speakerLabels" | "directionLabels"; id: string; label: string; description: string }> = [
+const SWITCHES: ReadonlyArray<{ key: "showOriginal" | "showTranslation" | "clickThrough" | "locked" | "highlightTerms" | "speakerLabels" | "directionLabels"; id: string; label: string; description: string }> = [
   { key: "showOriginal", id: "settings-overlay-show-original", label: "显示原文", description: "在译文下方同时显示识别出的原文。" },
   { key: "showTranslation", id: "settings-overlay-show-translation", label: "显示译文", description: "在悬浮窗中显示翻译结果。" },
   { key: "clickThrough", id: "settings-overlay-click-through", label: "点击穿透", description: "开启后鼠标事件穿过悬浮窗，适合纯观看场景。" },
   { key: "locked", id: "settings-overlay-locked", label: "锁定位置", description: "锁定后无法拖动悬浮窗位置。" },
-  { key: "autoFont", id: "settings-overlay-auto-font", label: "自动字号", description: "根据字幕行数与悬浮窗高度自动调整字号。" },
   { key: "highlightTerms", id: "settings-overlay-highlight-terms", label: "高亮术语", description: "在字幕中高亮术语表命中的词语。" },
   { key: "speakerLabels", id: "settings-overlay-speaker-labels", label: "显示说话人", description: "在字幕前显示说话人标签（需要开启说话人分离）。" },
   { key: "directionLabels", id: "settings-overlay-direction-labels", label: "显示翻译方向", description: "在字幕前显示源语言 → 目标语言标签。" },

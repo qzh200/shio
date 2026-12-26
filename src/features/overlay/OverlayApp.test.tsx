@@ -86,6 +86,19 @@ describe("OverlayApp", () => {
     expect(screen.getByTestId("overlay-direction")).toHaveTextContent("EN → ZH-CN");
   });
 
+  it("renders the original only once when translation equals the original", async () => {
+    renderWithProviders(<OverlayApp />);
+    await screen.findByText("等待音频…");
+
+    await act(async () => {
+      bus.emit("subtitle", { ...SEGMENT, id: 9, original: "是时候该让这个传送带运转一会", translated: "是时候该让这个传送带运转一会", translatedSecondary: null });
+    });
+
+    const line = await screen.findByTestId("overlay-line-9");
+    expect(line).toHaveTextContent("是时候该让这个传送带运转一会");
+    expect(line.querySelectorAll("p")).toHaveLength(1);
+  });
+
   it("shows the failure badge for an untranslated segment", async () => {
     renderWithProviders(<OverlayApp />);
     await screen.findByText("等待音频…");

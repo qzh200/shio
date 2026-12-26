@@ -11,7 +11,7 @@ import type { ResolvedTheme } from "@/lib/theme";
 import type { InterimSubtitle, OverlaySettings, PipelineState, SubtitleSegment } from "@/types";
 import { OverlaySettingsPanel } from "./OverlaySettingsPanel";
 import { parseGlossary, splitByTerms } from "./glossary";
-import { resolveOverlayStyle } from "./overlayStyle";
+import { fitOverlayFontSize, resolveOverlayStyle } from "./overlayStyle";
 const CLICK_THROUGH_HINT = "点击穿透已开启，可在主窗口或托盘关闭";
 const IDLE_FADE_MS = 15_000;
 const iconBtnCls =
@@ -59,9 +59,7 @@ export function OverlayCard({
   const dragAttr = settings.locked ? {} : { "data-tauri-drag-region": "" };
   const maxLines = Math.max(0, Math.floor(settings.maxLines));
   const resolved = resolveOverlayStyle(settings, theme);
-  const effectiveFontSize = settings.autoFont
-    ? Math.min(48, Math.max(14, settings.height / (Math.max(1, maxLines) * 1.7)))
-    : settings.fontSize;
+  const effectiveFontSize = fitOverlayFontSize(settings.height, maxLines, settings.fontSize);
   const primaryShadow = resolved.darkSurface ? "0 2px 10px rgba(0, 0, 0, 0.6)" : "0 1px 1px rgba(255, 255, 255, 0.75)";
   const secondaryShadow = resolved.darkSurface ? "0 1px 5px rgba(0, 0, 0, 0.5)" : "0 1px 0 rgba(255, 255, 255, 0.5)";
   const showTranslationLabel = settings.showTranslation ? t("隐藏译文") : t("显示译文");
@@ -71,6 +69,7 @@ export function OverlayCard({
   const [idle, setIdle] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [stickToBottom, setStickToBottom] = useState(true);
+  const [overflowTop, setOverflowTop] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const { menu: contextMenuState, open: openContextMenu, close: closeContextMenu } = useContextMenu();
   const glossaryPairs = useMemo(() => parseGlossary(glossary), [glossary]);
@@ -85,13 +84,15 @@ export function OverlayCard({
   useEffect(() => { if (settings.clickThrough) setPanelOpen(false); }, [settings.clickThrough]);
   useEffect(() => { if (lines.length === 0) setStickToBottom(true); }, [lines.length]);
   useEffect(() => {
-    if (!stickToBottom) return;
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (stickToBottom) el.scrollTop = el.scrollHeight;
+    setOverflowTop(el.scrollTop > 4);
   }, [lines, interim, stickToBottom]);
   const handleScroll = (event: UIEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
     setStickToBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 16);
+    setOverflowTop(el.scrollTop > 4);
   };
   const jumpToLatest = () => {
     setStickToBottom(true);
@@ -134,6 +135,7 @@ export function OverlayCard({
     openContextMenu(event, items);
   };
   const visibleLineCount = Math.max(1, maxLines);
+  const segmentHeightEm = settings.showTranslation && settings.showOriginal ? 2.85 : 1.65;
   return (
     <div
       data-testid="overlay-frame"
@@ -258,13 +260,18 @@ export function OverlayCard({
               data-testid="overlay-scroll"
               onScroll={handleScroll}
               className="min-h-0 overflow-y-auto px-5 pb-4 pt-2"
-              style={{ maxHeight: `min(100%, ${(visibleLineCount * 1.7).toFixed(2)}em)` }}
+              style={{
+                maxHeight: `min(100%, calc(${visibleLineCount} * ${segmentHeightEm}em + 24px))`,
+                ...(overflowTop ? { maskImage: "linear-gradient(to bottom, transparent 0, black 2em)", WebkitMaskImage: "linear-gradient(to bottom, transparent 0, black 2em)" } : {}),
+              }}
             >
               <div className="flex flex-col gap-2">
                 <AnimatePresence initial={false}>
                   {lines.map((segment, index) => {
                     const isLatest = index === lines.length - 1;
                     const hasTranslation = settings.showTranslation && segment.translated !== null;
+                    // 原文与译文完全相同时（同语种翻译）只显示一行，避免重复。
+                    const duplicateOriginal = segment.translated !== null && segment.translated.trim() === segment.original.trim();
                     const speakerChip = settings.speakerLabels && segment.speaker ? (
                       <span data-testid="overlay-speaker" className="inline-flex shrink-0 items-center rounded-full bg-foreground/[0.08] px-1.5 py-0.5 text-[10px] font-medium leading-4 text-ink-muted">{segment.speaker}</span>
                     ) : null;
@@ -309,7 +316,7 @@ export function OverlayCard({
                             </Badge>
                           </div>
                         ) : null}
-                        {!settings.showTranslation || settings.showOriginal || segment.translated === null ? (
+                        {!settings.showTranslation || segment.translated === null || (settings.showOriginal && !duplicateOriginal) ? (
                           <p
                             className={cn(originalCls, !settings.showTranslation && "font-medium text-ink", !settings.showTranslation && isLatest && "font-semibold")}
                             style={{ fontSize: settings.showTranslation ? "0.78em" : "1em", textShadow: settings.showTranslation ? secondaryShadow : primaryShadow }}
