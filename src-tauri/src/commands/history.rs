@@ -37,17 +37,31 @@ pub fn session_markdown(state: State<'_, AppState>, session_id: i64) -> AppResul
 }
 
 #[tauri::command]
-pub fn export_session_markdown(
+pub async fn export_session_markdown(
     app: AppHandle,
     state: State<'_, AppState>,
     session_id: i64,
 ) -> AppResult<Option<String>> {
     let markdown = state.history.session_markdown(session_id)?;
+    let file_name = format!("shio-session-{session_id}.md");
+    tauri::async_runtime::spawn_blocking(move || {
+        save_markdown_with_dialog(&app, &file_name, &markdown)
+    })
+    .await
+    .map_err(|err| AppError::Io(format!("导出任务异常终止：{err}")))?
+}
+
+/// 在阻塞线程池中打开系统保存对话框并写入 Markdown。
+fn save_markdown_with_dialog(
+    app: &AppHandle,
+    file_name: &str,
+    markdown: &str,
+) -> AppResult<Option<String>> {
     let picked = app
         .dialog()
         .file()
         .add_filter("Markdown", &["md"])
-        .set_file_name(format!("shio-session-{session_id}.md"))
+        .set_file_name(file_name)
         .blocking_save_file();
     let Some(file_path) = picked else {
         return Ok(None);
