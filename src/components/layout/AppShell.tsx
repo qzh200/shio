@@ -156,15 +156,15 @@ function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version,
           {update ? <button type="button" onClick={onInstallUpdate} disabled={updating} aria-label={updateTitle} title={updateTitle} className="flex h-7 w-7 items-center justify-center rounded-md text-primary outline-none transition-colors duration-150 hover:bg-[var(--surface-2)] focus-visible:ring-2 focus-visible:ring-ring/70 disabled:opacity-70">{updateIcon("h-4 w-4")}</button> : <span className="font-mono text-[10px] leading-4 tabular-nums text-ink-faint" title={brandTitle}>{versionLabel}</span>}
         </div>
       ) : (
-        <div className="mt-2 flex w-full flex-col gap-1 border-t border-line px-3 pt-3">
-          <div role="status" className="flex items-center gap-2 px-2 text-[11.5px] leading-4 text-ink-muted">
+        <div className="mt-2 flex w-full flex-col items-center gap-1 border-t border-line px-3 pt-3">
+          <div role="status" className="flex items-center justify-center gap-2 px-2 text-[11.5px] leading-4 text-ink-muted">
             <span data-testid="rail-live-indicator" aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full", status.dot, status.pulse && "motion-safe:animate-pulse")} />
             <span className="truncate">{status.label}</span>
           </div>
           {update ? (
-            <button type="button" onClick={onInstallUpdate} disabled={updating} title={updateTitle} className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[11.5px] font-medium leading-4 text-primary-text outline-none transition-colors duration-150 hover:bg-[var(--surface-2)] focus-visible:ring-2 focus-visible:ring-ring/70 disabled:opacity-70">{updateIcon("h-3.5 w-3.5 shrink-0")}<span className="truncate">{updating ? "更新中…" : "点击更新"}</span><span className="ml-auto shrink-0 font-mono text-[10px] tabular-nums text-ink-faint">v{update.version}</span></button>
+            <button type="button" onClick={onInstallUpdate} disabled={updating} title={updateTitle} className="flex w-full items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-center text-[11.5px] font-medium leading-4 text-primary-text outline-none transition-colors duration-150 hover:bg-[var(--surface-2)] focus-visible:ring-2 focus-visible:ring-ring/70 disabled:opacity-70">{updateIcon("h-3.5 w-3.5 shrink-0")}<span className="truncate">{updating ? "更新中…" : "点击更新"}</span><span className="shrink-0 font-mono text-[10px] tabular-nums text-ink-faint">v{update.version}</span></button>
           ) : (
-            <span className="px-2 py-1 font-mono text-[10.5px] leading-4 tabular-nums text-ink-faint" title={brandTitle}>{versionLabel}</span>
+            <span className="block w-full px-2 py-1 text-center font-mono text-[10.5px] leading-4 tabular-nums text-ink-faint" title={brandTitle}>{versionLabel}</span>
           )}
         </div>
       )}
