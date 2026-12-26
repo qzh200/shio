@@ -9,9 +9,9 @@ const PROXY_MODE_OPTIONS: ReadonlyArray<{ value: ProxyMode; label: string; icon:
   { value: "off", label: "关闭代理", icon: Ban },
 ];
 const MODE_HINTS: Record<ProxyMode, string> = {
-  auto: "自动读取系统代理设置与环境变量（HTTP_PROXY / HTTPS_PROXY / ALL_PROXY）。",
-  custom: "所有网络请求都通过指定代理发送，支持 HTTP、HTTPS 与 SOCKS 代理。",
-  off: "忽略系统代理与环境变量，所有网络请求直连。",
+  auto: "自动使用系统代理设置。",
+  custom: "通过指定代理访问网络。",
+  off: "不使用代理，直接连接。",
 };
 export interface NetworkSectionProps { value: ProxySettings }
 /** 网络代理模式与自定义代理地址：所有修改自动保存。 */
@@ -25,11 +25,11 @@ export function NetworkSection({ value }: NetworkSectionProps) {
         <div className="border-t border-line pt-5">
           <Field id="settings-proxy-url" label="代理地址">
             <SettingTextInput id="settings-proxy-url" value={value.url} placeholder="http://127.0.0.1:7890" mono onCommit={(url) => patch({ proxy: { url } })} />
-            <p className="text-[11.5px] leading-relaxed text-ink-faint">支持 http://、https://、socks5:// 与 socks5h://；例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080，需要认证时写成 http://user:pass@host:port。</p>
+            <p className="text-[11.5px] leading-relaxed text-ink-faint">支持 HTTP、HTTPS 与 SOCKS5，例如 http://127.0.0.1:7890；需要认证时写成 http://用户名:密码@主机:端口。</p>
           </Field>
         </div>
       ) : null}
-      <p className="border-t border-line pt-5 text-[11.5px] leading-relaxed text-ink-faint">代理用于翻译服务、OpenAI 兼容识别、模型下载与检查更新；正在进行的会话将在下次开始会话时使用新的代理。</p>
+      <p className="border-t border-line pt-5 text-[11.5px] leading-relaxed text-ink-faint">适用于翻译、语音识别、模型下载与更新；会话进行中修改将在下次开始会话时生效。</p>
     </div>
   );
 }

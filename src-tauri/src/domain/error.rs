@@ -32,7 +32,7 @@ impl AppError {
     }
     fn message(&self) -> String {
         match self {
-            Self::Provider { provider, message } => format!("{provider}: {message}"),
+            Self::Provider { message, .. } => message.clone(),
             Self::Validation(m) | Self::Config(m) | Self::Storage(m) | Self::Audio(m) | Self::Io(m) | Self::NotFound(m) => m.clone(),
         }
     }

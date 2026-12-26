@@ -166,7 +166,7 @@ async fn fetch(app: &AppHandle, state: &AppState, n: &str, f: &str, p: &Path, sr
     let proxy = state.settings.read().unwrap().proxy.clone();
     let builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(30 * 60));
     let client = providers::apply_proxy(builder, &proxy)?.build().map_err(|err| derr(format!("初始化下载客户端失败：{err}")))?;
-    let response = client.get(whisper_models::model_url(f, src)).send().await.map_err(|err| derr(format!("请求下载地址失败：{err}")))?;
+    let response = client.get(whisper_models::model_url(f, src)).send().await.map_err(|err| derr(format!("请求下载地址失败：{}", providers::network_error_message(&err))))?;
     let status = response.status();
     if !status.is_success() {
         return Err(derr(format!("下载服务返回 HTTP {}", status.as_u16())));
@@ -176,7 +176,7 @@ async fn fetch(app: &AppHandle, state: &AppState, n: &str, f: &str, p: &Path, sr
     let mut out = tokio::fs::File::create(p).await.map_err(|err| derr(format!("创建临时文件失败：{err}")))?;
     let mut downloaded: u64 = 0;
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|err| derr(format!("下载中断：{err}")))?;
+        let chunk = chunk.map_err(|err| derr(format!("下载中断：{}", providers::network_error_message(&err))))?;
         out.write_all(&chunk).await.map_err(|err| derr(format!("写入模型文件失败：{err}")))?;
         downloaded += chunk.len() as u64;
         prog(app, n, downloaded, total, false);
@@ -193,13 +193,13 @@ fn ri(ready: bool, ok: &str, no: &str) -> ReadinessItem {
     let detail = if ready { ok } else { no };
     ReadinessItem { ready, detail: detail.into() }
 }
-const ASR_DETAILS: [(&str, &str); 2] = [("本地 Whisper 模型已就绪", "缺少本地 Whisper 模型，请在设置中下载"), ("OpenAI 兼容识别已配置", "请填写 Base URL 与 API Key")];
+const ASR_DETAILS: [(&str, &str); 2] = [("模型已就绪", "尚未下载模型，请在设置中下载"), ("服务已配置", "请填写服务地址与 API Key")];
 const TR_DETAILS: [(&str, &str); 5] = [
-    ("Google 翻译（免费端点）", ""),
-    ("DeepL 已配置", "请填写 DeepL API Key"),
-    ("Microsoft Translator 已配置", "请填写 API Key 与区域"),
-    ("LLM 翻译已配置", "请填写 Base URL 与模型"),
-    ("LibreTranslate 已配置", "请填写 Base URL"),
+    ("可直接使用", ""),
+    ("密钥已配置", "请填写 DeepL API Key"),
+    ("密钥与区域已配置", "请填写 API Key 与区域"),
+    ("服务地址与模型已配置", "请填写服务地址与模型"),
+    ("服务地址已配置", "请填写服务地址"),
 ];
 pub(crate) fn evaluate_readiness(settings: &Settings) -> EngineReadiness {
     let has = |v: &str| !v.trim().is_empty();

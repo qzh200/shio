@@ -217,6 +217,7 @@ export function LivePage({ onOpenSettings, onOpenHistory }: LivePageProps = {}) 
     try { await retrySegment(segmentId); } catch (err) { toast.error(`重试翻译失败：${toErrorMessage(err)}`); } finally { setRetryingIds((prev) => { const next = new Set(prev); next.delete(segmentId); return next; }); }
   };
   const errorIsAudio = error?.phase === "音频";
+  const errorTitle = error ? ({ 音频: "音频采集出错", 识别: "语音识别出错", 翻译: "翻译出错", 存储: "保存记录失败" }[error.phase] ?? "处理出错") : "";
   const readinessSection = readinessSettingsSection(readinessQuery.data);
   const buttonLabel = pending === "start" ? "正在启动…" : pending === "stop" ? "正在停止…" : running ? "停止翻译" : "开始翻译";
   return (
@@ -233,7 +234,7 @@ export function LivePage({ onOpenSettings, onOpenHistory }: LivePageProps = {}) 
         {error ? (
           <div role="alert" className="flex shrink-0 items-start gap-3 rounded-xl border border-destructive/25 bg-destructive/[0.07] px-4 py-3">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-destructive/12 text-destructive-text"><TriangleAlert className="h-4 w-4" aria-hidden="true" /></span>
-            <div className="min-w-0 flex-1"><p className="text-[13px] font-medium text-destructive-text">{error.phase ? `${error.phase}阶段出错` : "管线出错"}</p><p className="mt-0.5 break-words text-xs leading-relaxed text-ink-muted">{error.message}</p></div>
+            <div className="min-w-0 flex-1"><p className="text-[13px] font-medium text-destructive-text">{errorTitle}</p><p className="mt-0.5 break-words text-xs leading-relaxed text-ink-muted">{error.message}</p></div>
             {errorIsAudio ? <Button variant="outline" size="sm" className="shrink-0" disabled={pending !== null} onClick={() => void run("start", start, "启动翻译失败")}>重新开始</Button> : onOpenSettings ? <Button variant="outline" size="sm" className="shrink-0" onClick={() => onOpenSettings(errorSettingsSection(error.phase))}>检查设置</Button> : null}
             <Button variant="ghost" size="icon-sm" className="-mr-1 -mt-1 shrink-0" aria-label="关闭错误提示" onClick={clearError}><X aria-hidden="true" /></Button>
           </div>

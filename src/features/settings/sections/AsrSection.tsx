@@ -29,9 +29,9 @@ export function AsrSection({ settings }: AsrSectionProps) {
         <div className="flex flex-col gap-5 border-t border-line pt-5">
           <Field id="settings-asr-model-path" label="当前模型路径">
             <Input id="settings-asr-model-path" readOnly value={value.local.modelPath} className="font-mono text-xs" />
-            <p className="text-[11.5px] leading-relaxed text-ink-faint">本地识别会加载该模型文件；下载的模型保存在数据目录的 models 文件夹中。</p>
+            <p className="text-[11.5px] leading-relaxed text-ink-faint">下载的模型保存在数据目录的 models 文件夹中。</p>
           </Field>
-          <SegmentedField label="模型下载源" labelId="settings-asr-download-source-label" value={value.local.downloadSource} options={DOWNLOAD_SOURCE_OPTIONS} hint="官方源为 HuggingFace；国内网络较慢时可切换到 hf-mirror 镜像。" onChange={(downloadSource) => void apply({ asr: { local: { downloadSource } } })} />
+          <SegmentedField label="模型下载源" labelId="settings-asr-download-source-label" value={value.local.downloadSource} options={DOWNLOAD_SOURCE_OPTIONS} hint="网络较慢时可切换到镜像源。" onChange={(downloadSource) => void apply({ asr: { local: { downloadSource } } })} />
           <ModelManager activeModelPath={value.local.modelPath} downloadSource={value.local.downloadSource} onSelectModel={(modelPath) => void apply({ asr: { local: { modelPath } } })} />
         </div>
       ) : (
@@ -40,7 +40,7 @@ export function AsrSection({ settings }: AsrSectionProps) {
       <div className="flex flex-col gap-3 border-t border-line pt-5">
         <div className="flex flex-wrap items-center gap-3">
           <BusyButton variant="outline" icon={Play} busy={testing} onClick={() => void test()}>测试识别</BusyButton>
-          <span className="text-[11.5px] text-ink-faint">使用当前配置识别内置测试音频，耗时取决于模型大小。</span>
+          <span className="text-[11.5px] text-ink-faint">用内置示例音频验证当前配置，耗时取决于模型大小。</span>
         </div>
         {result ? (
           <div role="status" className="panel-inset px-3.5 py-3">

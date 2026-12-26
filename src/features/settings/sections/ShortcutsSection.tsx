@@ -65,7 +65,7 @@ export function ShortcutsSection({ value }: ShortcutsSectionProps) {
           <div role="alert" className="mt-2 rounded-xl border border-warning/25 bg-warning/[0.08] px-3.5 py-2.5 text-xs text-warning-text">
             <p className="font-medium">部分全局快捷键未生效</p>
             <ul aria-label="未生效的快捷键" className="mt-1.5 flex flex-col gap-1">
-              {failedShortcuts.map((entry) => <li key={entry.action} className="flex items-start gap-2 leading-relaxed"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>{entry.accelerator} — {entry.error}（可能被其他程序占用）</span></li>)}
+              {failedShortcuts.map((entry) => <li key={entry.action} className="flex items-start gap-2 leading-relaxed"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>{entry.accelerator} 无法注册，可能已被其他程序占用</span></li>)}
             </ul>
           </div>
         ) : null}

@@ -162,8 +162,19 @@ pub(crate) fn provider_error(provider: &str, message: impl Into<String>) -> AppE
         message: message.into(),
     }
 }
+pub(crate) fn network_error_message(err: &reqwest::Error) -> &'static str {
+    if err.is_timeout() {
+        "请求超时，请检查网络或代理设置"
+    } else if err.is_connect() {
+        "无法连接到服务，请检查网络或代理设置"
+    } else if err.is_body() || err.is_decode() {
+        "读取响应失败"
+    } else {
+        "网络请求失败，请检查网络或代理设置"
+    }
+}
 pub(crate) fn network_error(provider: &str, err: reqwest::Error) -> AppError {
-    provider_error(provider, err.to_string())
+    provider_error(provider, network_error_message(&err))
 }
 pub(crate) fn unexpected_response(provider: &str, detail: &str) -> AppError {
     provider_error(provider, format!("响应格式不符合预期：{detail}"))

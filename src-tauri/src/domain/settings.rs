@@ -48,9 +48,9 @@ impl Settings {
         if !is_valid_target_language(&t.target_language) {
             return Err(AppError::Validation(format!("不支持的目标语言：{}", t.target_language)));
         }
-        ensure_base_url(&self.asr.openai.base_url, "OpenAI 兼容识别服务")?;
-        ensure_base_url(&t.llm.base_url, "LLM 翻译服务")?;
-        ensure_base_url(&t.libretranslate.base_url, "LibreTranslate 服务")?;
+        ensure_base_url(&self.asr.openai.base_url, "OpenAI 兼容识别")?;
+        ensure_base_url(&t.llm.base_url, "LLM 翻译")?;
+        ensure_base_url(&t.libretranslate.base_url, "LibreTranslate")?;
         if t.glossary.chars().count() > MAX_GLOSSARY_CHARS {
             return Err(AppError::Validation(format!("术语表不能超过 {MAX_GLOSSARY_CHARS} 个字符")));
         }
@@ -62,7 +62,7 @@ impl Settings {
 }
 fn ensure_base_url(value: &str, label: &str) -> AppResult<()> {
     if value.trim().is_empty() {
-        return Err(AppError::Validation(format!("{label}的 base_url 不能为空")));
+        return Err(AppError::Validation(format!("{label}的服务地址不能为空")));
     }
     Ok(())
 }

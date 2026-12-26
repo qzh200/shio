@@ -18,14 +18,14 @@ import { ShortcutsSection } from "./sections/ShortcutsSection";
 import { TranslationSection } from "./sections/TranslationSection";
 import { useResetSettingsSection, useSettingsData } from "./useSettings";
 const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
-  audio: "选择采集来源、输入设备与语音分段参数。",
-  asr: "选择本地 Whisper 或 OpenAI 兼容识别服务。",
-  translation: "配置翻译服务商、源语言与目标语言，并试译验证连接。",
-  network: "选择自动识别系统代理、自定义代理或关闭代理，用于翻译、识别、模型下载与更新。",
-  overlay: "调整悬浮字幕窗的外观与交互方式，修改后立即生效。",
-  appearance: "设置外观主题、主窗口尺寸、关闭行为与开机启动。",
-  shortcuts: "自定义全局快捷键，查看窗口内固定快捷键。",
-  about: "查看应用信息与数据占用，检查更新、导出诊断信息或恢复默认设置。",
+  audio: "配置音频输入与语音分段。",
+  asr: "配置语音识别方式与模型。",
+  translation: "配置翻译方式并验证连接。",
+  network: "配置应用访问网络的方式。",
+  overlay: "调整悬浮字幕窗的外观与交互。",
+  appearance: "调整界面外观与窗口行为。",
+  shortcuts: "管理全局与窗口内快捷键。",
+  about: "查看应用信息、数据与更新。",
 };
 /** 会话进行中提示：即时生效项与下次会话生效项的区分。 */
 export const RUNNING_NOTICE = "会话进行中：悬浮窗外观、主题与窗口尺寸立即生效，其余设置下次开始会话时生效";

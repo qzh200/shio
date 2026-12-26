@@ -80,7 +80,7 @@ function EmptyHistory() {
     <div className="relative flex h-full min-h-[320px] flex-col items-center justify-center gap-4 px-6 text-center">
       <div aria-hidden="true" className="grid-noise pointer-events-none absolute inset-0 opacity-50" />
       <span data-testid="history-empty-icon" className="relative flex h-16 w-16 items-center justify-center rounded-2xl border border-line-strong bg-[var(--surface-2)] text-ink-muted shadow-panel"><History className="h-6 w-6" aria-hidden="true" /></span>
-      <div className="relative"><p className="text-sm font-semibold text-ink">还没有历史记录</p><p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-ink-muted">完成一次翻译会话后，会话摘要、逐行字幕与导出文件会显示在这里。</p></div>
+      <div className="relative"><p className="text-sm font-semibold text-ink">还没有历史记录</p><p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-ink-muted">完成一次翻译会话后，会话摘要与逐行字幕会显示在这里。</p></div>
     </div>
   );
 }

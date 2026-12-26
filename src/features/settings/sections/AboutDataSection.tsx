@@ -115,8 +115,8 @@ export function AboutDataSection({ running }: AboutDataSectionProps) {
       </div>
       <div className="flex flex-col gap-3 border-t border-line pt-5">
         <SubHeading>诊断与引导</SubHeading>
-        <ActionCard title="导出诊断信息" description="导出日志与诊断信息，便于排查问题。" action={<BusyButton variant="outline" size="sm" className="rounded-lg" icon={FileText} busy={exporting} onClick={() => void handleExportDiagnostics()}>导出诊断信息</BusyButton>} />
-        <ActionCard title="使用引导" description="重新显示首次启动时的使用引导。" action={<BusyButton variant="outline" size="sm" className="rounded-lg" icon={BookOpen} busy={reopening} onClick={() => void handleReopenOnboarding()}>重新打开使用引导</BusyButton>} />
+        <ActionCard title="导出诊断信息" description="包含运行日志与当前配置，便于排查问题。" action={<BusyButton variant="outline" size="sm" className="rounded-lg" icon={FileText} busy={exporting} onClick={() => void handleExportDiagnostics()}>导出诊断信息</BusyButton>} />
+        <ActionCard title="使用引导" description="再次查看初始配置步骤。" action={<BusyButton variant="outline" size="sm" className="rounded-lg" icon={BookOpen} busy={reopening} onClick={() => void handleReopenOnboarding()}>重新打开使用引导</BusyButton>} />
       </div>
       <div className="flex flex-col gap-3 border-t border-line pt-5">
         <SubHeading>数据</SubHeading>
