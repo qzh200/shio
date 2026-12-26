@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { toast } from "sonner";
 import {
   Download,
   FileText,
@@ -16,6 +17,7 @@ import { languageLabel } from "@/lib/languages";
 import { cn } from "@/lib/utils";
 import type { SessionSummary, SubtitleSegment } from "@/types";
 import { TiltCard } from "@/components/glass/TiltCard";
+import { usePipeline } from "@/features/live/usePipeline";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -163,11 +165,13 @@ function EmptyHistory() {
 function SessionList({
   sessions,
   selectedId,
+  activeSessionId,
   onSelect,
   onRequestDelete,
 }: {
   sessions: SessionSummary[];
   selectedId: number | null;
+  activeSessionId: number | null;
   onSelect: (sessionId: number) => void;
   onRequestDelete: (session: SessionSummary) => void;
 }) {
@@ -191,6 +195,7 @@ function SessionList({
             const selected = session.id === selectedId;
             const preview = session.preview?.trim();
             const label = formatDateTime(session.startedAt);
+            const active = session.id === activeSessionId;
             return (
               <li key={session.id} className="group relative">
                 <button
@@ -208,12 +213,23 @@ function SessionList({
                     <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                       {label}
                     </span>
-                    <Badge
-                      variant={selected ? "default" : "outline"}
-                      className="tabular-nums"
-                    >
-                      {session.segmentCount} 段
-                    </Badge>
+                    <span className="flex shrink-0 items-center gap-1">
+                      {active ? (
+                        <Badge variant="success">
+                          <span
+                            aria-hidden="true"
+                            className="h-1.5 w-1.5 rounded-full bg-success motion-safe:animate-pulse"
+                          />
+                          进行中
+                        </Badge>
+                      ) : null}
+                      <Badge
+                        variant={selected ? "default" : "outline"}
+                        className="tabular-nums"
+                      >
+                        {session.segmentCount} 段
+                      </Badge>
+                    </span>
                   </span>
                   <span
                     className={cn(
@@ -227,17 +243,30 @@ function SessionList({
 
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`删除会话 ${label}`}
-                      onClick={() => onRequestDelete(session)}
-                      className="absolute right-1.5 top-1/2 h-7 w-7 -translate-y-1/2 text-muted-foreground hover:bg-destructive/10 hover:text-destructive-text lg:opacity-0 lg:group-hover:opacity-100 lg:focus-visible:opacity-100"
+                    <span
+                      tabIndex={active ? 0 : -1}
+                      aria-label={active ? "会话进行中，请先停止后再删除" : undefined}
+                      className={cn(
+                        "absolute right-1.5 top-1/2 -translate-y-1/2 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        !active &&
+                          "lg:opacity-0 lg:group-hover:opacity-100 lg:focus-within:opacity-100",
+                      )}
                     >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`删除会话 ${label}`}
+                        disabled={active}
+                        onClick={() => onRequestDelete(session)}
+                        className="h-7 w-7 text-muted-foreground hover:bg-destructive/10 hover:text-destructive-text disabled:text-muted-foreground/45"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Button>
+                    </span>
                   </TooltipTrigger>
-                  <TooltipContent>删除会话</TooltipContent>
+                  <TooltipContent>
+                    {active ? "会话进行中，请先停止后再删除" : "删除会话"}
+                  </TooltipContent>
                 </Tooltip>
               </li>
             );
@@ -352,6 +381,9 @@ function ConfirmDialog({
 
 export function HistoryPage() {
   const history = useHistory();
+  const { state: pipelineState } = usePipeline();
+  const sessionRunning = pipelineState.running;
+  const activeSessionId = sessionRunning ? pipelineState.sessionId : null;
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
   const [clearOpen, setClearOpen] = useState(false);
 
@@ -377,13 +409,40 @@ export function HistoryPage() {
     exportSession,
   } = history;
 
+  // 进行中的会话仍在写入数据库，删除会话行会让后续字幕落库外键失败，必须阻止。
+  const handleDeleteRequest = (session: SessionSummary) => {
+    if (session.id === activeSessionId) {
+      toast.error("会话进行中，请先停止后再删除");
+      return;
+    }
+    setDeleteTarget(session);
+  };
+
   const handleDeleteConfirm = async () => {
     if (!deleteTarget) return;
+    if (deleteTarget.id === activeSessionId) {
+      toast.error("会话进行中，请先停止后再删除");
+      setDeleteTarget(null);
+      return;
+    }
     const removed = await removeSession(deleteTarget.id);
     if (removed) setDeleteTarget(null);
   };
 
+  const handleClearRequest = () => {
+    if (sessionRunning) {
+      toast.error("会话进行中，请先停止后再清空");
+      return;
+    }
+    setClearOpen(true);
+  };
+
   const handleClearConfirm = async () => {
+    if (sessionRunning) {
+      toast.error("会话进行中，请先停止后再清空");
+      setClearOpen(false);
+      return;
+    }
     const cleared = await clearAll();
     if (cleared) setClearOpen(false);
   };
@@ -420,8 +479,9 @@ export function HistoryPage() {
             <SessionList
               sessions={sessions}
               selectedId={selectedId}
+              activeSessionId={activeSessionId}
               onSelect={selectSession}
-              onRequestDelete={setDeleteTarget}
+              onRequestDelete={handleDeleteRequest}
             />
 
             <Card className="flex max-h-[calc(100vh-210px)] min-h-[420px] min-w-0 flex-col overflow-hidden p-0">
@@ -467,16 +527,31 @@ export function HistoryPage() {
                         )}
                         导出 Markdown
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="text-destructive-text hover:bg-destructive/10 hover:text-destructive-text"
-                        onClick={() => setClearOpen(true)}
-                        disabled={isClearing || deletingId !== null}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        清空历史
-                      </Button>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span
+                            tabIndex={sessionRunning ? 0 : -1}
+                            aria-label={
+                              sessionRunning ? "会话进行中，请先停止后再清空历史" : undefined
+                            }
+                            className="w-fit rounded-[10px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="text-destructive-text hover:bg-destructive/10 hover:text-destructive-text"
+                              onClick={handleClearRequest}
+                              disabled={sessionRunning || isClearing || deletingId !== null}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              清空历史
+                            </Button>
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          {sessionRunning ? "会话进行中，请先停止后再清空历史" : "清空全部历史会话"}
+                        </TooltipContent>
+                      </Tooltip>
                     </div>
                   </header>
 

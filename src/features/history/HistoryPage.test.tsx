@@ -1,8 +1,9 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { PipelineProvider } from "@/features/live/usePipeline";
 import {
   clearHistory,
   deleteSession,
@@ -10,8 +11,37 @@ import {
   listSessions,
   sessionSegments,
 } from "@/lib/api/history";
-import type { SessionSummary, SubtitleSegment } from "@/types";
+import { getPipelineState, startSession, stopSession } from "@/lib/api/session";
+import type { PipelineState, SessionSummary, SubtitleSegment } from "@/types";
 import { HistoryPage } from "./HistoryPage";
+
+const eventMocks = vi.hoisted(() => ({
+  handlers: {} as {
+    pipelineState?: (payload: PipelineState) => void;
+  },
+  unlisten: {
+    subtitle: vi.fn(),
+    pipelineState: vi.fn(),
+    pipelineError: vi.fn(),
+    audioLevel: vi.fn(),
+  },
+}));
+
+vi.mock("@/lib/api/events", () => ({
+  onSubtitle: vi.fn(() => Promise.resolve(eventMocks.unlisten.subtitle)),
+  onPipelineState: vi.fn((cb: (payload: PipelineState) => void) => {
+    eventMocks.handlers.pipelineState = cb;
+    return Promise.resolve(eventMocks.unlisten.pipelineState);
+  }),
+  onPipelineError: vi.fn(() => Promise.resolve(eventMocks.unlisten.pipelineError)),
+  onAudioLevel: vi.fn(() => Promise.resolve(eventMocks.unlisten.audioLevel)),
+}));
+
+vi.mock("@/lib/api/session", () => ({
+  getPipelineState: vi.fn(),
+  startSession: vi.fn(),
+  stopSession: vi.fn(),
+}));
 
 vi.mock("@/lib/api/history", () => ({
   listSessions: vi.fn(),
@@ -69,6 +99,30 @@ const SEGMENTS_1: SubtitleSegment[] = [
   },
 ];
 
+const RUNNING_SESSION: SessionSummary = {
+  id: 3,
+  startedAt: "2026-12-25T11:00:00+08:00",
+  endedAt: null,
+  sourceLang: "en",
+  targetLang: "zh-CN",
+  segmentCount: 1,
+  preview: "live now",
+};
+
+const IDLE_STATE: PipelineState = {
+  running: false,
+  sessionId: null,
+  phase: "idle",
+  error: null,
+};
+
+const RUNNING_STATE: PipelineState = {
+  running: true,
+  sessionId: RUNNING_SESSION.id,
+  phase: "listening",
+  error: null,
+};
+
 const SEGMENTS_2: SubtitleSegment[] = [
   {
     id: 21,
@@ -98,7 +152,9 @@ function renderPage() {
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <HistoryPage />
+        <PipelineProvider>
+          <HistoryPage />
+        </PipelineProvider>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -106,6 +162,9 @@ function renderPage() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(getPipelineState).mockReset().mockResolvedValue(IDLE_STATE);
+  vi.mocked(startSession).mockReset();
+  vi.mocked(stopSession).mockReset();
   vi.mocked(listSessions).mockResolvedValue([]);
   vi.mocked(sessionSegments).mockResolvedValue([]);
   vi.mocked(deleteSession).mockResolvedValue(undefined);
@@ -323,4 +382,100 @@ test("export failure shows error toast", async () => {
   await waitFor(() =>
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("写入文件失败")),
   );
+});
+
+test("disables deleting the running session and clearing history while running", async () => {
+  vi.mocked(listSessions).mockResolvedValue([RUNNING_SESSION, SESSION_2]);
+  vi.mocked(sessionSegments).mockResolvedValue(SEGMENTS_1);
+  vi.mocked(getPipelineState).mockResolvedValue(RUNNING_STATE);
+  renderPage();
+
+  const runningRow = (await screen.findByText("live now")).closest("li") as HTMLElement;
+  expect(runningRow).not.toBeNull();
+  const activeDelete = within(runningRow).getByRole("button", { name: /^删除会话/ });
+  const clearButton = await screen.findByRole("button", { name: "清空历史" });
+
+  await waitFor(() => expect(within(runningRow).getByText("进行中")).toBeInTheDocument());
+  await waitFor(() => expect(activeDelete).toBeDisabled());
+  expect(clearButton).toBeDisabled();
+
+  const completedRow = screen.getByText("good morning").closest("li") as HTMLElement;
+  const completedDelete = within(completedRow).getByRole("button", { name: /^删除会话/ });
+  expect(completedDelete).toBeEnabled();
+  expect(within(completedRow).queryByText("进行中")).not.toBeInTheDocument();
+
+  // 禁用态点击不会打开确认框或调用删除接口。
+  const user = userEvent.setup();
+  await user.click(activeDelete);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(deleteSession).not.toHaveBeenCalled();
+
+  // 会话停止后，进行中徽标消失，删除与清空恢复可用。
+  await waitFor(() => expect(eventMocks.handlers.pipelineState).toBeTypeOf("function"));
+  await act(async () => {
+    eventMocks.handlers.pipelineState?.(IDLE_STATE);
+  });
+  await waitFor(() => expect(screen.getByRole("button", { name: "清空历史" })).toBeEnabled());
+  expect(screen.queryByText("进行中")).not.toBeInTheDocument();
+  const deleteButtons = screen.getAllByRole("button", { name: /^删除会话/ });
+  expect(deleteButtons).toHaveLength(2);
+  for (const button of deleteButtons) expect(button).toBeEnabled();
+});
+
+test("keeps delete and clear enabled when the pipeline is idle", async () => {
+  vi.mocked(listSessions).mockResolvedValue([SESSION_1]);
+  vi.mocked(sessionSegments).mockResolvedValue(SEGMENTS_1);
+  renderPage();
+
+  await screen.findByText("你好");
+  await waitFor(() => expect(getPipelineState).toHaveBeenCalled());
+  expect(screen.getByRole("button", { name: /^删除会话/ })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "清空历史" })).toBeEnabled();
+  expect(screen.queryByText("进行中")).not.toBeInTheDocument();
+});
+
+test("blocks clear confirm if a session starts while the dialog is open", async () => {
+  vi.mocked(listSessions).mockResolvedValue([SESSION_1]);
+  vi.mocked(sessionSegments).mockResolvedValue(SEGMENTS_1);
+  renderPage();
+
+  await screen.findByText("你好");
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "清空历史" }));
+  const dialog = await screen.findByRole("dialog");
+
+  await waitFor(() => expect(eventMocks.handlers.pipelineState).toBeTypeOf("function"));
+  await act(async () => {
+    eventMocks.handlers.pipelineState?.(RUNNING_STATE);
+  });
+  await user.click(within(dialog).getByRole("button", { name: "确认清空" }));
+
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith("会话进行中，请先停止后再清空"),
+  );
+  expect(clearHistory).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+test("blocks delete confirm if the session starts while the dialog is open", async () => {
+  vi.mocked(listSessions).mockResolvedValue([SESSION_1]);
+  vi.mocked(sessionSegments).mockResolvedValue(SEGMENTS_1);
+  renderPage();
+
+  await screen.findByText("你好");
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: /^删除会话/ }));
+  const dialog = await screen.findByRole("dialog");
+
+  await waitFor(() => expect(eventMocks.handlers.pipelineState).toBeTypeOf("function"));
+  await act(async () => {
+    eventMocks.handlers.pipelineState?.({ ...RUNNING_STATE, sessionId: SESSION_1.id });
+  });
+  await user.click(within(dialog).getByRole("button", { name: "确认删除" }));
+
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith("会话进行中，请先停止后再删除"),
+  );
+  expect(deleteSession).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 });
