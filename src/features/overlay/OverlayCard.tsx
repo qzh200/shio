@@ -6,6 +6,7 @@ import {
   EyeOff,
   GripHorizontal,
   Lock,
+  PanelTopClose,
   PanelTopOpen,
   Play,
   PointerOff,
@@ -61,7 +62,7 @@ function OverlayIconButton({ label, tooltip, onClick, children }: OverlayIconBut
           type="button"
           aria-label={label}
           onClick={onClick}
-          className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-foreground/[0.06] text-ink-muted transition-[background-color,color,transform] duration-150 hover:bg-foreground/[0.12] hover:text-ink active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent"
+          className="relative inline-flex h-6 w-6 items-center justify-center rounded-full bg-foreground/[0.06] text-ink-muted transition-[background-color,color,transform] duration-150 after:absolute after:-inset-1 after:content-[''] hover:bg-foreground/[0.12] hover:text-ink active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent"
         >
           {children}
         </button>
@@ -153,7 +154,7 @@ export function OverlayCard({
           data-testid="overlay-top-bar"
           {...dragAttr}
           className={cn(
-            "relative z-10 flex h-10 shrink-0 select-none items-center gap-2 px-3.5 text-[11px] text-ink-muted opacity-0 group-hover/frame:opacity-100 group-focus-within/frame:opacity-100",
+            "absolute inset-x-0 top-0 z-20 flex h-10 select-none items-center gap-2 px-3.5 text-[11px] text-ink-muted opacity-0 group-hover/frame:opacity-100 group-focus-within/frame:opacity-100",
             !reducedMotion && "transition-opacity duration-200",
             settings.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing",
           )}
@@ -191,33 +192,33 @@ export function OverlayCard({
             ) : null}
           </div>
 
-          {settings.clickThrough ? (
+          <div className="flex shrink-0 items-center gap-1.5">
             <Tooltip>
               <TooltipTrigger asChild>
-                <span
-                  role="img"
-                  aria-label={CLICK_THROUGH_HINT}
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-warning/40 bg-warning/10 text-warning-text"
+                <button
+                  type="button"
+                  aria-label={settings.showOriginal ? "隐藏原文" : "显示原文"}
+                  aria-pressed={settings.showOriginal}
+                  onClick={onToggleShowOriginal}
+                  className={cn(
+                    "relative inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium transition-[background-color,color,transform] duration-150 after:absolute after:-inset-1 after:content-[''] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent",
+                    settings.showOriginal
+                      ? "bg-primary/20 text-primary"
+                      : "bg-foreground/[0.06] text-ink-muted hover:bg-foreground/[0.12] hover:text-ink",
+                  )}
                 >
-                  <PointerOff className="h-3 w-3" aria-hidden="true" />
-                </span>
+                  {settings.showOriginal ? (
+                    <EyeOff className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <Eye className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  原文
+                </button>
               </TooltipTrigger>
-              <TooltipContent side="bottom">{CLICK_THROUGH_HINT}</TooltipContent>
+              <TooltipContent side="bottom">
+                {settings.showOriginal ? "隐藏原文" : "显示原文"}
+              </TooltipContent>
             </Tooltip>
-          ) : null}
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            <OverlayIconButton
-              label={settings.showOriginal ? "隐藏原文" : "显示原文"}
-              tooltip={settings.showOriginal ? "隐藏原文" : "显示原文"}
-              onClick={onToggleShowOriginal}
-            >
-              {settings.showOriginal ? (
-                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </OverlayIconButton>
             {state.running ? (
               <OverlayIconButton label="停止" tooltip="停止会话" onClick={onStop}>
                 <Square className="h-3 w-3 fill-current" aria-hidden="true" />
@@ -231,7 +232,7 @@ export function OverlayCard({
               <PanelTopOpen className="h-3.5 w-3.5" aria-hidden="true" />
             </OverlayIconButton>
             <OverlayIconButton label="隐藏" tooltip="隐藏悬浮窗" onClick={onHide}>
-              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+              <PanelTopClose className="h-3.5 w-3.5" aria-hidden="true" />
             </OverlayIconButton>
           </div>
         </div>
@@ -247,12 +248,23 @@ export function OverlayCard({
               </span>
               <span className="overlay-text text-sm font-medium text-ink">等待音频…</span>
             </div>
-            <p className="overlay-text m-0 text-xs text-ink-muted/85">
+            <p className="overlay-text m-0 text-xs text-ink-muted">
               开始监听后，识别与翻译结果会实时显示在这里
             </p>
+            {!state.running ? (
+              <button
+                type="button"
+                aria-label="开始监听"
+                onClick={onStart}
+                className="mt-1 inline-flex h-8 items-center gap-1.5 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                开始监听
+              </button>
+            ) : null}
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col justify-end gap-2 overflow-hidden px-5 pb-4 pt-1">
+          <div className="flex min-h-0 flex-1 flex-col justify-end gap-2 overflow-hidden px-5 pb-4 pt-2">
             <AnimatePresence initial={false}>
               {visibleLines.map((segment, index) => {
                 const isLatest = index === visibleLines.length - 1;
@@ -327,6 +339,21 @@ export function OverlayCard({
             </AnimatePresence>
           </div>
         )}
+        {settings.clickThrough ? (
+          <div
+            data-testid="overlay-click-through-badge"
+            role="img"
+            aria-label={CLICK_THROUGH_HINT}
+            title={CLICK_THROUGH_HINT}
+            className={cn(
+              "pointer-events-none absolute right-3 top-3 z-30 inline-flex items-center gap-1.5 rounded-full border border-warning/40 bg-[var(--overlay-bg)] px-2 py-1 text-[11px] font-medium text-warning-text",
+              settings.contrast === "high" && "overlay-contrast-high",
+            )}
+          >
+            <PointerOff className="h-3 w-3" aria-hidden="true" />
+            点击穿透
+          </div>
+        ) : null}
       </div>
     </div>
   );

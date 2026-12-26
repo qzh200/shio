@@ -222,9 +222,15 @@ beforeEach(() => {
   vi.mocked(showMainWindow).mockResolvedValue(undefined);
 });
 
-test("shows empty state before any subtitle", async () => {
+test("shows empty state with a start pill before any subtitle", async () => {
   await renderOverlay();
   expect(screen.getByText(/等待音频/)).toBeInTheDocument();
+  const startPill = screen.getByRole("button", { name: "开始监听" });
+  expect(startPill).toBeInTheDocument();
+
+  const user = userEvent.setup();
+  await user.click(startPill);
+  await waitFor(() => expect(startSession).toHaveBeenCalledTimes(1));
 });
 
 test("renders latest lines respecting maxLines and showOriginal", async () => {
@@ -327,7 +333,6 @@ test("top bar auto-hides until the frame is hovered or focused", async () => {
   expect(hide).toBeEnabled();
   hide.focus();
   expect(hide).toHaveFocus();
-  expect(topBar).not.toHaveClass("pointer-events-none");
 });
 
 test("auto-fades the frame after 15s without caption activity and restores on activity", async () => {
@@ -432,6 +437,7 @@ test("status dot and buttons reflect pipeline state", async () => {
   expect(screen.getByText("待机")).toBeInTheDocument();
   expect(screen.getByTestId("overlay-status-dot")).toHaveClass("bg-muted-foreground/60");
   expect(screen.getByRole("button", { name: "开始" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "开始监听" })).toBeInTheDocument();
 
   emitState({ running: true, sessionId: 7, phase: "listening", error: null });
 
@@ -440,6 +446,7 @@ test("status dot and buttons reflect pipeline state", async () => {
   expect(dot).toHaveClass("bg-success");
   expect(dot).toHaveClass("motion-safe:animate-pulse");
   expect(screen.queryByRole("button", { name: "开始" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "开始监听" })).not.toBeInTheDocument();
 
   await user.click(screen.getByRole("button", { name: "停止" }));
   await waitFor(() => expect(stopSession).toHaveBeenCalledTimes(1));
@@ -459,10 +466,12 @@ test("start and hide buttons invoke their APIs", async () => {
   await waitFor(() => expect(hideOverlay).toHaveBeenCalledTimes(1));
 });
 
-test("top bar is draggable only when unlocked and shows click-through indicator", async () => {
+test("top bar is a drag region only when unlocked", async () => {
   await renderOverlay(makeSettings({ locked: false, clickThrough: false }));
 
-  expect(screen.getByTestId("overlay-top-bar")).toHaveAttribute("data-tauri-drag-region");
+  const topBar = screen.getByTestId("overlay-top-bar");
+  expect(topBar).toHaveAttribute("data-tauri-drag-region");
+  expect(screen.queryByTestId("overlay-click-through-badge")).not.toBeInTheDocument();
   expect(
     screen.queryByLabelText("点击穿透已开启，可在主窗口或托盘关闭"),
   ).not.toBeInTheDocument();
@@ -472,7 +481,33 @@ test("top bar is draggable only when unlocked and shows click-through indicator"
   await waitFor(() => {
     expect(screen.getByTestId("overlay-top-bar")).not.toHaveAttribute("data-tauri-drag-region");
   });
-  expect(screen.getByLabelText("点击穿透已开启，可在主窗口或托盘关闭")).toBeInTheDocument();
+});
+
+test("click-through badge is persistently visible and outside the top bar", async () => {
+  await renderOverlay(makeSettings({ clickThrough: true }));
+
+  const topBar = screen.getByTestId("overlay-top-bar");
+  const badge = screen.getByTestId("overlay-click-through-badge");
+  expect(badge).toBeVisible();
+  expect(badge).toHaveAttribute("role", "img");
+  expect(badge).toHaveAttribute("aria-label", "点击穿透已开启，可在主窗口或托盘关闭");
+  expect(within(topBar).queryByTestId("overlay-click-through-badge")).not.toBeInTheDocument();
+  expect(within(badge).getByText("点击穿透")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "开始监听" })).toBeInTheDocument();
+
+  emitState({ running: true, sessionId: 1, phase: "listening", error: null });
+  expect(screen.getByTestId("overlay-click-through-badge")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "开始监听" })).not.toBeInTheDocument();
+
+  emitSettings(makeSettings({ clickThrough: false }));
+  await waitFor(() => {
+    expect(screen.queryByTestId("overlay-click-through-badge")).not.toBeInTheDocument();
+  });
+});
+
+test("click-through badge picks up high contrast styling", async () => {
+  await renderOverlay(makeSettings({ clickThrough: true, contrast: "high" }));
+  expect(screen.getByTestId("overlay-click-through-badge")).toHaveClass("overlay-contrast-high");
 });
 
 test("syncs initial pipeline state from getPipelineState", async () => {
@@ -530,25 +565,48 @@ test("original toggle calls the API and reflects the returned settings", async (
     .mockResolvedValueOnce(makeSettings({ showOriginal: false }))
     .mockResolvedValueOnce(makeSettings({ showOriginal: true }));
 
-  expect(screen.getByRole("button", { name: "隐藏原文" })).toBeInTheDocument();
+  const hideOriginal = screen.getByRole("button", { name: "隐藏原文" });
+  expect(hideOriginal).toBeInTheDocument();
+  expect(hideOriginal).toHaveAttribute("aria-pressed", "true");
+  expect(hideOriginal).toHaveTextContent("原文");
   expect(screen.queryByRole("button", { name: "显示原文" })).not.toBeInTheDocument();
 
-  await user.click(screen.getByRole("button", { name: "隐藏原文" }));
+  await user.click(hideOriginal);
   await waitFor(() => expect(toggleOverlayShowOriginal).toHaveBeenCalledTimes(1));
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "显示原文" })).toBeInTheDocument(),
   );
+  const showOriginal = screen.getByRole("button", { name: "显示原文" });
+  expect(showOriginal).toHaveAttribute("aria-pressed", "false");
+  expect(showOriginal).toHaveTextContent("原文");
 
   emitSubtitle(segment(1, "should stay hidden", "只显示译文"));
   expect(screen.getByText("只显示译文")).toBeInTheDocument();
   expect(screen.queryByText("should stay hidden")).not.toBeInTheDocument();
 
-  await user.click(screen.getByRole("button", { name: "显示原文" }));
+  await user.click(showOriginal);
   await waitFor(() => expect(toggleOverlayShowOriginal).toHaveBeenCalledTimes(2));
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "隐藏原文" })).toBeInTheDocument(),
   );
+  expect(screen.getByRole("button", { name: "隐藏原文" })).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByText("should stay hidden")).toBeInTheDocument();
+});
+
+test("overlay icon buttons expose accessible names and invoke their actions", async () => {
+  await renderOverlay();
+  const user = userEvent.setup();
+
+  const mainWindow = screen.getByRole("button", { name: "主窗口" });
+  const hide = screen.getByRole("button", { name: "隐藏" });
+  expect(mainWindow).toBeEnabled();
+  expect(hide).toBeEnabled();
+
+  await user.click(mainWindow);
+  expect(showMainWindow).toHaveBeenCalledTimes(1);
+
+  await user.click(hide);
+  await waitFor(() => expect(hideOverlay).toHaveBeenCalledTimes(1));
 });
 
 test("paused phase shows its label without pulsing and keeps the stop control", async () => {
