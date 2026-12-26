@@ -12,6 +12,7 @@ use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::{OverlaySettings, Settings};
 use crate::frontend_events::EVENT_SETTINGS_CHANGED;
 use crate::state::AppState;
+use crate::storage::secrets;
 
 use super::settings::persist_settings;
 
@@ -455,7 +456,7 @@ pub(crate) fn persist_main_resize(state: &AppState, generation: u64) -> Option<S
     }
     let snapshot = state.settings.read().unwrap().clone();
     match state.write_settings_file(&snapshot) {
-        Ok(()) => Some(snapshot),
+        Ok(()) => Some(secrets::redact(&snapshot)),
         Err(err) => {
             log::warn!("保存主窗口尺寸失败：{err}");
             None
@@ -518,7 +519,7 @@ pub fn set_overlay_preset(
         .get_webview_window("overlay")
         .and_then(|window| window_monitor_area(&window))
     else {
-        return Ok(state.settings.read().unwrap().clone());
+        return Ok(secrets::redact(&state.settings.read().unwrap()));
     };
     let (x, y) = preset_overlay_position(preset, width, height, area);
     update_overlay_settings(&app, &state, |overlay| {
@@ -529,22 +530,28 @@ pub fn set_overlay_preset(
 
 #[tauri::command]
 pub fn show_overlay(app: AppHandle) -> AppResult<()> {
-    overlay_window(&app)?.show().map_err(window_error)
+    overlay_window(&app)?.show().map_err(window_error)?;
+    crate::tray::refresh(&app);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn hide_overlay(app: AppHandle) -> AppResult<()> {
-    overlay_window(&app)?.hide().map_err(window_error)
+    overlay_window(&app)?.hide().map_err(window_error)?;
+    crate::tray::refresh(&app);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn toggle_overlay(app: AppHandle) -> AppResult<()> {
     let window = overlay_window(&app)?;
     if window.is_visible().map_err(window_error)? {
-        window.hide().map_err(window_error)
+        window.hide().map_err(window_error)?;
     } else {
-        window.show().map_err(window_error)
+        window.show().map_err(window_error)?;
     }
+    crate::tray::refresh(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -708,7 +715,7 @@ mod tests {
         let pending_generation = state.overlay_move_generation.load(Ordering::SeqCst);
         let mut next = state.settings.read().unwrap().clone();
         next.overlay.click_through = true;
-        super::super::settings::save_settings_locked(&state, next).unwrap();
+        state.persist_settings(next).unwrap();
         persist_overlay_move(&state, pending_generation);
         let persisted = state.settings_store.load();
         assert!(
@@ -926,7 +933,7 @@ mod tests {
         let overlay_generation = state.overlay_move_generation.load(Ordering::SeqCst);
         let mut next = state.settings.read().unwrap().clone();
         next.general.theme = crate::domain::settings::ThemeMode::Dark;
-        super::super::settings::save_settings_locked(&state, next).unwrap();
+        state.persist_settings(next).unwrap();
         assert_eq!(
             state.main_resize_generation.load(Ordering::SeqCst),
             pending_generation + 1
@@ -957,5 +964,37 @@ mod tests {
             ),
             (1320, 880)
         );
+    }
+
+    #[test]
+    fn persist_main_resize_returns_redacted_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = std::sync::Arc::new(crate::storage::secrets::MemorySecretStore::new());
+        let sink: crate::pipeline::EventSink = std::sync::Arc::new(|_| {});
+        let state =
+            AppState::initialize_with_secrets(dir.path().to_path_buf(), sink, secrets.clone())
+                .unwrap();
+        let mut next = state.settings.read().unwrap().clone();
+        next.translation.deepl.api_key = "dl-resize-secret".into();
+        next.general.main_window_width = 1400;
+        next.general.main_window_height = 900;
+        state.persist_settings(next).unwrap();
+
+        let generation = state.main_resize_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let snapshot = persist_main_resize(&state, generation).expect("成功落盘应返回快照");
+        assert_eq!(
+            (
+                snapshot.general.main_window_width,
+                snapshot.general.main_window_height
+            ),
+            (1400, 900)
+        );
+        assert_eq!(snapshot.translation.deepl.api_key, "");
+        assert_eq!(
+            state.settings.read().unwrap().translation.deepl.api_key,
+            "dl-resize-secret"
+        );
+        let file = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
+        assert!(!file.contains("dl-resize-secret"));
     }
 }

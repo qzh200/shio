@@ -46,6 +46,8 @@ pub trait HistoryStore: Send + Sync {
         translated: Option<&str>,
     ) -> AppResult<()>;
     fn delete_session(&self, session_id: i64) -> AppResult<()>;
+    fn set_session_favorite(&self, session_id: i64, favorite: bool) -> AppResult<()>;
+    fn delete_segment(&self, segment_id: i64) -> AppResult<()>;
     fn clear_all(&self) -> AppResult<()>;
     fn session_markdown(&self, session_id: i64) -> AppResult<String>;
     fn session_srt(&self, session_id: i64) -> AppResult<String>;
@@ -74,7 +76,8 @@ impl SqliteHistoryStore {
                  ended_at TEXT,
                  source_lang TEXT NOT NULL,
                  target_lang TEXT NOT NULL,
-                 title TEXT
+                 title TEXT,
+                 favorite INTEGER NOT NULL DEFAULT 0
              );
              CREATE TABLE IF NOT EXISTS segments (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -106,6 +109,12 @@ impl SqliteHistoryStore {
                  VALUES (new.id, new.original, COALESCE(new.translated, ''));
              END;",
         )?;
+        // 旧库迁移：为既有 sessions 表补充 favorite 列（默认未收藏）。
+        if !table_has_column(&conn, "sessions", "favorite")? {
+            conn.execute_batch(
+                "ALTER TABLE sessions ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         // 旧库迁移：FTS 表首次创建后从现有 segments 重建索引，之后由触发器保持同步。
         let user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if user_version < SCHEMA_VERSION {
@@ -182,8 +191,32 @@ impl HistoryStore for SqliteHistoryStore {
         duration_ms: u32,
         latency_ms: u32,
     ) -> AppResult<i64> {
-        let conn = self.lock()?;
-        conn.execute(
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        // 首段入库前自动生成标题：仅在标题为空且会话尚无任何字幕段时（用户清空标题后不重写）。
+        let existing_segments: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM segments WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )?;
+        if existing_segments == 0 {
+            let title_is_null: Option<bool> = tx
+                .query_row(
+                    "SELECT title IS NULL FROM sessions WHERE id = ?1",
+                    params![session_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if title_is_null == Some(true) {
+                if let Some(title) = auto_title(original, translated) {
+                    tx.execute(
+                        "UPDATE sessions SET title = ?1 WHERE id = ?2 AND title IS NULL",
+                        params![title, session_id],
+                    )?;
+                }
+            }
+        }
+        tx.execute(
             "INSERT INTO segments (session_id, ts_ms, original, translated, detected_lang, duration_ms, latency_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
@@ -196,13 +229,15 @@ impl HistoryStore for SqliteHistoryStore {
                 i64::from(latency_ms),
             ],
         )?;
-        Ok(conn.last_insert_rowid())
+        let segment_id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(segment_id)
     }
 
     fn list_sessions(&self) -> AppResult<Vec<SessionSummary>> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
-            "SELECT s.id, s.started_at, s.ended_at, s.source_lang, s.target_lang, s.title,
+            "SELECT s.id, s.started_at, s.ended_at, s.source_lang, s.target_lang, s.title, s.favorite,
                     COUNT(seg.id) AS segment_count,
                     (SELECT first_seg.original FROM segments first_seg
                       WHERE first_seg.session_id = s.id
@@ -309,6 +344,35 @@ impl HistoryStore for SqliteHistoryStore {
     fn delete_session(&self, session_id: i64) -> AppResult<()> {
         let conn = self.lock()?;
         conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
+        Ok(())
+    }
+
+    fn set_session_favorite(&self, session_id: i64, favorite: bool) -> AppResult<()> {
+        let conn = self.lock()?;
+        let updated = conn.execute(
+            "UPDATE sessions SET favorite = ?1 WHERE id = ?2",
+            params![i64::from(favorite), session_id],
+        )?;
+        if updated == 0 {
+            return Err(AppError::NotFound(format!("会话不存在：{session_id}")));
+        }
+        Ok(())
+    }
+
+    fn delete_segment(&self, segment_id: i64) -> AppResult<()> {
+        let conn = self.lock()?;
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM segments WHERE id = ?1",
+                params![segment_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(AppError::NotFound(format!("字幕段不存在：{segment_id}")));
+        }
+        // AFTER DELETE 触发器同步清理 segments_fts。
+        conn.execute("DELETE FROM segments WHERE id = ?1", params![segment_id])?;
         Ok(())
     }
 
@@ -445,7 +509,7 @@ impl HistoryStore for SqliteHistoryStore {
         }
         let fts_query = fts_phrase(trimmed);
         let mut stmt = conn.prepare(
-            "SELECT s.id, s.started_at, s.ended_at, s.source_lang, s.target_lang, s.title,
+            "SELECT s.id, s.started_at, s.ended_at, s.source_lang, s.target_lang, s.title, s.favorite,
                     (SELECT COUNT(*) FROM segments WHERE session_id = s.id),
                     (SELECT first_seg.original FROM segments first_seg
                       WHERE first_seg.session_id = s.id
@@ -502,6 +566,44 @@ impl HistoryStore for SqliteHistoryStore {
 const FTS_MIN_QUERY_CHARS: usize = 3;
 /// 当前数据库 schema 版本；从 0 升级到 1 时建立并回填 FTS 索引。
 const SCHEMA_VERSION: i64 = 1;
+/// 自动标题最大字符数（超出时截断并追加 `…`）。
+const AUTO_TITLE_MAX_CHARS: usize = 32;
+
+/// 检查表是否已有指定列（用于旧库迁移时避免重复 ALTER TABLE）。
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> AppResult<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 首段自动标题：取译文（为空白时取原文）首个非空行，折叠空白后最多 32 字符，超出加 `…`。
+pub(crate) fn auto_title(original: &str, translated: Option<&str>) -> Option<String> {
+    let translated = translated.filter(|text| !text.trim().is_empty());
+    translated
+        .and_then(first_collapsed_line)
+        .or_else(|| first_collapsed_line(original))
+}
+
+fn first_collapsed_line(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let mut chars = collapsed.chars();
+    let head: String = chars.by_ref().take(AUTO_TITLE_MAX_CHARS).collect();
+    if chars.next().is_some() {
+        Some(format!("{head}…"))
+    } else {
+        Some(head)
+    }
+}
 
 /// 把用户输入转成 FTS5 引号短语，转义内部双引号，避免 MATCH 语法注入。
 fn fts_phrase(query: &str) -> String {
@@ -511,7 +613,7 @@ fn fts_phrase(query: &str) -> String {
 /// 短查询（<3 字符）的 LIKE 兜底搜索，保持与 trigram 之前一致的行为。
 fn search_sessions_like(conn: &Connection, pattern: &str) -> AppResult<Vec<SessionSearchResult>> {
     let mut stmt = conn.prepare(
-        "SELECT s.id, s.started_at, s.ended_at, s.source_lang, s.target_lang, s.title,
+        "SELECT s.id, s.started_at, s.ended_at, s.source_lang, s.target_lang, s.title, s.favorite,
                 (SELECT COUNT(*) FROM segments WHERE session_id = s.id),
                 (SELECT first_seg.original FROM segments first_seg
                   WHERE first_seg.session_id = s.id
@@ -569,7 +671,7 @@ fn session_with_segments(
 ) -> AppResult<(SessionSummary, Vec<SubtitleSegment>)> {
     let session: Option<SessionSummary> = conn
         .query_row(
-            "SELECT s.id, s.started_at, s.ended_at, s.source_lang, s.target_lang, s.title,
+            "SELECT s.id, s.started_at, s.ended_at, s.source_lang, s.target_lang, s.title, s.favorite,
                     (SELECT COUNT(*) FROM segments WHERE session_id = s.id),
                     (SELECT first_seg.original FROM segments first_seg
                       WHERE first_seg.session_id = s.id
@@ -649,7 +751,8 @@ fn segment_from_row(row: &Row<'_>) -> rusqlite::Result<SubtitleSegment> {
 }
 
 fn session_summary_from_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary> {
-    let count: i64 = row.get(6)?;
+    let favorite: i64 = row.get(6)?;
+    let count: i64 = row.get(7)?;
     Ok(SessionSummary {
         id: row.get(0)?,
         started_at: row.get(1)?,
@@ -657,8 +760,9 @@ fn session_summary_from_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary> {
         source_lang: row.get(3)?,
         target_lang: row.get(4)?,
         title: row.get(5)?,
+        favorite: favorite != 0,
         segment_count: u32::try_from(count).unwrap_or(u32::MAX),
-        preview: row.get(7)?,
+        preview: row.get(8)?,
     })
 }
 
@@ -1212,6 +1316,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = open_store(&dir);
         let session = store.create_session("en", "zh-CN").unwrap();
+        // 固定标题，避免首段自动标题把旧译文带入标题 LIKE 匹配，专注验证 FTS 触发器同步。
+        store.rename_session(session, Some("固定标题")).unwrap();
         let first = store
             .add_segment(
                 session,
@@ -1313,5 +1419,277 @@ mod tests {
         let results = reopened.search_sessions("transcript").unwrap();
         assert_eq!(results[0].matches.len(), 1);
         assert_eq!(results[0].match_count, 1);
+    }
+
+    fn title_of(store: &SqliteHistoryStore, session_id: i64) -> Option<String> {
+        store
+            .list_sessions()
+            .unwrap()
+            .into_iter()
+            .find(|session| session.id == session_id)
+            .unwrap()
+            .title
+    }
+
+    #[test]
+    fn favorite_defaults_false_and_toggles_in_list_and_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let id = store.create_session("en", "zh-CN").unwrap();
+        store
+            .add_segment(
+                id,
+                1_000,
+                "long phrase alpha",
+                Some("长短语"),
+                Some("en"),
+                500,
+                10,
+            )
+            .unwrap();
+        assert!(!store.list_sessions().unwrap()[0].favorite);
+
+        store.set_session_favorite(id, true).unwrap();
+        assert!(store.list_sessions().unwrap()[0].favorite);
+        // FTS 长查询与 LIKE 短查询结果均携带 favorite。
+        let by_fts = store.search_sessions("alpha").unwrap();
+        assert_eq!(by_fts.len(), 1);
+        assert!(by_fts[0].session.favorite);
+        let by_like = store.search_sessions("ph").unwrap();
+        assert_eq!(by_like.len(), 1);
+        assert!(by_like[0].session.favorite);
+
+        store.set_session_favorite(id, false).unwrap();
+        assert!(!store.list_sessions().unwrap()[0].favorite);
+        assert!(!store.search_sessions("alpha").unwrap()[0].session.favorite);
+        assert!(matches!(
+            store.set_session_favorite(9999, true).unwrap_err(),
+            AppError::NotFound(_)
+        ));
+    }
+
+    #[test]
+    fn legacy_database_without_favorite_column_is_migrated_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("shio.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE sessions (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     started_at TEXT NOT NULL,
+                     ended_at TEXT,
+                     source_lang TEXT NOT NULL,
+                     target_lang TEXT NOT NULL,
+                     title TEXT
+                 );
+                 INSERT INTO sessions (id, started_at, ended_at, source_lang, target_lang, title)
+                     VALUES (1, '2026-01-01T00:00:00+00:00', NULL, 'auto', 'zh-CN', 'legacy');",
+            )
+            .unwrap();
+        }
+        let store = open_store(&dir);
+        let sessions = store.list_sessions().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert!(!sessions[0].favorite);
+        store.set_session_favorite(1, true).unwrap();
+        assert!(store.list_sessions().unwrap()[0].favorite);
+
+        // 再次打开不会重复 ALTER TABLE，收藏状态保留。
+        drop(store);
+        let reopened = open_store(&dir);
+        assert!(reopened.list_sessions().unwrap()[0].favorite);
+    }
+
+    #[test]
+    fn delete_segment_removes_row_and_keeps_fts_in_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let session = store.create_session("en", "zh-CN").unwrap();
+        let keep = store
+            .add_segment(
+                session,
+                1_000,
+                "keep this phrase",
+                Some("保留译文"),
+                Some("en"),
+                500,
+                10,
+            )
+            .unwrap();
+        let removed = store
+            .add_segment(
+                session,
+                2_000,
+                "remove unique token",
+                Some("删除短语"),
+                Some("en"),
+                500,
+                10,
+            )
+            .unwrap();
+        assert_eq!(
+            store.search_sessions("unique token").unwrap()[0].match_count,
+            1
+        );
+
+        store.delete_segment(removed).unwrap();
+        assert!(store.search_sessions("unique token").unwrap().is_empty());
+        assert!(store.search_sessions("un").unwrap().is_empty());
+        assert!(store.segment(removed).is_err());
+        assert_eq!(store.segment(keep).unwrap().original, "keep this phrase");
+        let segments = store.session_segments(session).unwrap();
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].id, keep);
+        // 触发器已同步删除 FTS 行。
+        {
+            let conn = store.lock().unwrap();
+            let removed_fts: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM segments_fts WHERE rowid = ?1",
+                    params![removed],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(removed_fts, 0);
+            let total_fts: i64 = conn
+                .query_row("SELECT COUNT(*) FROM segments_fts", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(total_fts, 1);
+        }
+        assert_eq!(
+            store.search_sessions("keep this").unwrap()[0].match_count,
+            1
+        );
+        let sessions = store.list_sessions().unwrap();
+        assert_eq!(sessions[0].segment_count, 1);
+        assert_eq!(sessions[0].preview.as_deref(), Some("keep this phrase"));
+
+        // 删除不存在的字幕段返回 NotFound。
+        assert!(matches!(
+            store.delete_segment(removed).unwrap_err(),
+            AppError::NotFound(_)
+        ));
+        assert!(matches!(
+            store.delete_segment(999_999).unwrap_err(),
+            AppError::NotFound(_)
+        ));
+    }
+
+    #[test]
+    fn auto_title_helper_collapses_truncates_and_falls_back() {
+        assert_eq!(
+            auto_title("hello world", Some("你好世界")),
+            Some("你好世界".into())
+        );
+        assert_eq!(auto_title("hello", None), Some("hello".into()));
+        assert_eq!(auto_title("hello", Some("   ")), Some("hello".into()));
+        assert_eq!(
+            auto_title("  hello   world\tfoo  ", None),
+            Some("hello world foo".into())
+        );
+        assert_eq!(
+            auto_title("original line", Some("译文一行\n译文二行")),
+            Some("译文一行".into())
+        );
+        assert_eq!(auto_title("   ", None), None);
+        assert_eq!(auto_title("   ", Some(" \n ")), None);
+
+        let exact = "字".repeat(32);
+        assert_eq!(auto_title(&exact, None), Some(exact.clone()));
+        let over = "字".repeat(33);
+        assert_eq!(
+            auto_title(&over, None),
+            Some(format!("{}…", "字".repeat(32)))
+        );
+    }
+
+    #[test]
+    fn add_segment_auto_titles_only_the_first_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let session = store.create_session("en", "zh-CN").unwrap();
+        store
+            .add_segment(
+                session,
+                1_000,
+                "original line",
+                Some("  第一行  \n第二行"),
+                Some("en"),
+                500,
+                10,
+            )
+            .unwrap();
+        assert_eq!(title_of(&store, session).as_deref(), Some("第一行"));
+
+        // 后续段不覆盖自动标题。
+        store
+            .add_segment(
+                session,
+                2_000,
+                "second original",
+                Some("第二段译文"),
+                Some("en"),
+                500,
+                10,
+            )
+            .unwrap();
+        assert_eq!(title_of(&store, session).as_deref(), Some("第一行"));
+    }
+
+    #[test]
+    fn add_segment_auto_title_falls_back_to_original_and_truncates() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let session = store.create_session("en", "zh-CN").unwrap();
+        let long_original = format!("{}  extra", "a".repeat(40));
+        store
+            .add_segment(session, 1_000, &long_original, None, Some("en"), 500, 10)
+            .unwrap();
+        assert_eq!(
+            title_of(&store, session).as_deref(),
+            Some(format!("{}…", "a".repeat(32)).as_str())
+        );
+
+        let blank_translation = store.create_session("en", "zh-CN").unwrap();
+        store
+            .add_segment(
+                blank_translation,
+                1_000,
+                "fallback original",
+                Some("   "),
+                Some("en"),
+                500,
+                10,
+            )
+            .unwrap();
+        assert_eq!(
+            title_of(&store, blank_translation).as_deref(),
+            Some("fallback original")
+        );
+    }
+
+    #[test]
+    fn add_segment_never_overwrites_existing_or_cleared_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let renamed = store.create_session("en", "zh-CN").unwrap();
+        store.rename_session(renamed, Some("自定义标题")).unwrap();
+        store
+            .add_segment(renamed, 1_000, "hello", Some("你好"), None, 500, 10)
+            .unwrap();
+        assert_eq!(title_of(&store, renamed).as_deref(), Some("自定义标题"));
+
+        let cleared = store.create_session("en", "zh-CN").unwrap();
+        store
+            .add_segment(cleared, 1_000, "first line", Some("第一句"), None, 500, 10)
+            .unwrap();
+        assert_eq!(title_of(&store, cleared).as_deref(), Some("第一句"));
+        store.rename_session(cleared, None).unwrap();
+        assert_eq!(title_of(&store, cleared), None);
+        store
+            .add_segment(cleared, 2_000, "second line", Some("第二句"), None, 500, 10)
+            .unwrap();
+        assert_eq!(title_of(&store, cleared), None);
     }
 }

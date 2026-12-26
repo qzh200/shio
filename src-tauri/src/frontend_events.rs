@@ -18,6 +18,8 @@ pub const EVENT_SETTINGS_CHANGED: &str = "settings-changed";
 pub const EVENT_MODEL_DOWNLOAD: &str = "model-download";
 /// 应用更新下载进度。
 pub const EVENT_UPDATE_PROGRESS: &str = "update-progress";
+/// 托盘等原生入口请求前端跳转页面（`"settings"` / `"history"`）。
+pub const EVENT_NAVIGATE: &str = "navigate";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,6 +85,7 @@ mod tests {
         assert_eq!(EVENT_SETTINGS_CHANGED, "settings-changed");
         assert_eq!(EVENT_MODEL_DOWNLOAD, "model-download");
         assert_eq!(EVENT_UPDATE_PROGRESS, "update-progress");
+        assert_eq!(EVENT_NAVIGATE, "navigate");
         let level = serde_json::to_value(AudioLevelPayload { rms: 0.25 }).unwrap();
         assert_eq!(level["rms"], 0.25);
         let progress = serde_json::to_value(UpdateProgressPayload {

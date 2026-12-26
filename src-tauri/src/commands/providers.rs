@@ -19,8 +19,9 @@ use crate::paths;
 use crate::providers::expand_tilde;
 use crate::providers::whisper_models::{self, WhisperModelStatus};
 use crate::state::AppState;
+use crate::storage::history_store::HistoryStore;
 
-use super::settings::persist_settings;
+use super::settings::{persist_settings, resolve_draft_settings};
 
 const DOWNLOAD_PROVIDER: &str = "whisper_download";
 
@@ -175,16 +176,28 @@ fn try_acquire_download<'a>(state: &'a AppState, name: &str) -> AppResult<Downlo
     })
 }
 
+/// 显式传入下载源时优先使用，否则退回设置中的下载源。
+pub(crate) fn resolve_download_source(
+    explicit: Option<ModelDownloadSource>,
+    saved: ModelDownloadSource,
+) -> ModelDownloadSource {
+    explicit.unwrap_or(saved)
+}
+
 #[tauri::command]
 pub async fn download_whisper_model(
     app: AppHandle,
     state: State<'_, AppState>,
     name: String,
+    source: Option<ModelDownloadSource>,
 ) -> AppResult<String> {
     let spec = whisper_models::find_spec(&name)
         .ok_or_else(|| AppError::Validation(format!("未知的 Whisper 模型：{name}")))?;
     let _guard = try_acquire_download(state.inner(), &name)?;
-    let download_source = state.settings.read().unwrap().asr.local.download_source;
+    let download_source = resolve_download_source(
+        source,
+        state.settings.read().unwrap().asr.local.download_source,
+    );
 
     let dir = paths::models_dir();
     tokio::fs::create_dir_all(&dir).await?;
@@ -273,8 +286,11 @@ async fn fetch_model(
 }
 
 #[tauri::command]
-pub fn engine_readiness(state: State<'_, AppState>) -> AppResult<EngineReadiness> {
-    let settings = state.settings.read().unwrap().clone();
+pub fn engine_readiness(
+    state: State<'_, AppState>,
+    settings: Option<Settings>,
+) -> AppResult<EngineReadiness> {
+    let settings = resolve_draft_settings(&state, settings);
     Ok(evaluate_readiness(&settings))
 }
 
@@ -355,6 +371,89 @@ pub(crate) fn evaluate_readiness(settings: &Settings) -> EngineReadiness {
 #[tauri::command]
 pub fn open_data_dir() -> AppResult<()> {
     open_in_file_manager(&paths::data_dir())
+}
+
+/// 在系统文件管理器中打开日志目录（不存在时先创建）。
+#[tauri::command]
+pub fn open_logs_dir() -> AppResult<()> {
+    let log_path = paths::log_path();
+    let dir = log_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(paths::log_dir);
+    open_in_file_manager(&dir)
+}
+
+/// 数据目录占用与历史库统计（设置页「关于与数据」分区）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataStats {
+    pub db_size_bytes: u64,
+    pub model_size_bytes: u64,
+    pub models_downloaded: u32,
+    pub session_count: u32,
+    pub segment_count: u32,
+}
+
+fn file_size(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .map(|meta| if meta.is_file() { meta.len() } else { 0 })
+        .unwrap_or(0)
+}
+
+fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// 数据库占用：主库文件与 WAL/SHM 附属文件大小之和。
+pub(crate) fn db_total_size(db_path: &Path) -> u64 {
+    file_size(db_path)
+        + file_size(&path_with_suffix(db_path, "-wal"))
+        + file_size(&path_with_suffix(db_path, "-shm"))
+}
+
+/// 根据数据库、模型目录与当前激活模型路径统计占用与历史数据量。
+pub(crate) fn compute_data_stats(
+    db_path: &Path,
+    models_dir: &Path,
+    active_model: &Path,
+    history: &dyn HistoryStore,
+) -> AppResult<DataStats> {
+    let models = whisper_models::list_models(models_dir, active_model);
+    let models_downloaded = models.iter().filter(|model| model.downloaded).count();
+    let model_size_bytes = models
+        .iter()
+        .filter(|model| model.downloaded)
+        .map(|model| model.size_bytes)
+        .sum();
+    let sessions = history.list_sessions()?;
+    let session_count = u32::try_from(sessions.len()).unwrap_or(u32::MAX);
+    let segment_count = sessions.iter().fold(0u32, |total, session| {
+        total.saturating_add(session.segment_count)
+    });
+    Ok(DataStats {
+        db_size_bytes: db_total_size(db_path),
+        model_size_bytes,
+        models_downloaded: u32::try_from(models_downloaded).unwrap_or(u32::MAX),
+        session_count,
+        segment_count,
+    })
+}
+
+#[tauri::command]
+pub fn data_stats(state: State<'_, AppState>) -> AppResult<DataStats> {
+    let active = {
+        let settings = state.settings.read().unwrap();
+        expand_tilde(&settings.asr.local.model_path)
+    };
+    compute_data_stats(
+        &paths::db_path(),
+        &paths::models_dir(),
+        &active,
+        state.history.as_ref(),
+    )
 }
 
 fn open_in_file_manager(path: &Path) -> AppResult<()> {
@@ -596,5 +695,136 @@ mod tests {
         drop(other);
         drop(guard);
         try_acquire_download(&state, "tiny").unwrap();
+    }
+
+    #[test]
+    fn download_source_prefers_explicit_override_over_saved_setting() {
+        assert_eq!(
+            resolve_download_source(None, ModelDownloadSource::Official),
+            ModelDownloadSource::Official
+        );
+        assert_eq!(
+            resolve_download_source(None, ModelDownloadSource::Mirror),
+            ModelDownloadSource::Mirror
+        );
+        assert_eq!(
+            resolve_download_source(
+                Some(ModelDownloadSource::Mirror),
+                ModelDownloadSource::Official
+            ),
+            ModelDownloadSource::Mirror
+        );
+        assert_eq!(
+            resolve_download_source(
+                Some(ModelDownloadSource::Official),
+                ModelDownloadSource::Mirror
+            ),
+            ModelDownloadSource::Official
+        );
+    }
+
+    fn seeded_history(
+        dir: &tempfile::TempDir,
+        sessions: usize,
+        segments_per_session: usize,
+    ) -> crate::storage::history_store::SqliteHistoryStore {
+        let history =
+            crate::storage::history_store::SqliteHistoryStore::open(&dir.path().join("history.db"))
+                .unwrap();
+        for _ in 0..sessions {
+            let session = history.create_session("en", "zh-CN").unwrap();
+            for index in 0..segments_per_session {
+                history
+                    .add_segment(
+                        session,
+                        1_000 + index as i64,
+                        "hello world",
+                        Some("你好世界"),
+                        Some("en"),
+                        500,
+                        10,
+                    )
+                    .unwrap();
+            }
+        }
+        history
+    }
+
+    #[test]
+    fn data_stats_sums_db_files_models_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("shio.db");
+        std::fs::write(&db_path, vec![0u8; 10]).unwrap();
+        std::fs::write(dir.path().join("shio.db-wal"), vec![0u8; 20]).unwrap();
+        std::fs::write(dir.path().join("shio.db-shm"), vec![0u8; 5]).unwrap();
+        // 非 WAL/SHM 附属文件不计入。
+        std::fs::write(dir.path().join("shio.db-journal"), vec![0u8; 99]).unwrap();
+
+        let models_dir = dir.path().join("models");
+        std::fs::create_dir_all(&models_dir).unwrap();
+        let tiny = models_dir.join("ggml-tiny.bin");
+        std::fs::File::create(&tiny)
+            .unwrap()
+            .set_len(MIN_MODEL_BYTES)
+            .unwrap();
+        // 模型目录中的非模型文件不计入。
+        std::fs::write(models_dir.join("notes.txt"), vec![0u8; 100]).unwrap();
+        let active = models_dir.join("ggml-base.bin");
+
+        let history = seeded_history(&dir, 1, 2);
+        let stats = compute_data_stats(&db_path, &models_dir, &active, &history).unwrap();
+        assert_eq!(stats.db_size_bytes, 35);
+        assert_eq!(stats.model_size_bytes, MIN_MODEL_BYTES);
+        assert_eq!(stats.models_downloaded, 1);
+        assert_eq!(stats.session_count, 1);
+        assert_eq!(stats.segment_count, 2);
+        let value = serde_json::to_value(&stats).unwrap();
+        assert_eq!(value["dbSizeBytes"], 35);
+        assert_eq!(value["modelSizeBytes"], MIN_MODEL_BYTES);
+        assert_eq!(value["modelsDownloaded"], 1);
+        assert_eq!(value["sessionCount"], 1);
+        assert_eq!(value["segmentCount"], 2);
+    }
+
+    #[test]
+    fn data_stats_handles_missing_files_and_empty_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("missing.db");
+        let history = seeded_history(&dir, 0, 0);
+        let models_dir = dir.path().join("models");
+        let active = dir.path().join("active.bin");
+        let stats = compute_data_stats(&db_path, &models_dir, &active, &history).unwrap();
+        assert_eq!(stats.db_size_bytes, 0);
+        assert_eq!(stats.model_size_bytes, 0);
+        assert_eq!(stats.models_downloaded, 0);
+        assert_eq!(stats.session_count, 0);
+        assert_eq!(stats.segment_count, 0);
+    }
+
+    #[test]
+    fn data_stats_counts_multiple_sessions_and_downloaded_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("shio.db");
+        let models_dir = dir.path().join("models");
+        std::fs::create_dir_all(&models_dir).unwrap();
+        for file in ["ggml-tiny.bin", "ggml-small.bin"] {
+            std::fs::File::create(models_dir.join(file))
+                .unwrap()
+                .set_len(2048)
+                .unwrap();
+        }
+        let history = seeded_history(&dir, 2, 3);
+        let stats = compute_data_stats(
+            &db_path,
+            &models_dir,
+            &models_dir.join("ggml-tiny.bin"),
+            &history,
+        )
+        .unwrap();
+        assert_eq!(stats.db_size_bytes, 0);
+        assert_eq!(stats.model_size_bytes, 4096);
+        assert_eq!(stats.models_downloaded, 2);
+        assert_eq!(stats.session_count, 2);
+        assert_eq!(stats.segment_count, 6);
     }
 }

@@ -68,6 +68,20 @@ pub fn rename_session(
     state.history.rename_session(session_id, title.as_deref())
 }
 
+#[tauri::command]
+pub fn set_session_favorite(
+    state: State<'_, AppState>,
+    session_id: i64,
+    favorite: bool,
+) -> AppResult<()> {
+    state.history.set_session_favorite(session_id, favorite)
+}
+
+#[tauri::command]
+pub fn delete_segment(state: State<'_, AppState>, segment_id: i64) -> AppResult<()> {
+    state.history.delete_segment(segment_id)
+}
+
 /// 导出格式及其保存对话框过滤器。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExportFormat {

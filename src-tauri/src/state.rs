@@ -105,18 +105,39 @@ impl AppState {
     /// 校验、同步 API Key 到凭据库、以脱敏形式落盘并更新内存（不广播事件）。
     /// 同时递增悬浮窗移动与主窗口缩放代数，使尚未落盘的防抖任务失效，避免旧快照覆盖新设置。
     pub fn persist_settings(&self, settings: Settings) -> AppResult<Settings> {
-        let _write = self
-            .settings_write
-            .lock()
-            .map_err(|_| AppError::Storage("设置写入锁已失效".into()))?;
-        settings.validate()?;
+        let _write = self.lock_settings_write()?;
         let previous = self.settings.read().unwrap().clone();
-        secrets::persist_diff(&previous, &settings, self.secrets.as_ref())?;
-        self.write_settings_file(&settings)?;
-        *self.settings.write().unwrap() = settings.clone();
+        self.commit_settings_locked(&previous, settings)
+    }
+
+    /// 在设置写入锁内基于当前内存设置计算并持久化新设置，返回（旧设置，新设置）。
+    /// `mutate` 返回错误时不改动内存、凭据库或设置文件。
+    pub fn update_settings<F>(&self, mutate: F) -> AppResult<(Settings, Settings)>
+    where
+        F: FnOnce(&Settings) -> AppResult<Settings>,
+    {
+        let _write = self.lock_settings_write()?;
+        let previous = self.settings.read().unwrap().clone();
+        let next = mutate(&previous)?;
+        let saved = self.commit_settings_locked(&previous, next)?;
+        Ok((previous, saved))
+    }
+
+    fn lock_settings_write(&self) -> AppResult<std::sync::MutexGuard<'_, ()>> {
+        self.settings_write
+            .lock()
+            .map_err(|_| AppError::Storage("设置写入锁已失效".into()))
+    }
+
+    /// 调用方需持有 `settings_write` 锁。
+    fn commit_settings_locked(&self, previous: &Settings, next: Settings) -> AppResult<Settings> {
+        next.validate()?;
+        secrets::persist_diff(previous, &next, self.secrets.as_ref())?;
+        self.write_settings_file(&next)?;
+        *self.settings.write().unwrap() = next.clone();
         self.overlay_move_generation.fetch_add(1, Ordering::SeqCst);
         self.main_resize_generation.fetch_add(1, Ordering::SeqCst);
-        Ok(settings)
+        Ok(next)
     }
 }
 

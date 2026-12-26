@@ -24,6 +24,7 @@ pub struct SessionSummary {
     pub source_lang: String,
     pub target_lang: String,
     pub title: Option<String>,
+    pub favorite: bool,
     pub segment_count: u32,
     pub preview: Option<String>,
 }

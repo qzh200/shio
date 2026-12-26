@@ -75,6 +75,14 @@ fn handle_main_close_requested(window: &tauri::Window, api: &tauri::CloseRequest
     }
 }
 
+/// 自启动注册时附加的参数：带该参数启动时不显示主窗口，仅驻留托盘。
+const MINIMIZED_LAUNCH_ARG: &str = "--minimized";
+
+/// 进程参数是否包含 `--minimized`。
+fn launched_minimized(args: impl IntoIterator<Item = String>) -> bool {
+    args.into_iter().any(|arg| arg == MINIMIZED_LAUNCH_ARG)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(build_log_plugin())
@@ -86,7 +94,11 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .args([MINIMIZED_LAUNCH_ARG])
+                .build(),
+        )
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(
@@ -108,7 +120,11 @@ pub fn run() {
                     PipelineEvent::Interim(interim) => {
                         sink_handle.emit(EVENT_SUBTITLE_INTERIM, &interim)
                     }
-                    PipelineEvent::State(state) => sink_handle.emit(EVENT_PIPELINE_STATE, &state),
+                    PipelineEvent::State(state) => {
+                        let emit_result = sink_handle.emit(EVENT_PIPELINE_STATE, &state);
+                        tray::refresh(&sink_handle);
+                        emit_result
+                    }
                     PipelineEvent::Level(rms) => {
                         sink_handle.emit(EVENT_AUDIO_LEVEL, AudioLevelPayload { rms })
                     }
@@ -135,6 +151,12 @@ pub fn run() {
             adopt_main_window_size(&handle, &managed);
             commands::sync_autostart(&handle, launch_at_login);
             shortcuts::apply_shortcuts(&handle, &managed);
+            if !launched_minimized(std::env::args()) {
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
             log::info!("Shio 启动完成，数据目录：{}", paths::data_dir().display());
             Ok(())
         })
@@ -147,6 +169,7 @@ pub fn run() {
                     if !state.quitting.load(Ordering::SeqCst) {
                         api.prevent_close();
                         let _ = window.hide();
+                        tray::refresh(window.app_handle());
                     }
                 }
             }
@@ -163,8 +186,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
-            commands::save_settings,
+            commands::patch_settings,
             commands::reset_settings,
+            commands::reset_settings_section,
+            commands::secret_status,
+            commands::clear_api_key,
             commands::shortcut_status,
             commands::export_diagnostics,
             commands::check_update,
@@ -183,6 +209,8 @@ pub fn run() {
             commands::search_history,
             commands::rename_session,
             commands::export_session,
+            commands::set_session_favorite,
+            commands::delete_segment,
             commands::show_overlay,
             commands::hide_overlay,
             commands::toggle_overlay,
@@ -198,8 +226,29 @@ pub fn run() {
             commands::delete_whisper_model,
             commands::engine_readiness,
             commands::open_data_dir,
+            commands::open_logs_dir,
+            commands::data_stats,
             commands::app_info,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Shio");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimized_launch_detects_autostart_flag() {
+        assert!(launched_minimized([
+            "shio.exe".to_string(),
+            MINIMIZED_LAUNCH_ARG.to_string()
+        ]));
+        assert!(!launched_minimized(["shio.exe".to_string()]));
+        assert!(!launched_minimized(Vec::<String>::new()));
+        assert!(!launched_minimized([
+            "shio.exe".to_string(),
+            "--minimized-extra".to_string()
+        ]));
+    }
 }

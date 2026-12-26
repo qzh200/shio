@@ -138,6 +138,29 @@ pub const API_KEY_FIELDS: [(&str, ApiKeyAccessor); 5] = [
     (ACCOUNT_TRANSLATION_LIBRETRANSLATE, libretranslate_api_key),
 ];
 
+/// 草稿/补丁语义：传入的 API Key 为空或纯空白时保留已保存的密钥。
+pub fn keep_stored_keys(stored: &Settings, draft: &mut Settings) {
+    let mut stored_view = stored.clone();
+    for (_, field) in API_KEY_FIELDS {
+        let stored_key = field(&mut stored_view);
+        let incoming = field(draft);
+        if incoming.trim().is_empty() {
+            *incoming = stored_key.clone();
+        }
+    }
+}
+
+/// 清除内存设置中指定账号的 API Key 字段（不影响凭据库）。
+pub fn clear_key_in_memory(settings: &mut Settings, account: &str) -> bool {
+    for (name, field) in API_KEY_FIELDS {
+        if name == account {
+            field(settings).clear();
+            return true;
+        }
+    }
+    false
+}
+
 /// 返回脱敏副本：所有 API Key 置空，其余字段保持不变。
 pub fn redact(settings: &Settings) -> Settings {
     let mut redacted = settings.clone();

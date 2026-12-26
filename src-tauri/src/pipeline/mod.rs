@@ -1035,6 +1035,12 @@ mod tests {
         fn delete_session(&self, _session_id: i64) -> AppResult<()> {
             unimplemented!()
         }
+        fn set_session_favorite(&self, _session_id: i64, _favorite: bool) -> AppResult<()> {
+            unimplemented!()
+        }
+        fn delete_segment(&self, _segment_id: i64) -> AppResult<()> {
+            unimplemented!()
+        }
         fn clear_all(&self) -> AppResult<()> {
             unimplemented!()
         }
@@ -1643,6 +1649,14 @@ mod tests {
         }
         fn delete_session(&self, session_id: i64) -> AppResult<()> {
             self.inner.delete_session(session_id)
+        }
+
+        fn set_session_favorite(&self, session_id: i64, favorite: bool) -> AppResult<()> {
+            self.inner.set_session_favorite(session_id, favorite)
+        }
+
+        fn delete_segment(&self, segment_id: i64) -> AppResult<()> {
+            self.inner.delete_segment(segment_id)
         }
 
         fn clear_all(&self) -> AppResult<()> {

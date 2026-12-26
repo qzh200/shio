@@ -3,6 +3,7 @@
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
+use crate::commands::settings::resolve_draft_settings;
 use crate::domain::error::AppResult;
 use crate::domain::settings::Settings;
 use crate::domain::subtitle::{PipelinePhase, PipelineState};
@@ -58,6 +59,7 @@ pub async fn start_pipeline(app: &AppHandle, state: &AppState) -> AppResult<Pipe
     let next = state.pipeline.start(&settings).await?;
     if let Some(window) = app.get_webview_window("overlay") {
         let _ = window.show();
+        crate::tray::refresh(app);
     }
     Ok(next)
 }
@@ -87,9 +89,10 @@ pub async fn toggle_pause_pipeline(state: &AppState) -> AppResult<PipelineState>
     }
 }
 
-/// 测试类命令使用的设置：传入草稿则不落盘，直接使用草稿；否则使用已保存设置。
+/// 测试类命令使用的设置：传入草稿则不落盘，直接使用草稿（空 API Key 沿用已保存密钥）；
+/// 否则使用已保存设置。
 fn resolve_test_settings(state: &AppState, draft: Option<Settings>) -> Settings {
-    draft.unwrap_or_else(|| state.settings.read().unwrap().clone())
+    resolve_draft_settings(state, draft)
 }
 
 #[tauri::command]
@@ -178,5 +181,30 @@ mod tests {
             "zh-CN"
         );
         assert_eq!(state.settings_store.load().translation.glossary, "");
+    }
+
+    #[test]
+    fn test_commands_resolve_stored_keys_for_blank_draft_keys() {
+        use crate::domain::settings::TranslationProviderKind;
+        use crate::storage::secrets::{MemorySecretStore, SecretStore, ACCOUNT_TRANSLATION_DEEPL};
+
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(MemorySecretStore::new());
+        secrets.set(ACCOUNT_TRANSLATION_DEEPL, "dl-stored").unwrap();
+        let sink: crate::pipeline::EventSink = Arc::new(|_| {});
+        let state =
+            AppState::initialize_with_secrets(dir.path().to_path_buf(), sink, secrets).unwrap();
+
+        let mut draft = Settings::default();
+        draft.translation.provider = TranslationProviderKind::DeepL;
+        draft.translation.deepl.api_key = "   ".into();
+        let resolved = resolve_test_settings(&state, Some(draft));
+        assert_eq!(resolved.translation.deepl.api_key, "dl-stored");
+
+        let mut explicit = Settings::default();
+        explicit.translation.provider = TranslationProviderKind::DeepL;
+        explicit.translation.deepl.api_key = "dl-draft".into();
+        let resolved = resolve_test_settings(&state, Some(explicit));
+        assert_eq!(resolved.translation.deepl.api_key, "dl-draft");
     }
 }
