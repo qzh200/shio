@@ -47,7 +47,6 @@ scripts/check-versions.mjs  校验三处版本号一致
 ```bash
 pnpm install
 pnpm tauri dev        # 完整桌面应用
-pnpm dev:renderer     # 仅 Vite 前端
 pnpm typecheck && pnpm build
 pnpm check:versions
 cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo build
