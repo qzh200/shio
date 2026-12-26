@@ -1,19 +1,12 @@
 import { useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  AudioLines,
-  LoaderCircle,
-  Mic,
-  MonitorSpeaker,
-  RefreshCw,
-  TriangleAlert,
-  type LucideIcon,
-} from "lucide-react";
+import { AudioLines, LoaderCircle, RefreshCw, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { engineReadiness } from "@/lib/api/providers";
 import { listAudioDevices } from "@/lib/api/session";
 import { saveSettings } from "@/lib/api/settings";
+import { AUDIO_SOURCE_OPTIONS } from "@/lib/icons";
 import { ASR_LABELS, TRANSLATION_LABELS } from "@/lib/providers";
 import { formatAccelerator, GLOBAL_SHORTCUT_ACTIONS } from "@/lib/shortcuts";
 import type { PageKey } from "@/lib/navigation";
@@ -38,15 +31,6 @@ import {
 } from "@/components/ui/select";
 
 const DEFAULT_DEVICE_VALUE = "default";
-
-const SOURCE_OPTIONS: ReadonlyArray<{
-  value: AudioSourceKind;
-  label: string;
-  icon: LucideIcon;
-}> = [
-  { value: "loopback", label: "系统声音", icon: MonitorSpeaker },
-  { value: "microphone", label: "麦克风", icon: Mic },
-];
 
 type PendingAction = null | "audio" | "skip" | "finish" | "settings";
 
@@ -274,7 +258,7 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
                   aria-labelledby="onboarding-audio-source-label"
                   className="segmented w-fit"
                 >
-                  {SOURCE_OPTIONS.map((option) => {
+                  {AUDIO_SOURCE_OPTIONS.map((option) => {
                     const active = draft.audio.source === option.value;
                     const Icon = option.icon;
                     return (

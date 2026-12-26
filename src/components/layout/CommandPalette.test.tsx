@@ -305,7 +305,11 @@ test("click-through command uses returned settings and updates cache", async () 
   await waitFor(() =>
     expect(queryClient?.getQueryData<Settings>(["settings"])?.overlay.clickThrough).toBe(true),
   );
-  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已开启点击穿透"));
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith(
+      "已开启点击穿透，使用全局快捷键或托盘菜单关闭",
+    ),
+  );
 });
 
 test("lock command toggles overlay locked through saveSettings", async () => {

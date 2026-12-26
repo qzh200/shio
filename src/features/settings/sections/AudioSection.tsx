@@ -1,14 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  LoaderCircle,
-  Mic,
-  MonitorSpeaker,
-  RefreshCw,
-  type LucideIcon,
-} from "lucide-react";
+import { LoaderCircle, RefreshCw } from "lucide-react";
 import { toErrorMessage } from "@/lib/api/errors";
 import { listAudioDevices } from "@/lib/api/session";
-import type { AudioSettings, AudioSourceKind } from "@/types";
+import { AUDIO_SOURCE_OPTIONS } from "@/lib/icons";
+import type { AudioSettings } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
@@ -21,15 +16,6 @@ import {
 import { SliderField } from "./SliderField";
 
 const DEFAULT_DEVICE_VALUE = "default";
-
-const SOURCE_OPTIONS: ReadonlyArray<{
-  value: AudioSourceKind;
-  label: string;
-  icon: LucideIcon;
-}> = [
-  { value: "loopback", label: "系统声音", icon: MonitorSpeaker },
-  { value: "microphone", label: "麦克风", icon: Mic },
-];
 
 export interface AudioSectionProps {
   value: AudioSettings;
@@ -62,7 +48,7 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
             aria-labelledby="settings-audio-source-label"
             className="segmented w-fit"
           >
-            {SOURCE_OPTIONS.map((option) => {
+            {AUDIO_SOURCE_OPTIONS.map((option) => {
               const active = value.source === option.value;
               const Icon = option.icon;
               return (

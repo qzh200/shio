@@ -1,4 +1,4 @@
-import { Mic, MonitorSpeaker, type LucideIcon } from "lucide-react";
+import { AUDIO_SOURCE_OPTIONS } from "@/lib/icons";
 import { cn } from "@/lib/utils";
 import type { AudioDeviceInfo, AudioSettings, AudioSourceKind } from "@/types";
 import {
@@ -8,15 +8,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-
-const SOURCE_OPTIONS: ReadonlyArray<{
-  value: AudioSourceKind;
-  label: string;
-  icon: LucideIcon;
-}> = [
-  { value: "loopback", label: "系统声音", icon: MonitorSpeaker },
-  { value: "microphone", label: "麦克风", icon: Mic },
-];
 
 export interface SourceControlProps {
   audio?: AudioSettings;
@@ -71,7 +62,7 @@ export function SourceControl({
   return (
     <div className={cn("flex min-w-0 flex-wrap items-center gap-2", className)}>
       <div role="group" aria-label="音频来源" className="segmented shrink-0">
-        {SOURCE_OPTIONS.map((option) => {
+        {AUDIO_SOURCE_OPTIONS.map((option) => {
           const active = audio?.source === option.value;
           const Icon = option.icon;
           return (

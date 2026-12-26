@@ -108,14 +108,9 @@ export function AppShell() {
   return (
     <PipelineProvider>
       <div className="flex h-full w-full overflow-hidden text-ink">
-        <SidebarRail
-          active={page}
-          onNavigate={navigate}
-          onOpenPalette={() => setPaletteOpen(true)}
-          version={info?.version}
-        />
+        <SidebarRail active={page} onNavigate={navigate} version={info?.version} />
         <div className="flex min-w-0 flex-1 flex-col">
-          <TopBar onNavigate={navigate} onOpenPalette={() => setPaletteOpen(true)} />
+          <TopBar page={page} onNavigate={navigate} onOpenPalette={() => setPaletteOpen(true)} />
           <main className="relative min-h-0 flex-1 overflow-hidden">
             <AnimatePresence mode="wait" initial={false}>
               <motion.div

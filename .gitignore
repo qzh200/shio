@@ -2,6 +2,7 @@ node_modules/
 dist/
 src-tauri/target/
 .superpowers/
+scripts/.shots/
 *.log
 .DS_Store
 src-tauri/gen/

@@ -1,43 +1,30 @@
-import { AudioLines, History, Search, Settings, type LucideIcon } from "lucide-react";
 import { PAGES, type PageKey } from "@/lib/navigation";
+import { PAGE_ICONS } from "@/lib/icons";
+import { usePipeline } from "@/features/live/usePipeline";
 import { cn } from "@/lib/utils";
 import { Kbd } from "@/components/ui/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-
-const PAGE_ICONS: Record<PageKey, LucideIcon> = {
-  live: AudioLines,
-  history: History,
-  settings: Settings,
-};
+import { BrandMark } from "./BrandMark";
 
 export interface SidebarRailProps {
   active: PageKey;
   onNavigate: (page: PageKey) => void;
-  onOpenPalette: () => void;
   version?: string;
   className?: string;
 }
 
-/** 左侧图标栏：品牌、主导航与命令面板入口；宽度固定，把横向空间留给内容。 */
-export function SidebarRail({
-  active,
-  onNavigate,
-  onOpenPalette,
-  version,
-  className,
-}: SidebarRailProps) {
+/** 左侧图标栏：品牌与主导航；宽度固定，把横向空间留给内容。 */
+export function SidebarRail({ active, onNavigate, version, className }: SidebarRailProps) {
+  const { state } = usePipeline();
   return (
     <aside
       className={cn(
-        "relative z-20 flex w-[68px] shrink-0 flex-col items-center gap-2 border-r border-line bg-rail/90 py-3 backdrop-blur-xl",
+        "relative z-20 flex w-[68px] shrink-0 flex-col items-center gap-2 border-r border-[var(--rail-border)] bg-rail py-3",
         className,
       )}
     >
-      <div
-        aria-hidden="true"
-        className="mb-3 flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-primary/70 text-primary-foreground shadow-[0_10px_24px_-10px_var(--accent-glow)]"
-      >
-        <AudioLines className="h-[18px] w-[18px]" strokeWidth={2.4} />
+      <div className="mb-3 flex h-10 w-10 items-center justify-center">
+        <BrandMark className="h-8 w-8" />
       </div>
 
       <nav aria-label="主导航" className="flex flex-col items-center gap-1.5">
@@ -58,13 +45,14 @@ export function SidebarRail({
                       : "text-ink-muted hover:bg-[var(--surface-2)] hover:text-ink",
                   )}
                 >
-                  {isActive ? (
+                  <Icon className="h-[19px] w-[19px]" strokeWidth={isActive ? 2.2 : 1.9} aria-hidden="true" />
+                  {page.key === "live" && state.running ? (
                     <span
+                      data-testid="rail-live-indicator"
                       aria-hidden="true"
-                      className="absolute -left-[19px] top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-primary shadow-[0_0_12px_var(--accent-glow)]"
+                      className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-primary motion-safe:animate-pulse"
                     />
                   ) : null}
-                  <Icon className="h-[19px] w-[19px]" strokeWidth={isActive ? 2.2 : 1.9} aria-hidden="true" />
                   <span className="sr-only">{page.label}</span>
                 </button>
               </TooltipTrigger>
@@ -78,22 +66,6 @@ export function SidebarRail({
       </nav>
 
       <div className="mt-auto flex flex-col items-center gap-2">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              onClick={onOpenPalette}
-              aria-label="打开命令面板"
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-line-strong bg-[var(--surface-2)]/70 text-ink-muted outline-none transition-colors hover:border-primary/40 hover:text-primary focus-visible:ring-2 focus-visible:ring-ring/70"
-            >
-              <Search className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="right" className="flex items-center gap-2">
-            命令面板
-            <Kbd>Ctrl K</Kbd>
-          </TooltipContent>
-        </Tooltip>
         <span className="font-mono text-[10px] tabular-nums text-ink-faint">
           {version ? `v${version}` : "—"}
         </span>

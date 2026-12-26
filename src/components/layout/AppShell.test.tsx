@@ -161,10 +161,13 @@ function buildSettings(onboarded = true): Settings {
   };
 }
 
+let activeQueryClient: QueryClient | undefined;
+
 function renderShell() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
+  activeQueryClient = queryClient;
   render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
@@ -176,10 +179,13 @@ function renderShell() {
 }
 
 async function waitForSettingsLoaded() {
-  await screen.findByText("本地 Whisper → Google 翻译");
+  await waitFor(() =>
+    expect(activeQueryClient?.getQueryState(["settings"])?.status).toBe("success"),
+  );
 }
 
 beforeEach(() => {
+  activeQueryClient = undefined;
   const store = new Map<string, string>();
   Object.defineProperty(window, "localStorage", {
     configurable: true,
@@ -331,6 +337,9 @@ test("Ctrl+K and Ctrl+2 shortcuts keep working", async () => {
   renderShell();
   await waitForSettingsLoaded();
 
+  expect(screen.getAllByRole("button", { name: "打开命令面板" })).toHaveLength(1);
+  expect(screen.queryByText("本地 Whisper → Google 翻译")).not.toBeInTheDocument();
+
   fireEvent.keyDown(window, { key: "k", ctrlKey: true });
   expect(await screen.findByRole("dialog", { name: "命令面板" })).toBeInTheDocument();
 
@@ -343,6 +352,7 @@ test("Ctrl+K and Ctrl+2 shortcuts keep working", async () => {
   expect(
     await screen.findByText("history-page", undefined, { timeout: 3000 }),
   ).toBeInTheDocument();
+  expect(await screen.findByText("本地 Whisper → Google 翻译")).toBeInTheDocument();
 });
 
 test("view shortcuts palette command opens the shortcut help dialog", async () => {

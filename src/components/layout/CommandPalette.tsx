@@ -1,31 +1,22 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AudioLines,
   Check,
   Eye,
   EyeOff,
-  History,
   Keyboard,
-  Languages,
   Lock,
-  Mic,
   Monitor,
-  MonitorSpeaker,
   Moon,
   MousePointerClick,
   Move,
-  Palette,
   Pause,
   Play,
   Search,
-  Settings as SettingsIcon,
-  SlidersHorizontal,
   Sparkles,
   Square,
   Sun,
   Unlock,
-  Waves,
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -39,6 +30,12 @@ import {
 } from "@/lib/api/overlay";
 import { getSettings, saveSettings } from "@/lib/api/settings";
 import { PAGES, type PageKey } from "@/lib/navigation";
+import {
+  AUDIO_SOURCE_ICONS,
+  PAGE_ICONS,
+  SETTINGS_SECTION_ICONS,
+  type SettingsSectionId,
+} from "@/lib/icons";
 import { cn } from "@/lib/utils";
 import type { AudioSourceKind, OverlayPreset, Settings, ThemeMode } from "@/types";
 import { usePipeline } from "@/features/live/usePipeline";
@@ -123,73 +120,58 @@ const THEME_COMMANDS: ReadonlyArray<{
   },
 ];
 
-const PAGE_COMMAND_ICONS: Record<PageKey, LucideIcon> = {
-  live: Waves,
-  history: History,
-  settings: SettingsIcon,
-};
-
 const AUDIO_SOURCE_COMMANDS: ReadonlyArray<{
   source: AudioSourceKind;
   label: string;
   keywords: string;
-  icon: LucideIcon;
 }> = [
   {
     source: "loopback",
     label: "音频来源：系统声音",
     keywords: "audio source loopback system speaker 系统声音 音频来源 音源",
-    icon: MonitorSpeaker,
   },
   {
     source: "microphone",
     label: "音频来源：麦克风",
     keywords: "audio source microphone mic 麦克风 音频来源 音源",
-    icon: Mic,
   },
 ];
 
 const SETTINGS_SECTION_COMMANDS: ReadonlyArray<{
   id: string;
   label: string;
-  section: string;
+  section: SettingsSectionId;
   keywords: string;
-  icon: LucideIcon;
 }> = [
   {
     id: "settings-audio",
     label: "打开音频设置",
     section: "audio",
     keywords: "audio device source 音频 声音 麦克风 设置",
-    icon: AudioLines,
   },
   {
     id: "settings-asr",
     label: "打开语音识别设置",
     section: "asr",
     keywords: "asr whisper model openai 语音识别 识别 设置",
-    icon: Sparkles,
   },
   {
     id: "settings-translation",
     label: "打开翻译服务设置",
     section: "translation",
     keywords: "provider translation language deepl llm google 翻译 语言 设置",
-    icon: Languages,
   },
   {
     id: "settings-overlay",
     label: "打开悬浮窗设置",
     section: "overlay",
     keywords: "overlay opacity font 悬浮窗 外观 设置",
-    icon: Palette,
   },
   {
     id: "settings-general",
     label: "打开通用设置",
     section: "general",
     keywords: "general theme shortcuts data dir 通用 主题 快捷键 数据目录 设置",
-    icon: SlidersHorizontal,
   },
 ];
 
@@ -345,7 +327,11 @@ export function CommandPalette({
         const current = await loadSettings();
         const saved = await setOverlayClickThrough(!current.overlay.clickThrough);
         queryClient.setQueryData(["settings"], saved);
-        toast.success(saved.overlay.clickThrough ? "已开启点击穿透" : "已关闭点击穿透");
+        toast.success(
+          saved.overlay.clickThrough
+            ? "已开启点击穿透，使用全局快捷键或托盘菜单关闭"
+            : "已关闭点击穿透",
+        );
       } catch (error) {
         toast.error(`切换点击穿透失败：${toErrorMessage(error)}`);
       }
@@ -382,7 +368,7 @@ export function CommandPalette({
       label: `前往 ${item.label}`,
       hint: `Ctrl ${item.shortcut}`,
       keywords: `${item.label} ${item.key} page navigate`,
-      icon: PAGE_COMMAND_ICONS[item.key],
+      icon: PAGE_ICONS[item.key],
       run: () => onNavigate(item.key),
     }));
 
@@ -421,7 +407,7 @@ export function CommandPalette({
       label: item.label,
       hint: settings?.audio.source === item.source ? "当前" : undefined,
       keywords: item.keywords,
-      icon: item.icon,
+      icon: AUDIO_SOURCE_ICONS[item.source],
       run: () => setAudioSource(item.source, item.label.replace("音频来源：", "")),
     }));
 
@@ -485,7 +471,7 @@ export function CommandPalette({
         section: "设置",
         label: item.label,
         keywords: item.keywords,
-        icon: item.icon,
+        icon: SETTINGS_SECTION_ICONS[item.section],
         run: () => onNavigate("settings", item.section),
       })),
       {

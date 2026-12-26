@@ -11,6 +11,9 @@
     --canvas-glow-1: rgba(11, 158, 133, 0.1);
     --canvas-glow-2: rgba(240, 172, 70, 0.08);
     --rail: #fbfcfd;
+    --rail-border: rgba(12, 18, 25, 0.1);
+    --glass-border: rgba(12, 18, 25, 0.1);
+    --glass-shadow: 0 10px 30px -24px rgba(12, 18, 25, 0.35);
     --surface-1: #ffffff;
     --surface-2: #f6f8fa;
     --surface-3: #eceff4;
@@ -69,6 +72,9 @@
     --canvas-glow-1: rgba(61, 220, 178, 0.09);
     --canvas-glow-2: rgba(245, 180, 85, 0.05);
     --rail: #0a0d11;
+    --rail-border: rgba(255, 255, 255, 0.06);
+    --glass-border: rgba(255, 255, 255, 0.06);
+    --glass-shadow: none;
     --surface-1: #0e1218;
     --surface-2: #141922;
     --surface-3: #1b222d;
@@ -214,7 +220,7 @@
 
   .surface-glass {
     background: var(--surface-glass);
-    border: 1px solid var(--border-subtle);
+    box-shadow: var(--glass-shadow);
     -webkit-backdrop-filter: blur(20px) saturate(140%);
     backdrop-filter: blur(20px) saturate(140%);
   }
