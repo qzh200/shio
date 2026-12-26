@@ -35,3 +35,8 @@ export function testTranslation(text: string): Promise<TranslateOutput> {
 export function appInfo(): Promise<AppInfo> {
   return invoke<AppInfo>("app_info");
 }
+
+/** 在系统文件管理器中打开 Shio 数据目录。 */
+export function openDataDir(): Promise<void> {
+  return invoke<void>("open_data_dir");
+}

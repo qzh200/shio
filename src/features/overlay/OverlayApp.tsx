@@ -4,7 +4,7 @@ import { OverlayCard } from "./OverlayCard";
 import { useOverlay } from "./useOverlay";
 
 export function OverlayApp() {
-  const { settings, lines, state, level, start, stop, hide, openMain } = useOverlay();
+  const { settings, lines, interim, state, level, start, stop, hide, openMain } = useOverlay();
   const resolvedTheme = useTheme(settings?.general.theme ?? "system");
 
   useEffect(() => {
@@ -31,6 +31,7 @@ export function OverlayApp() {
       <OverlayCard
         settings={settings.overlay}
         lines={lines}
+        interim={interim}
         state={state}
         level={level}
         theme={resolvedTheme}

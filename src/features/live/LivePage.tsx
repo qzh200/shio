@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { TriangleAlert, X } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
+import { engineReadiness } from "@/lib/api/providers";
 import { listAudioDevices } from "@/lib/api/session";
 import { getSettings, saveSettings } from "@/lib/api/settings";
 import type { AudioSettings, AudioSourceKind, Settings } from "@/types";
@@ -12,11 +13,17 @@ import { SessionDeck } from "./SessionDeck";
 import { SubtitleFeed } from "./SubtitleFeed";
 import { usePipeline } from "./usePipeline";
 
-export function LivePage() {
+export interface LivePageProps {
+  /** 空闲预检发现问题时点击「去检查设置」的回调；未提供时不显示该按钮。 */
+  onOpenSettings?: () => void;
+}
+
+export function LivePage({ onOpenSettings }: LivePageProps = {}) {
   const queryClient = useQueryClient();
   const {
     state,
     subtitles,
+    interims,
     level,
     error,
     segmentCount,
@@ -43,6 +50,12 @@ export function LivePage() {
   });
 
   const running = state.running;
+  const readinessQuery = useQuery({
+    queryKey: ["engine-readiness", settings],
+    queryFn: engineReadiness,
+    enabled: settings !== undefined && !running,
+  });
+  const readinessIssues = !running && settings ? (readinessQuery.data?.issues ?? []) : [];
   const hasError = error !== null || state.error !== null;
   const controlsDisabled = running || saving || pending !== null || !settings;
   const disabledHint = running
@@ -131,6 +144,32 @@ export function LivePage() {
           onToggle={() => void handleToggle()}
         />
 
+        {readinessIssues.length > 0 ? (
+          <div
+            data-testid="readiness-issues"
+            className="flex shrink-0 items-start gap-3 rounded-xl border border-warning/25 bg-warning/[0.07] px-4 py-3"
+          >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-warning/12 text-warning-text">
+              <TriangleAlert className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[13px] font-medium text-warning-text">开始前请先修复以下配置</p>
+              <ul className="mt-1 space-y-0.5 text-xs leading-relaxed text-ink-muted">
+                {readinessIssues.map((issue) => (
+                  <li key={issue} className="break-words">
+                    {issue}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            {onOpenSettings ? (
+              <Button variant="outline" size="sm" className="shrink-0" onClick={onOpenSettings}>
+                去检查设置
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+
         {error ? (
           <div
             role="alert"
@@ -159,7 +198,7 @@ export function LivePage() {
           </div>
         ) : null}
 
-        <SubtitleFeed subtitles={subtitles} running={running} />
+        <SubtitleFeed subtitles={subtitles} interims={interims} running={running} />
       </div>
     </div>
   );

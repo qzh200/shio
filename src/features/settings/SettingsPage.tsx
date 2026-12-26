@@ -1,5 +1,5 @@
-import { useRef, useState, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AudioLines,
   Info,
@@ -15,11 +15,13 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { toErrorMessage } from "@/lib/api/errors";
+import { engineReadiness } from "@/lib/api/providers";
+import { ASR_LABELS, TRANSLATION_LABELS } from "@/lib/providers";
 import { usePipeline } from "@/features/live/usePipeline";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { Settings } from "@/types";
+import type { EngineReadiness, Settings } from "@/types";
 import { AsrSection } from "./sections/AsrSection";
 import { AudioSection } from "./sections/AudioSection";
 import { GeneralSection } from "./sections/GeneralSection";
@@ -73,6 +75,131 @@ function Section({ id, title, description, icon: Icon, children }: SectionProps)
   );
 }
 
+interface ReadinessRowProps {
+  label: string;
+  providerLabel: string;
+  ready: boolean;
+  detail: string;
+}
+
+function ReadinessRow({ label, providerLabel, ready, detail }: ReadinessRowProps) {
+  return (
+    <div className="panel-inset flex items-start gap-3 p-3.5">
+      <span
+        aria-hidden="true"
+        data-ready={ready ? "true" : "false"}
+        className={cn(
+          "mt-1.5 h-2 w-2 shrink-0 rounded-full",
+          ready ? "bg-success" : "bg-warning",
+        )}
+      />
+      <div className="min-w-0 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-ink-muted">{label}</span>
+          <span className="text-[11px] text-ink-faint">{providerLabel}</span>
+        </div>
+        <p
+          className={cn(
+            "break-words text-[13px] leading-relaxed",
+            ready ? "text-ink-muted" : "text-warning-text",
+          )}
+        >
+          {detail}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+interface ReadinessCardProps {
+  asrLabel: string;
+  translationLabel: string;
+  loading: boolean;
+  fetching: boolean;
+  error: unknown;
+  readiness: EngineReadiness | undefined;
+  onRefresh: () => void;
+}
+
+function ReadinessCard({
+  asrLabel,
+  translationLabel,
+  loading,
+  fetching,
+  error,
+  readiness,
+  onRefresh,
+}: ReadinessCardProps) {
+  return (
+    <div className="panel p-4 md:p-5" data-testid="readiness-card">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-[15px] font-semibold leading-5 tracking-tight text-ink">引擎就绪</h2>
+          <p className="mt-0.5 text-xs leading-5 text-ink-muted">
+            开始翻译前检测当前识别与翻译配置是否可用。
+          </p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onRefresh}
+          disabled={fetching}
+          aria-busy={fetching}
+        >
+          <RefreshCw className={fetching ? "animate-spin" : undefined} aria-hidden="true" />
+          重新检测
+        </Button>
+      </div>
+      {loading ? (
+        <p className="mt-4 flex items-center gap-2 text-[13px] text-ink-muted">
+          <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+          正在检测引擎就绪状态…
+        </p>
+      ) : error ? (
+        <p
+          role="alert"
+          className="mt-4 break-words rounded-xl border border-destructive/25 bg-destructive/[0.07] px-3.5 py-2.5 text-xs text-destructive-text"
+        >
+          检测失败：{toErrorMessage(error)}
+        </p>
+      ) : readiness ? (
+        <div className="mt-4 flex flex-col gap-3">
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <ReadinessRow
+              label="语音识别"
+              providerLabel={asrLabel}
+              ready={readiness.asr.ready}
+              detail={readiness.asr.detail}
+            />
+            <ReadinessRow
+              label="翻译服务"
+              providerLabel={translationLabel}
+              ready={readiness.translation.ready}
+              detail={readiness.translation.detail}
+            />
+          </div>
+          {readiness.issues.length > 0 ? (
+            <ul
+              aria-label="就绪问题"
+              className="flex flex-col gap-1.5 rounded-xl border border-warning/25 bg-warning/[0.08] px-3.5 py-2.5"
+            >
+              {readiness.issues.map((issue) => (
+                <li
+                  key={issue}
+                  className="flex items-start gap-2 text-xs leading-relaxed text-warning-text"
+                >
+                  <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{issue}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function SettingsLoading() {
   return (
     <div className="flex h-full min-h-0 flex-col" aria-busy="true">
@@ -85,7 +212,18 @@ function SettingsLoading() {
   );
 }
 
-export function SettingsPage() {
+export interface SettingsFocusRequest {
+  section: string;
+  /** 每次跳转递增，确保重复跳转到同一分区也会重新滚动。 */
+  nonce: number;
+}
+
+export interface SettingsPageProps {
+  /** 从命令面板等入口跳转时定位到的设置分区请求。 */
+  focusSection?: SettingsFocusRequest | null;
+}
+
+export function SettingsPage({ focusSection = null }: SettingsPageProps) {
   const queryClient = useQueryClient();
   const {
     draft,
@@ -102,8 +240,25 @@ export function SettingsPage() {
   } = useSettings();
   const { state: pipelineState } = usePipeline();
   const running = pipelineState.running;
+  const readinessQuery = useQuery({
+    queryKey: ["engine-readiness"],
+    queryFn: engineReadiness,
+  });
   const [activeSection, setActiveSection] = useState<string>(SECTIONS[0].id);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const hasDraft = draft !== null;
+  const focusTarget = focusSection?.section ?? null;
+  const focusNonce = focusSection?.nonce;
+
+  useEffect(() => {
+    if (!focusTarget || focusNonce === undefined || !hasDraft) return;
+    if (!SECTIONS.some((section) => section.id === focusTarget)) return;
+    setActiveSection(focusTarget);
+    const element = document.getElementById(`settings-${focusTarget}`);
+    if (element && typeof element.scrollIntoView === "function") {
+      element.scrollIntoView({ block: "start" });
+    }
+  }, [focusTarget, focusNonce, hasDraft]);
 
   if (!draft) {
     if (isError) {
@@ -143,7 +298,23 @@ export function SettingsPage() {
   }
 
   const saved = queryClient.getQueryData<Settings>(["settings"]);
+  const persisted = saved ?? draft;
   const dirty = saved !== undefined && JSON.stringify(draft) !== JSON.stringify(saved);
+
+  const refreshDerivedQueries = () => {
+    void queryClient.invalidateQueries({ queryKey: ["engine-readiness"] });
+    void queryClient.invalidateQueries({ queryKey: ["whisper-models"] });
+  };
+
+  const handleSave = async () => {
+    const ok = await save();
+    if (ok) refreshDerivedQueries();
+  };
+
+  const handleReset = async () => {
+    const ok = await reset();
+    if (ok) refreshDerivedQueries();
+  };
 
   const jumpToSection = (id: string) => {
     setActiveSection(id);
@@ -178,7 +349,7 @@ export function SettingsPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void reset()}
+              onClick={() => void handleReset()}
               disabled={saving || resetting}
               aria-busy={resetting}
             >
@@ -189,7 +360,12 @@ export function SettingsPage() {
               )}
               恢复默认
             </Button>
-            <Button size="sm" onClick={() => void save()} disabled={saving || resetting} aria-busy={saving}>
+            <Button
+              size="sm"
+              onClick={() => void handleSave()}
+              disabled={saving || resetting}
+              aria-busy={saving}
+            >
               {saving ? (
                 <LoaderCircle className="animate-spin" aria-hidden="true" />
               ) : (
@@ -233,6 +409,16 @@ export function SettingsPage() {
 
         <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 overflow-y-auto pr-1">
           <div className="mx-auto flex max-w-[760px] flex-col gap-6 pb-2 pt-0.5">
+            <ReadinessCard
+              asrLabel={ASR_LABELS[persisted.asr.provider]}
+              translationLabel={TRANSLATION_LABELS[persisted.translation.provider]}
+              loading={readinessQuery.isLoading}
+              fetching={readinessQuery.isFetching}
+              error={readinessQuery.isError ? readinessQuery.error : null}
+              readiness={readinessQuery.data}
+              onRefresh={() => void readinessQuery.refetch()}
+            />
+
             {running ? (
               <div
                 role="status"
@@ -302,7 +488,12 @@ export function SettingsPage() {
               />
             </Section>
 
-            <Section id="general" title="通用" description="外观主题与应用信息。" icon={Palette}>
+            <Section
+              id="general"
+              title="通用"
+              description="外观主题、快捷键、数据目录与应用信息。"
+              icon={Palette}
+            >
               <GeneralSection
                 value={draft.general}
                 onChange={(general) => updateDraft((previous) => ({ ...previous, general }))}

@@ -6,7 +6,11 @@ import type {
   AsrOutput,
   AudioDeviceInfo,
   AudioSourceKind,
+  EngineReadiness,
+  InterimSubtitle,
   PipelineState,
+  ReadinessItem,
+  SessionSearchResult,
   SessionSummary,
   Settings,
   SubtitleSegment,
@@ -103,20 +107,23 @@ let models: WhisperModelStatus[] = [
     path: `${MODEL_DIR}\\ggml-tiny.bin`,
     downloaded: true,
     sizeBytes: 75 * 1024 * 1024,
+    active: false,
   },
   {
     id: "base",
     label: "Base · 142 MB",
     path: `${MODEL_DIR}\\ggml-base.bin`,
-    downloaded: false,
+    downloaded: true,
     sizeBytes: 142 * 1024 * 1024,
+    active: false,
   },
   {
     id: "small",
     label: "Small · 466 MB",
     path: `${MODEL_DIR}\\ggml-small.bin`,
     downloaded: false,
-    sizeBytes: 466 * 1024 * 1024,
+    sizeBytes: 0,
+    active: false,
   },
 ];
 
@@ -184,6 +191,7 @@ let sessions: SessionSummary[] = [
     endedAt: "2026-12-25T14:18:42.000Z",
     sourceLang: "en",
     targetLang: "zh-CN",
+    title: "产品晨会",
     segmentCount: 3,
     preview: "Good morning everyone, thanks for joining the call.",
   },
@@ -193,6 +201,7 @@ let sessions: SessionSummary[] = [
     endedAt: "2026-12-24T09:52:18.000Z",
     sourceLang: "ja",
     targetLang: "zh-CN",
+    title: null,
     segmentCount: 2,
     preview: "今日は新しい機能について説明します。",
   },
@@ -255,6 +264,7 @@ const eventListeners = new Map<string, Set<number>>();
 let nextCallbackId = 1;
 let nextSessionId = 3;
 let nextSubtitleId = 100;
+let nextInterimId = 1;
 
 let settings: Settings = clone(MOCK_DEFAULT_SETTINGS);
 let running = false;
@@ -365,6 +375,14 @@ function emitLiveSubtitle(): void {
   const tsMs = Date.now();
 
   scheduleLive(() => {
+    emitEvent("subtitle-interim", {
+      sessionId,
+      interimId: nextInterimId++,
+      tsMs,
+      original: template.original,
+      detectedLang: template.detectedLang,
+      durationMs: template.durationMs,
+    } satisfies InterimSubtitle);
     emitEvent("pipeline-state", {
       running: true,
       sessionId,
@@ -418,6 +436,7 @@ function startLiveSession(): PipelineState {
       endedAt: null,
       sourceLang: settings.translation.sourceLanguage === "auto" ? "en" : settings.translation.sourceLanguage,
       targetLang: settings.translation.targetLanguage,
+      title: null,
       segmentCount: 0,
       preview: null,
     },
@@ -463,45 +482,94 @@ function stopLiveSession(): PipelineState {
   return state;
 }
 
+function activeModelPath(): string {
+  return settings.asr.local.modelPath
+    .replace(/^~[/\\]\.shio/, "C:\\Users\\demo\\.shio")
+    .replace(/\//g, "\\")
+    .toLowerCase();
+}
+
+function modelsWithActive(): WhisperModelStatus[] {
+  const activePath = activeModelPath();
+  return models.map((model) => ({ ...model, active: model.path.toLowerCase() === activePath }));
+}
+
+function readinessMock(): EngineReadiness {
+  const issues: string[] = [];
+
+  let asr: ReadinessItem;
+  if (settings.asr.provider === "whisper_local") {
+    const active = models.find((model) => model.path.toLowerCase() === activeModelPath());
+    const ready = Boolean(active?.downloaded);
+    const detail = ready ? "本地 Whisper 模型已就绪" : "缺少本地 Whisper 模型，请在设置中下载";
+    if (!ready) issues.push(`语音识别：${detail}`);
+    asr = { ready, detail };
+  } else {
+    const ready =
+      settings.asr.openai.baseUrl.trim() !== "" && settings.asr.openai.apiKey.trim() !== "";
+    const detail = ready ? "OpenAI 兼容识别已配置" : "请填写 Base URL 与 API Key";
+    if (!ready) issues.push(`语音识别：${detail}`);
+    asr = { ready, detail };
+  }
+
+  let translation: ReadinessItem;
+  switch (settings.translation.provider) {
+    case "google":
+      translation = { ready: true, detail: "Google 翻译（免费端点）" };
+      break;
+    case "deepl": {
+      const ready = settings.translation.deepl.apiKey.trim() !== "";
+      translation = { ready, detail: ready ? "DeepL 已配置" : "请填写 DeepL API Key" };
+      break;
+    }
+    case "microsoft": {
+      const ready =
+        settings.translation.microsoft.apiKey.trim() !== "" &&
+        settings.translation.microsoft.region.trim() !== "";
+      translation = { ready, detail: ready ? "Microsoft Translator 已配置" : "请填写 API Key 与区域" };
+      break;
+    }
+    case "llm": {
+      const ready =
+        settings.translation.llm.baseUrl.trim() !== "" &&
+        settings.translation.llm.model.trim() !== "";
+      translation = { ready, detail: ready ? "LLM 翻译已配置" : "请填写 Base URL 与模型" };
+      break;
+    }
+    case "libretranslate": {
+      const ready = settings.translation.libretranslate.baseUrl.trim() !== "";
+      translation = { ready, detail: ready ? "LibreTranslate 已配置" : "请填写 Base URL" };
+      break;
+    }
+  }
+  if (!translation.ready) issues.push(`翻译服务：${translation.detail}`);
+  return { asr, translation, issues };
+}
+
+function searchHistoryMock(query: string): SessionSearchResult[] {
+  const needle = query.trim().toLowerCase();
+  if (needle === "") return [];
+  const results: SessionSearchResult[] = [];
+  for (const session of sessions) {
+    const rows = segmentsBySession.get(session.id) ?? [];
+    const matches = rows.filter(
+      (segment) =>
+        segment.original.toLowerCase().includes(needle) ||
+        (segment.translated ?? "").toLowerCase().includes(needle),
+    );
+    const metaHit = `${session.title ?? ""} ${session.preview ?? ""} ${session.startedAt} ${session.sourceLang} ${session.targetLang}`
+      .toLowerCase()
+      .includes(needle);
+    if (matches.length > 0 || metaHit) {
+      results.push({ session, matches, matchCount: matches.length });
+    }
+  }
+  return clone(results);
+}
+
 function translateMock(text: string): string {
   const known = SAMPLE_TRANSLATIONS[text.trim()];
   return known ?? `【模拟译文】${text}`;
-}
-
-function formatTimestamp(tsMs: number): string {
-  const date = new Date(tsMs);
-  if (Number.isNaN(date.getTime())) return "--:--:--";
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
-function buildMarkdown(sessionId: number): string {
-  const summary = sessions.find((item) => item.id === sessionId);
-  if (!summary) {
-    throw appError("not_found", `会话 ${sessionId} 不存在`);
-  }
-  const rows = segmentsBySession.get(sessionId) ?? [];
-  const lines = [
-    `# Shio 会话 #${summary.id}`,
-    "",
-    `- 开始：${summary.startedAt}`,
-    `- 结束：${summary.endedAt ?? "进行中"}`,
-    `- 语言：${summary.sourceLang} → ${summary.targetLang}`,
-    "",
-    "## 字幕",
-    "",
-  ];
-  for (const segment of rows) {
-    lines.push(
-      `### ${formatTimestamp(segment.tsMs)}`,
-      "",
-      `**原文**：${segment.original}`,
-      "",
-      `**译文**：${segment.translated ?? "（翻译失败）"}`,
-      "",
-    );
-  }
-  return lines.join("\n");
 }
 
 function downloadModel(name: string): Promise<string> {
@@ -580,12 +648,43 @@ async function invoke(cmd: string, args?: InvokeArgs): Promise<unknown> {
       return { version: "0.1.0", dataDir: "C:\\Users\\demo\\.shio" };
 
     case "list_whisper_models":
-      return clone(models);
+      return clone(modelsWithActive());
     case "download_whisper_model":
       return downloadModel(argString(args, "name"));
+    case "delete_whisper_model": {
+      const name = argString(args, "name");
+      const model = modelsWithActive().find((item) => item.id === name);
+      if (!model) {
+        throw appError("validation", `未知的 Whisper 模型：${name}`);
+      }
+      if (model.active) {
+        throw appError("validation", "当前正在使用该模型，请先切换其他模型");
+      }
+      const target = models.find((item) => item.id === name);
+      if (target) {
+        target.downloaded = false;
+        target.sizeBytes = 0;
+      }
+      return null;
+    }
+    case "engine_readiness":
+      return readinessMock();
 
     case "list_sessions":
       return clone(sessions);
+    case "search_history":
+      return searchHistoryMock(argString(args, "query"));
+    case "rename_session": {
+      const sessionId = argNumber(args, "sessionId");
+      const raw = args?.title;
+      const title = typeof raw === "string" && raw.trim() !== "" ? raw.trim() : null;
+      const target = sessions.find((item) => item.id === sessionId);
+      if (!target) {
+        throw appError("not_found", `会话 ${sessionId} 不存在`);
+      }
+      target.title = title;
+      return null;
+    }
     case "session_segments": {
       const sessionId = argNumber(args, "sessionId");
       return clone(segmentsBySession.get(sessionId) ?? []);
@@ -600,11 +699,10 @@ async function invoke(cmd: string, args?: InvokeArgs): Promise<unknown> {
       sessions = [];
       segmentsBySession.clear();
       return null;
-    case "session_markdown":
-      return buildMarkdown(argNumber(args, "sessionId"));
-    case "export_session_markdown": {
+    case "export_session": {
       const sessionId = argNumber(args, "sessionId");
-      return `C:\\Users\\demo\\Documents\\shio-session-${sessionId}.md`;
+      const format = argString(args, "format") || "md";
+      return `C:\\Users\\demo\\Documents\\shio-session-${sessionId}.${format}`;
     }
 
     case "show_overlay":
@@ -618,6 +716,13 @@ async function invoke(cmd: string, args?: InvokeArgs): Promise<unknown> {
       emitEvent("settings-changed", clone(settings));
       return clone(settings);
     }
+    case "reset_overlay_position": {
+      settings = { ...settings, overlay: { ...settings.overlay, x: 100, y: 100 } };
+      emitEvent("settings-changed", clone(settings));
+      return clone(settings);
+    }
+    case "open_data_dir":
+      return null;
 
     default:
       throw appError("not_found", `devMock 未实现命令：${cmd}`);

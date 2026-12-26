@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   AudioLines,
@@ -16,9 +16,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { PHASE_META } from "@/lib/pipeline-status";
 import { cn } from "@/lib/utils";
 import type { ResolvedTheme } from "@/lib/theme";
-import type { OverlaySettings, PipelineState, SubtitleSegment } from "@/types";
+import type { InterimSubtitle, OverlaySettings, PipelineState, SubtitleSegment } from "@/types";
 
 const CLICK_THROUGH_HINT = "点击穿透已开启，可在主窗口或托盘关闭";
+
+/** 无字幕活动超过该时长后悬浮窗自动变淡，让出桌面空间。 */
+const IDLE_FADE_MS = 15_000;
 
 function clampOpacity(value: number): number {
   if (!Number.isFinite(value)) return 0.86;
@@ -70,6 +73,7 @@ function OverlayIconButton({ label, tooltip, onClick, children }: OverlayIconBut
 export interface OverlayCardProps {
   settings: OverlaySettings;
   lines: SubtitleSegment[];
+  interim: InterimSubtitle | null;
   state: PipelineState;
   level: number;
   theme: ResolvedTheme;
@@ -82,6 +86,7 @@ export interface OverlayCardProps {
 export function OverlayCard({
   settings,
   lines,
+  interim,
   state,
   level,
   theme,
@@ -101,8 +106,25 @@ export function OverlayCard({
   const secondaryShadow =
     theme === "dark" ? "0 1px 5px rgba(0, 0, 0, 0.5)" : "0 1px 0 rgba(255, 255, 255, 0.5)";
 
+  // 运行中且 15 秒无字幕/临时字幕活动时自动变淡；有新活动或停止时立即恢复。
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    setIdle(false);
+    if (!state.running) return;
+    const timer = window.setTimeout(() => setIdle(true), IDLE_FADE_MS);
+    return () => window.clearTimeout(timer);
+  }, [state.running, lines, interim]);
+
   return (
-    <div data-testid="overlay-frame" className="relative h-full w-full">
+    <div
+      data-testid="overlay-frame"
+      data-idle={idle ? "true" : "false"}
+      className={cn(
+        "group/frame relative h-full w-full",
+        !reducedMotion && "transition-opacity duration-500",
+        idle && "opacity-60 hover:opacity-100",
+      )}
+    >
       {/* 背板层：opacity 只作用于表面，文字保持完全不透明以确保可读性 */}
       <div
         data-testid="overlay-card"
@@ -120,7 +142,8 @@ export function OverlayCard({
           data-testid="overlay-top-bar"
           {...dragAttr}
           className={cn(
-            "group/topbar relative z-10 flex h-10 shrink-0 select-none items-center gap-2 px-3.5 text-[11px] text-ink-muted",
+            "relative z-10 flex h-10 shrink-0 select-none items-center gap-2 px-3.5 text-[11px] text-ink-muted opacity-0 group-hover/frame:opacity-100 group-focus-within/frame:opacity-100",
+            !reducedMotion && "transition-opacity duration-200",
             settings.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing",
           )}
         >
@@ -172,7 +195,7 @@ export function OverlayCard({
             </Tooltip>
           ) : null}
 
-          <div className="flex shrink-0 items-center gap-1.5 opacity-0 transition-opacity duration-150 group-hover/topbar:opacity-100 group-focus-within/topbar:opacity-100">
+          <div className="flex shrink-0 items-center gap-1.5">
             {state.running ? (
               <OverlayIconButton label="停止" tooltip="停止会话" onClick={onStop}>
                 <Square className="h-3 w-3 fill-current" aria-hidden="true" />
@@ -191,7 +214,7 @@ export function OverlayCard({
           </div>
         </div>
 
-        {visibleLines.length === 0 ? (
+        {visibleLines.length === 0 && interim === null ? (
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
             <div className="flex items-center gap-2 text-ink-muted">
               <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-foreground/[0.05]">
@@ -209,10 +232,55 @@ export function OverlayCard({
         ) : (
           <div className="flex min-h-0 flex-1 flex-col justify-end gap-2 overflow-hidden px-5 pb-4 pt-1">
             <AnimatePresence initial={false}>
-              {visibleLines.map((segment) => (
+              {visibleLines.map((segment, index) => {
+                const isLatest = index === visibleLines.length - 1;
+                return (
+                  <motion.div
+                    key={segment.id}
+                    data-testid={`overlay-line-${segment.id}`}
+                    initial={reducedMotion ? false : { opacity: 0, y: 6 }}
+                    animate={{ opacity: isLatest ? 1 : 0.6, y: 0 }}
+                    transition={
+                      reducedMotion ? { duration: 0 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }
+                    }
+                    className={cn(
+                      "flex shrink-0 flex-col gap-0.5",
+                      isLatest ? "opacity-100" : "opacity-60",
+                    )}
+                  >
+                    {segment.translated !== null ? (
+                      <p
+                        className={cn(
+                          "m-0 whitespace-pre-wrap break-words leading-snug tracking-[-0.01em]",
+                          isLatest ? "font-semibold" : "font-medium",
+                        )}
+                        style={{ fontSize: "1em", textShadow: primaryShadow }}
+                      >
+                        {segment.translated}
+                      </p>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="destructive" className="gap-1 px-2 py-0.5 text-[11px]">
+                          <TriangleAlert className="h-3 w-3" aria-hidden="true" />
+                          翻译失败
+                        </Badge>
+                      </div>
+                    )}
+                    {settings.showOriginal || segment.translated === null ? (
+                      <p
+                        className="m-0 whitespace-pre-wrap break-words font-normal leading-snug text-ink-muted"
+                        style={{ fontSize: "0.78em", textShadow: secondaryShadow }}
+                      >
+                        {segment.original}
+                      </p>
+                    ) : null}
+                  </motion.div>
+                );
+              })}
+              {interim ? (
                 <motion.div
-                  key={segment.id}
-                  data-testid={`overlay-line-${segment.id}`}
+                  key={`interim-${interim.sessionId}-${interim.interimId}`}
+                  data-testid="overlay-interim"
                   initial={reducedMotion ? false : { opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={
@@ -220,31 +288,20 @@ export function OverlayCard({
                   }
                   className="flex shrink-0 flex-col gap-0.5"
                 >
-                  {segment.translated !== null ? (
-                    <p
-                      className="m-0 whitespace-pre-wrap break-words font-semibold leading-snug tracking-[-0.01em]"
-                      style={{ fontSize: "1em", textShadow: primaryShadow }}
-                    >
-                      {segment.translated}
-                    </p>
-                  ) : (
-                    <div className="flex items-center gap-1.5">
-                      <Badge variant="destructive" className="gap-1 px-2 py-0.5 text-[11px]">
-                        <TriangleAlert className="h-3 w-3" aria-hidden="true" />
-                        翻译失败
-                      </Badge>
-                    </div>
-                  )}
-                  {settings.showOriginal || segment.translated === null ? (
-                    <p
-                      className="m-0 whitespace-pre-wrap break-words font-normal leading-snug text-ink-muted"
-                      style={{ fontSize: "0.78em", textShadow: secondaryShadow }}
-                    >
-                      {segment.original}
-                    </p>
-                  ) : null}
+                  <p
+                    className="m-0 font-medium leading-snug tracking-[-0.01em] text-ink-muted motion-safe:animate-pulse"
+                    style={{ fontSize: "0.86em", textShadow: secondaryShadow }}
+                  >
+                    翻译中…
+                  </p>
+                  <p
+                    className="m-0 whitespace-pre-wrap break-words font-normal leading-snug text-ink-muted"
+                    style={{ fontSize: "0.78em", textShadow: secondaryShadow }}
+                  >
+                    {interim.original}
+                  </p>
                 </motion.div>
-              ))}
+              ) : null}
             </AnimatePresence>
           </div>
         )}

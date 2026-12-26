@@ -1,11 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { vi } from "vitest";
-import { deleteSession, sessionSegments } from "./history";
-import { setOverlayClickThrough } from "./overlay";
-import { listWhisperModels } from "./providers";
+import { deleteSession, exportSession, renameSession, searchHistory, sessionSegments } from "./history";
+import { resetOverlayPosition, setOverlayClickThrough } from "./overlay";
+import { deleteWhisperModel, engineReadiness, listWhisperModels } from "./providers";
 import {
   appInfo,
   getPipelineState,
+  openDataDir,
   startSession,
   stopSession,
   testAsr,
@@ -58,6 +59,28 @@ test("session commands pass camelCase args and no args", async () => {
 test("overlay and whisper commands pass camelCase args", async () => {
   await setOverlayClickThrough(true);
   expect(invoke).toHaveBeenLastCalledWith("set_overlay_click_through", { enabled: true });
+  await resetOverlayPosition();
+  expect(invoke).toHaveBeenLastCalledWith("reset_overlay_position");
   await listWhisperModels();
   expect(invoke).toHaveBeenLastCalledWith("list_whisper_models");
+  await deleteWhisperModel("tiny");
+  expect(invoke).toHaveBeenLastCalledWith("delete_whisper_model", { name: "tiny" });
+  await engineReadiness();
+  expect(invoke).toHaveBeenLastCalledWith("engine_readiness");
+});
+
+test("history search, rename and export follow the backend contract", async () => {
+  await searchHistory("hello");
+  expect(invoke).toHaveBeenLastCalledWith("search_history", { query: "hello" });
+  await renameSession(4, "产品晨会");
+  expect(invoke).toHaveBeenLastCalledWith("rename_session", { sessionId: 4, title: "产品晨会" });
+  await renameSession(4, null);
+  expect(invoke).toHaveBeenLastCalledWith("rename_session", { sessionId: 4, title: null });
+  await exportSession(5, "srt");
+  expect(invoke).toHaveBeenLastCalledWith("export_session", { sessionId: 5, format: "srt" });
+});
+
+test("openDataDir invokes the backend opener", async () => {
+  await openDataDir();
+  expect(invoke).toHaveBeenLastCalledWith("open_data_dir");
 });

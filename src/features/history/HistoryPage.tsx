@@ -1,11 +1,13 @@
-import { useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
+  Copy,
   Download,
   FileText,
   History,
   Languages,
   LoaderCircle,
+  Pencil,
   RefreshCw,
   Search,
   Trash2,
@@ -15,7 +17,12 @@ import { toErrorMessage } from "@/lib/api/errors";
 import { formatDateTime } from "@/lib/format";
 import { languageLabel } from "@/lib/languages";
 import { cn } from "@/lib/utils";
-import type { SessionSummary } from "@/types";
+import type {
+  ExportFormat,
+  SessionSearchResult,
+  SessionSummary,
+  SubtitleSegment,
+} from "@/types";
 import { usePipeline } from "@/features/live/usePipeline";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { TranscriptItem } from "@/components/transcript/TranscriptItem";
@@ -29,9 +36,26 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  copyToClipboard,
+  formatSegmentForCopy,
+  formatSegmentsForCopy,
+} from "./clipboard";
+import { groupSessionsByDay } from "./sessionGroups";
+import { useDebouncedValue } from "./useDebouncedValue";
 import { useHistory } from "./useHistory";
+
+const SEARCH_DEBOUNCE_MS = 250;
+const EMPTY_MATCHES: SubtitleSegment[] = [];
+
+const EXPORT_FORMATS: { value: ExportFormat; label: string; hint: string }[] = [
+  { value: "md", label: "Markdown (.md)", hint: "保留标题、语言与逐行双语字幕" },
+  { value: "srt", label: "SRT 字幕 (.srt)", hint: "通用播放器字幕，时间相对会话开始" },
+  { value: "vtt", label: "WebVTT (.vtt)", hint: "网页视频字幕格式" },
+];
 
 function HistoryLoading() {
   return (
@@ -142,41 +166,193 @@ function EmptyHistory() {
       <div className="relative">
         <p className="text-sm font-semibold text-ink">还没有历史记录</p>
         <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-ink-muted">
-          完成一次翻译会话后，会话摘要、逐行字幕和 Markdown 导出会显示在这里。
+          完成一次翻译会话后，会话摘要、逐行字幕与导出文件会显示在这里。
         </p>
       </div>
     </div>
   );
 }
 
-function SessionList({
-  sessions,
-  selectedId,
-  activeSessionId,
-  search,
-  onSearchChange,
+/** 搜索命中片段：优先展示包含关键字的字段，否则回退到原文。 */
+function matchSnippet(match: SubtitleSegment, query: string): string {
+  const needle = query.trim().toLowerCase();
+  const translated = match.translated?.trim();
+  if (translated && needle.length > 0 && translated.toLowerCase().includes(needle)) {
+    return translated;
+  }
+  return match.original;
+}
+
+function SessionListItem({
+  session,
+  selected,
+  active,
+  searching,
+  matchCount,
+  snippet,
   onSelect,
   onRequestDelete,
 }: {
-  sessions: SessionSummary[];
-  selectedId: number | null;
-  activeSessionId: number | null;
-  search: string;
-  onSearchChange: (value: string) => void;
+  session: SessionSummary;
+  selected: boolean;
+  active: boolean;
+  searching: boolean;
+  matchCount: number;
+  snippet: string | null;
   onSelect: (sessionId: number) => void;
   onRequestDelete: (session: SessionSummary) => void;
 }) {
-  const query = search.trim().toLowerCase();
-  const visible = useMemo(
-    () =>
-      query.length === 0
-        ? sessions
-        : sessions.filter((session) => {
-            const haystack = `${session.preview ?? ""} ${formatDateTime(session.startedAt)} ${session.sourceLang} ${session.targetLang}`;
-            return haystack.toLowerCase().includes(query);
-          }),
-    [query, sessions],
+  const dateLabel = formatDateTime(session.startedAt);
+  const title = session.title?.trim() || null;
+  const preview = session.preview?.trim();
+
+  return (
+    <li className="group relative">
+      <button
+        type="button"
+        onClick={() => onSelect(session.id)}
+        aria-current={selected ? "true" : undefined}
+        className={cn(
+          "flex w-full flex-col gap-1.5 rounded-xl border px-3 py-2.5 pr-9 text-left outline-none transition-[background-color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60",
+          selected
+            ? "border-primary/25 bg-accent-soft shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
+            : "border-transparent hover:bg-[var(--surface-2)]",
+        )}
+      >
+        <span className="flex items-start justify-between gap-2">
+          <span
+            className={cn(
+              "min-w-0 truncate text-[12.5px] font-medium leading-5",
+              selected ? "text-ink" : "text-ink/90",
+            )}
+          >
+            {title ?? dateLabel}
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5">
+            {active ? (
+              <Badge variant="success">
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 rounded-full bg-success motion-safe:animate-pulse"
+                />
+                进行中
+              </Badge>
+            ) : null}
+            {searching ? <Badge variant="outline">{`${matchCount} 处匹配`}</Badge> : null}
+            <span className="font-mono text-[10.5px] tabular-nums text-ink-faint">
+              {session.segmentCount} 段
+            </span>
+          </span>
+        </span>
+
+        {title ? (
+          <span className="font-mono text-[10.5px] tabular-nums text-ink-muted">{dateLabel}</span>
+        ) : null}
+
+        {snippet !== null ? (
+          <span
+            className={cn(
+              "line-clamp-2 text-[12px] leading-relaxed",
+              selected ? "text-ink" : "text-ink/80",
+            )}
+          >
+            {snippet}
+          </span>
+        ) : (
+          <span
+            className={cn(
+              "line-clamp-2 text-[12.5px] leading-relaxed",
+              preview ? (selected ? "text-ink" : "text-ink/85") : "text-ink-faint",
+            )}
+          >
+            {preview ? preview : "（无识别内容）"}
+          </span>
+        )}
+      </button>
+
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span
+            tabIndex={active ? 0 : -1}
+            aria-label={active ? "会话进行中，请先停止后再删除" : undefined}
+            className={cn(
+              "absolute right-1.5 top-1/2 -translate-y-1/2 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70",
+              !active &&
+                "md:opacity-0 md:transition-opacity md:group-hover:opacity-100 md:group-focus-within:opacity-100",
+            )}
+          >
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`删除会话 ${dateLabel}`}
+              disabled={active}
+              onClick={() => onRequestDelete(session)}
+              className="text-ink-faint hover:bg-destructive/10 hover:text-destructive-text disabled:text-ink-faint/40"
+            >
+              <Trash2 aria-hidden="true" />
+            </Button>
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>
+          {active ? "会话进行中，请先停止后再删除" : "删除会话"}
+        </TooltipContent>
+      </Tooltip>
+    </li>
   );
+}
+
+function SessionList({
+  sessions,
+  resultsById,
+  searching,
+  search,
+  onSearchChange,
+  selectedId,
+  activeSessionId,
+  onSelect,
+  onRequestDelete,
+  isLoadingSearch,
+  isFetchingSearch,
+  searchError,
+  onRetrySearch,
+}: {
+  sessions: SessionSummary[];
+  resultsById: Map<number, SessionSearchResult>;
+  searching: boolean;
+  search: string;
+  onSearchChange: (value: string) => void;
+  selectedId: number | null;
+  activeSessionId: number | null;
+  onSelect: (sessionId: number) => void;
+  onRequestDelete: (session: SessionSummary) => void;
+  isLoadingSearch: boolean;
+  isFetchingSearch: boolean;
+  searchError: unknown;
+  onRetrySearch: () => void;
+}) {
+  const groups = useMemo(
+    () => (searching ? [] : groupSessionsByDay(sessions)),
+    [searching, sessions],
+  );
+
+  const renderItem = (session: SessionSummary) => {
+    const result = resultsById.get(session.id);
+    const matches = result?.matches ?? EMPTY_MATCHES;
+    const firstMatch = matches[0];
+    return (
+      <SessionListItem
+        key={session.id}
+        session={session}
+        selected={session.id === selectedId}
+        active={session.id === activeSessionId}
+        searching={searching}
+        matchCount={result?.matchCount ?? 0}
+        snippet={firstMatch ? matchSnippet(firstMatch, search) : null}
+        onSelect={onSelect}
+        onRequestDelete={onRequestDelete}
+      />
+    );
+  };
 
   return (
     <div className="flex min-h-0 min-w-0 flex-col">
@@ -200,97 +376,162 @@ function SessionList({
             value={search}
             onChange={(event) => onSearchChange(event.target.value)}
             aria-label="搜索会话"
-            placeholder="搜索摘要、日期或语言…"
-            className="h-8 w-full rounded-lg border border-line bg-[var(--surface-2)] pl-8 pr-3 text-xs text-ink outline-none transition-[border-color,box-shadow] placeholder:text-ink-faint focus:border-primary/60 focus:ring-[3px] focus:ring-primary/15"
+            placeholder="搜索标题、字幕、日期或语言…"
+            className="h-8 w-full rounded-lg border border-line bg-[var(--surface-2)] pl-8 pr-8 text-xs text-ink outline-none transition-[border-color,box-shadow] placeholder:text-ink-faint focus:border-primary/60 focus:ring-[3px] focus:ring-primary/15"
           />
+          {searching && isFetchingSearch && !isLoadingSearch ? (
+            <LoaderCircle
+              className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-ink-faint"
+              aria-hidden="true"
+            />
+          ) : null}
         </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {visible.length === 0 ? (
-          <p className="px-3 py-8 text-center text-xs text-ink-muted">没有匹配的会话</p>
+        {searching && searchError ? (
+          <InlineError
+            label="搜索会话失败"
+            error={searchError}
+            pending={isFetchingSearch}
+            onRetry={onRetrySearch}
+          />
+        ) : searching && isLoadingSearch ? (
+          <div
+            role="status"
+            className="flex items-center justify-center gap-2 py-8 text-xs text-ink-muted"
+          >
+            <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            正在搜索…
+          </div>
+        ) : sessions.length === 0 ? (
+          <p className="px-3 py-8 text-center text-xs text-ink-muted">
+            {searching ? "没有匹配的会话" : "暂无会话"}
+          </p>
         ) : (
           <ul aria-label="历史会话" className="flex flex-col gap-1">
-            {visible.map((session) => {
-              const selected = session.id === selectedId;
-              const preview = session.preview?.trim();
-              const label = formatDateTime(session.startedAt);
-              const active = session.id === activeSessionId;
-              return (
-                <li key={session.id} className="group relative">
-                  <button
-                    type="button"
-                    onClick={() => onSelect(session.id)}
-                    aria-current={selected ? "true" : undefined}
-                    className={cn(
-                      "flex w-full flex-col gap-1.5 rounded-xl border px-3 py-2.5 pr-9 text-left outline-none transition-[background-color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60",
-                      selected
-                        ? "border-primary/25 bg-accent-soft shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
-                        : "border-transparent hover:bg-[var(--surface-2)]",
-                    )}
-                  >
-                    <span className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono text-[11px] tabular-nums text-ink-muted">
-                        {label}
-                      </span>
-                      <span className="flex shrink-0 items-center gap-1.5">
-                        {active ? (
-                          <Badge variant="success">
-                            <span
-                              aria-hidden="true"
-                              className="h-1.5 w-1.5 rounded-full bg-success motion-safe:animate-pulse"
-                            />
-                            进行中
-                          </Badge>
-                        ) : null}
-                        <span className="font-mono text-[10.5px] tabular-nums text-ink-faint">
-                          {session.segmentCount} 段
-                        </span>
-                      </span>
-                    </span>
-                    <span
-                      className={cn(
-                        "line-clamp-2 text-[12.5px] leading-relaxed",
-                        selected ? "text-ink" : "text-ink/85",
-                      )}
-                    >
-                      {preview ? session.preview : "（无识别内容）"}
-                    </span>
-                  </button>
-
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span
-                        tabIndex={active ? 0 : -1}
-                        aria-label={active ? "会话进行中，请先停止后再删除" : undefined}
-                        className={cn(
-                          "absolute right-1.5 top-1/2 -translate-y-1/2 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70",
-                          !active &&
-                            "md:opacity-0 md:transition-opacity md:group-hover:opacity-100 md:group-focus-within:opacity-100",
-                        )}
-                      >
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`删除会话 ${label}`}
-                          disabled={active}
-                          onClick={() => onRequestDelete(session)}
-                          className="text-ink-faint hover:bg-destructive/10 hover:text-destructive-text disabled:text-ink-faint/40"
-                        >
-                          <Trash2 aria-hidden="true" />
-                        </Button>
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {active ? "会话进行中，请先停止后再删除" : "删除会话"}
-                    </TooltipContent>
-                  </Tooltip>
-                </li>
-              );
-            })}
+            {searching
+              ? sessions.map(renderItem)
+              : groups.map((group) => (
+                  <Fragment key={group.key}>
+                    <li className="px-3 pb-0.5 pt-2 text-[10.5px] font-medium tracking-wide text-ink-faint first:pt-1">
+                      {group.label}
+                    </li>
+                    {group.sessions.map(renderItem)}
+                  </Fragment>
+                ))}
           </ul>
         )}
       </div>
+    </div>
+  );
+}
+
+function SessionTitleEditor({
+  session,
+  onRename,
+}: {
+  session: SessionSummary;
+  onRename: (sessionId: number, title: string | null) => Promise<boolean>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(session.title ?? "");
+  const [saving, setSaving] = useState(false);
+  const skipBlurRef = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const displayTitle = session.title?.trim() || formatDateTime(session.startedAt);
+
+  useEffect(() => {
+    if (!editing) return;
+    const input = inputRef.current;
+    input?.focus();
+    input?.select();
+  }, [editing]);
+
+  // 保存失败后输入框解除 disabled，此effect负责把焦点还给输入框。
+  useEffect(() => {
+    if (!editing || saving) return;
+    inputRef.current?.focus();
+  }, [editing, saving]);
+
+  const startEditing = () => {
+    setDraft(session.title ?? "");
+    skipBlurRef.current = false;
+    setEditing(true);
+  };
+
+  const cancelEditing = () => {
+    skipBlurRef.current = true;
+    setEditing(false);
+  };
+
+  const commit = async () => {
+    const normalized = draft.trim() === "" ? null : draft.trim();
+    if (normalized === (session.title ?? null)) {
+      setEditing(false);
+      return;
+    }
+    setSaving(true);
+    const ok = await onRename(session.id, normalized);
+    setSaving(false);
+    if (ok) {
+      setEditing(false);
+    }
+  };
+
+  if (editing) {
+    return (
+      <div className="flex min-w-0 items-center gap-1.5">
+        <Input
+          ref={inputRef}
+          aria-label="会话标题"
+          value={draft}
+          maxLength={80}
+          disabled={saving}
+          placeholder="输入会话标题"
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              event.currentTarget.blur();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              cancelEditing();
+            }
+          }}
+          onBlur={() => {
+            if (skipBlurRef.current) {
+              skipBlurRef.current = false;
+              return;
+            }
+            void commit();
+          }}
+          className="h-8 w-64 max-w-full text-[13px] font-semibold"
+        />
+        {saving ? (
+          <LoaderCircle
+            className="h-3.5 w-3.5 shrink-0 animate-spin text-ink-faint"
+            aria-hidden="true"
+          />
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      <h2 className="min-w-0 truncate text-[13px] font-semibold text-ink" title={displayTitle}>
+        {displayTitle}
+      </h2>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="重命名会话"
+        onClick={startEditing}
+        className="shrink-0 text-ink-faint hover:text-ink"
+      >
+        <Pencil aria-hidden="true" />
+      </Button>
     </div>
   );
 }
@@ -348,21 +589,105 @@ function ConfirmDialog({
   );
 }
 
+function ExportDialog({
+  open,
+  onOpenChange,
+  format,
+  onFormatChange,
+  pending,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  format: ExportFormat;
+  onFormatChange: (format: ExportFormat) => void;
+  pending: boolean;
+  onConfirm: () => void;
+}) {
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !pending) onOpenChange(false);
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>导出会话</DialogTitle>
+          <DialogDescription>选择导出格式，确认后会打开系统保存对话框。</DialogDescription>
+        </DialogHeader>
+        <div role="group" aria-label="导出格式" className="flex flex-col gap-1.5">
+          {EXPORT_FORMATS.map((option) => {
+            const selected = option.value === format;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-label={option.label}
+                aria-pressed={selected}
+                disabled={pending}
+                onClick={() => onFormatChange(option.value)}
+                className={cn(
+                  "flex flex-col items-start gap-0.5 rounded-xl border px-3 py-2.5 text-left outline-none transition-[background-color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-50",
+                  selected
+                    ? "border-primary/35 bg-accent-soft"
+                    : "border-line hover:bg-[var(--surface-2)]",
+                )}
+              >
+                <span className="text-[13px] font-medium text-ink">{option.label}</span>
+                <span className="text-[11px] leading-relaxed text-ink-muted">{option.hint}</span>
+              </button>
+            );
+          })}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={pending}>
+            取消
+          </Button>
+          <Button size="sm" onClick={onConfirm} disabled={pending} aria-busy={pending}>
+            {pending ? (
+              <LoaderCircle className="animate-spin" aria-hidden="true" />
+            ) : (
+              <Download aria-hidden="true" />
+            )}
+            导出
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function HistoryPage() {
-  const history = useHistory();
   const { state: pipelineState } = usePipeline();
   const sessionRunning = pipelineState.running;
   const activeSessionId = sessionRunning ? pipelineState.sessionId : null;
+
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, SEARCH_DEBOUNCE_MS);
+  const history = useHistory({ live: sessionRunning, search: debouncedSearch });
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
   const [clearOpen, setClearOpen] = useState(false);
-  const [search, setSearch] = useState("");
+  const [exportTargetId, setExportTargetId] = useState<number | null>(null);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>("md");
+  const [filterState, setFilterState] = useState<{
+    sessionId: number | null;
+    value: "all" | "failed";
+  }>({ sessionId: null, value: "all" });
 
   const {
+    searching,
     sessions,
+    totalSessions,
+    searchResults,
     isLoadingSessions,
     isFetchingSessions,
     sessionsError,
     retrySessions,
+    isLoadingSearch,
+    isFetchingSearch,
+    searchError,
+    retrySearch,
     selectedId,
     selectedSession,
     selectSession,
@@ -377,7 +702,51 @@ export function HistoryPage() {
     removeSession,
     clearAll,
     exportSession,
+    renameSession,
   } = history;
+
+  const resultsById = useMemo(
+    () => new Map(searchResults.map((result) => [result.session.id, result])),
+    [searchResults],
+  );
+  const selectedResult = selectedId !== null ? resultsById.get(selectedId) : undefined;
+  const matchedSegments = searching ? (selectedResult?.matches ?? EMPTY_MATCHES) : EMPTY_MATCHES;
+  const matchedIds = useMemo(
+    () => new Set(matchedSegments.map((segment) => segment.id)),
+    [matchedSegments],
+  );
+  const firstMatchId = matchedSegments[0]?.id ?? null;
+
+  const failedCount = useMemo(
+    () => segments.filter((segment) => segment.translated === null).length,
+    [segments],
+  );
+
+  // 搜索时不应用失败筛选；失败筛选激活后即使失败数归零也保留控件（仅看失败 (0)）以便切回全部。
+  const failedFilterActive =
+    !searching && filterState.sessionId === selectedId && filterState.value === "failed";
+  const showFailedFilter = !searching && (failedCount > 0 || failedFilterActive);
+  const segmentFilter: "all" | "failed" =
+    showFailedFilter && failedFilterActive ? "failed" : "all";
+  const setSegmentFilter = (value: "all" | "failed") =>
+    setFilterState({ sessionId: selectedId, value });
+
+  const visibleSegments = useMemo(
+    () =>
+      segmentFilter === "failed"
+        ? segments.filter((segment) => segment.translated === null)
+        : segments,
+    [segmentFilter, segments],
+  );
+
+  // 搜索结果中首个命中的字幕滚动到可视区域（jsdom 未实现 scrollIntoView 时跳过）。
+  useEffect(() => {
+    if (firstMatchId === null || isLoadingSegments) return;
+    const element = document.querySelector<HTMLElement>(`[data-segment-id="${firstMatchId}"]`);
+    if (element && typeof element.scrollIntoView === "function") {
+      element.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [firstMatchId, selectedId, isLoadingSegments]);
 
   // 进行中的会话仍在写入数据库，删除会话行会让后续字幕落库外键失败，必须阻止。
   const handleDeleteRequest = (session: SessionSummary) => {
@@ -417,14 +786,31 @@ export function HistoryPage() {
     if (cleared) setClearOpen(false);
   };
 
-  const exporting = selectedSession !== null && exportingId === selectedSession.id;
-  const hasSessions = sessions.length > 0;
+  const handleExportRequest = () => {
+    if (!selectedSession) return;
+    setExportFormat("md");
+    setExportTargetId(selectedSession.id);
+  };
+
+  const handleExportConfirm = async () => {
+    if (exportTargetId === null) return;
+    const outcome = await exportSession(exportTargetId, exportFormat);
+    if (outcome !== "error") setExportTargetId(null);
+  };
+
+  const handleCopyAll = async () => {
+    if (segments.length === 0) return;
+    await copyToClipboard(formatSegmentsForCopy(segments));
+  };
+
+  const exporting = exportTargetId !== null && exportingId === exportTargetId;
+  const hasSessions = totalSessions > 0;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader
         title="历史记录"
-        description="回看已保存的会话与逐行字幕，或将会话导出为 Markdown。"
+        description="回看已保存的会话与逐行字幕，支持全文搜索与 Markdown / SRT / WebVTT 导出。"
         actions={
           hasSessions ? (
             <Tooltip>
@@ -469,7 +855,7 @@ export function HistoryPage() {
             onRetry={() => void retrySessions()}
           />
         </div>
-      ) : !hasSessions ? (
+      ) : !hasSessions && !searching ? (
         <div className="panel mx-6 mb-5 min-h-0 flex-1 overflow-hidden">
           <EmptyHistory />
         </div>
@@ -478,14 +864,20 @@ export function HistoryPage() {
           <aside className="panel flex min-h-0 flex-col overflow-hidden">
             <SessionList
               sessions={sessions}
-              selectedId={selectedId}
-              activeSessionId={activeSessionId}
+              resultsById={resultsById}
+              searching={searching}
               search={search}
               onSearchChange={setSearch}
+              selectedId={selectedId}
+              activeSessionId={activeSessionId}
               onSelect={selectSession}
               onRequestDelete={handleDeleteRequest}
+              isLoadingSearch={isLoadingSearch}
+              isFetchingSearch={isFetchingSearch}
+              searchError={searchError}
+              onRetrySearch={() => void retrySearch()}
             />
-            {sessionsError ? (
+            {sessionsError && !searching ? (
               <div className="pb-3">
                 <InlineError
                   label="刷新历史记录失败"
@@ -500,45 +892,83 @@ export function HistoryPage() {
           <section className="panel flex min-h-0 min-w-0 flex-col overflow-hidden">
             {selectedSession ? (
               <>
-                <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4">
-                  <div className="flex min-w-0 items-center gap-3">
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-primary">
-                      <FileText className="h-4 w-4" aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                        <h2 className="text-[13px] font-semibold text-ink">会话详情</h2>
-                        <span className="font-mono text-[11px] tabular-nums text-ink-faint">
-                          {formatDateTime(selectedSession.startedAt)}
-                        </span>
+                <header className="flex shrink-0 flex-col gap-3 border-b border-line px-5 py-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-primary">
+                        <FileText className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <SessionTitleEditor
+                          key={selectedSession.id}
+                          session={selectedSession}
+                          onRename={renameSession}
+                        />
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-muted">
+                          {selectedSession.title?.trim() ? (
+                            <span className="font-mono tabular-nums text-ink-faint">
+                              {formatDateTime(selectedSession.startedAt)}
+                            </span>
+                          ) : null}
+                          <span className="rounded-md border border-line-strong bg-[var(--surface-2)] px-1.5 py-0.5">
+                            {`${languageLabel(selectedSession.sourceLang)} → ${languageLabel(
+                              selectedSession.targetLang,
+                            )}`}
+                          </span>
+                          <span className="tabular-nums">
+                            {selectedSession.segmentCount} 条字幕
+                          </span>
+                        </div>
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-muted">
-                        <span className="rounded-md border border-line-strong bg-[var(--surface-2)] px-1.5 py-0.5">
-                          {`${languageLabel(selectedSession.sourceLang)} → ${languageLabel(
-                            selectedSession.targetLang,
-                          )}`}
-                        </span>
-                        <span className="tabular-nums">
-                          {selectedSession.segmentCount} 条字幕
-                        </span>
-                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void handleCopyAll()}
+                        disabled={segments.length === 0}
+                      >
+                        <Copy aria-hidden="true" />
+                        复制全部
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={handleExportRequest}
+                        disabled={exporting}
+                        aria-busy={exporting}
+                      >
+                        {exporting ? (
+                          <LoaderCircle className="animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Download aria-hidden="true" />
+                        )}
+                        导出
+                      </Button>
                     </div>
                   </div>
 
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void exportSession(selectedSession.id)}
-                    disabled={exporting}
-                    aria-busy={exporting}
-                  >
-                    {exporting ? (
-                      <LoaderCircle className="animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Download aria-hidden="true" />
-                    )}
-                    导出 Markdown
-                  </Button>
+                  {segments.length > 0 && showFailedFilter ? (
+                    <div role="group" aria-label="字幕筛选" className="segmented w-fit">
+                      <button
+                        type="button"
+                        aria-pressed={segmentFilter === "all"}
+                        onClick={() => setSegmentFilter("all")}
+                        className="segmented-item"
+                      >
+                        全部
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={segmentFilter === "failed"}
+                        onClick={() => setSegmentFilter("failed")}
+                        className="segmented-item"
+                      >
+                        {`仅看失败 (${failedCount})`}
+                      </button>
+                    </div>
+                  ) : null}
                 </header>
 
                 <div className="min-h-0 flex-1 overflow-y-auto">
@@ -581,11 +1011,24 @@ export function HistoryPage() {
                           onRetry={() => void retrySegments()}
                         />
                       ) : null}
-                      <ol aria-label="字幕记录" className="divide-y divide-line">
-                        {segments.map((segment) => (
-                          <TranscriptItem key={segment.id} segment={segment} />
-                        ))}
-                      </ol>
+                      {visibleSegments.length === 0 ? (
+                        <div className="flex min-h-[200px] flex-col items-center justify-center gap-2 px-6 text-center">
+                          <p className="text-[13px] font-medium text-ink">
+                            该会话没有翻译失败的字幕
+                          </p>
+                        </div>
+                      ) : (
+                        <ol aria-label="字幕记录" className="divide-y divide-line">
+                          {visibleSegments.map((segment) => (
+                            <TranscriptItem
+                              key={segment.id}
+                              segment={segment}
+                              highlight={matchedIds.has(segment.id)}
+                              onCopy={() => void copyToClipboard(formatSegmentForCopy(segment))}
+                            />
+                          ))}
+                        </ol>
+                      )}
                     </div>
                   )}
                 </div>
@@ -622,6 +1065,17 @@ export function HistoryPage() {
         confirmLabel="确认清空"
         pending={isClearing}
         onConfirm={() => void handleClearConfirm()}
+      />
+
+      <ExportDialog
+        open={exportTargetId !== null}
+        onOpenChange={(open) => {
+          if (!open) setExportTargetId(null);
+        }}
+        format={exportFormat}
+        onFormatChange={setExportFormat}
+        pending={exporting}
+        onConfirm={() => void handleExportConfirm()}
       />
     </div>
   );

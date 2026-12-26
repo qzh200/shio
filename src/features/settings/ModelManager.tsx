@@ -1,23 +1,48 @@
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Check, Download, HardDrive, LoaderCircle, RefreshCw, TriangleAlert } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Check,
+  Download,
+  HardDrive,
+  LoaderCircle,
+  RefreshCw,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { onModelDownload, type UnlistenFn } from "@/lib/api/events";
-import { downloadWhisperModel, listWhisperModels } from "@/lib/api/providers";
+import {
+  deleteWhisperModel,
+  downloadWhisperModel,
+  listWhisperModels,
+} from "@/lib/api/providers";
 import { formatBytes } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { ModelDownloadPayload, WhisperModelStatus } from "@/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
 
 export interface ModelManagerProps {
   className?: string;
+  /** 当前设置草稿中的本地模型路径（尚未保存也会随对比更新）。 */
+  activeModelPath: string;
+  /** 选择某个模型为当前模型（只更新设置草稿，需保存后生效）。 */
+  onSelectModel: (path: string) => void;
 }
 
-/** 本地 Whisper 模型列表：下载、进度与错误提示。 */
-export function ModelManager({ className }: ModelManagerProps) {
+/** 本地 Whisper 模型列表：下载、设为当前、删除与错误提示。 */
+export function ModelManager({ className, activeModelPath, onSelectModel }: ModelManagerProps) {
+  const queryClient = useQueryClient();
   const modelsQuery = useQuery({
     queryKey: ["whisper-models"],
     queryFn: listWhisperModels,
@@ -25,6 +50,9 @@ export function ModelManager({ className }: ModelManagerProps) {
   const [downloading, setDownloading] = useState<string | null>(null);
   const [progressByModel, setProgressByModel] = useState<Record<string, ModelDownloadPayload>>({});
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<WhisperModelStatus | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
     let unlisten: UnlistenFn | undefined;
@@ -45,6 +73,12 @@ export function ModelManager({ className }: ModelManagerProps) {
     };
   }, []);
 
+  const invalidateModelQueries = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["whisper-models"] }),
+      queryClient.invalidateQueries({ queryKey: ["engine-readiness"] }),
+    ]);
+
   const clearProgress = (modelId: string) => {
     setProgressByModel((previous) => {
       const next = { ...previous };
@@ -63,7 +97,7 @@ export function ModelManager({ className }: ModelManagerProps) {
     }));
     try {
       await downloadWhisperModel(model.id);
-      await modelsQuery.refetch();
+      await invalidateModelQueries();
       clearProgress(model.id);
       toast.success(`模型 ${model.label} 下载完成`);
     } catch (error) {
@@ -73,6 +107,25 @@ export function ModelManager({ className }: ModelManagerProps) {
       toast.error(message);
     } finally {
       setDownloading(null);
+    }
+  };
+
+  const handleDelete = async () => {
+    const target = deleteTarget;
+    if (!target || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteWhisperModel(target.id);
+      setDeleteTarget(null);
+      await invalidateModelQueries();
+      toast.success(`已删除模型 ${target.label}`);
+    } catch (error) {
+      const message = `删除模型失败：${toErrorMessage(error)}`;
+      setDeleteError(message);
+      toast.error(message);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -117,6 +170,7 @@ export function ModelManager({ className }: ModelManagerProps) {
       <ul aria-label="Whisper 模型列表" className="flex flex-col gap-2">
         {models.map((model) => {
           const active = downloading === model.id;
+          const selected = activeModelPath === model.path;
           const progress = progressByModel[model.id];
           const percent = progress
             ? progress.total > 0
@@ -129,7 +183,10 @@ export function ModelManager({ className }: ModelManagerProps) {
             <li
               key={model.id}
               aria-label={model.label}
-              className="rounded-xl border border-line bg-[var(--surface-2)]/70 px-3.5 py-3"
+              className={cn(
+                "rounded-xl border bg-[var(--surface-2)]/70 px-3.5 py-3",
+                selected ? "border-primary/40" : "border-line",
+              )}
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-3">
@@ -152,30 +209,71 @@ export function ModelManager({ className }: ModelManagerProps) {
                           已下载
                         </Badge>
                       ) : null}
+                      {model.active ? (
+                        <Badge variant="success">
+                          <Check className="h-3 w-3" aria-hidden="true" />
+                          当前使用
+                        </Badge>
+                      ) : null}
                     </div>
                     <p className="break-all text-[11px] leading-relaxed text-ink-faint">
                       {model.downloaded ? `已保存：${model.path}` : "尚未下载"}
                     </p>
                   </div>
                 </div>
-                {model.downloaded ? null : (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="rounded-lg"
-                    aria-label={`下载 ${model.label}`}
-                    disabled={downloading !== null}
-                    aria-busy={active}
-                    onClick={() => void handleDownload(model)}
-                  >
-                    {active ? (
-                      <LoaderCircle className="animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Download aria-hidden="true" />
-                    )}
-                    {active ? "下载中…" : "下载"}
-                  </Button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {model.downloaded && !model.active ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="rounded-lg"
+                      aria-label={`设为当前 ${model.label}`}
+                      disabled={selected || downloading !== null}
+                      title={selected ? "保存设置后生效" : undefined}
+                      onClick={() => onSelectModel(model.path)}
+                    >
+                      {selected ? (
+                        <Check aria-hidden="true" />
+                      ) : (
+                        <HardDrive aria-hidden="true" />
+                      )}
+                      设为当前
+                    </Button>
+                  ) : null}
+                  {model.downloaded ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="rounded-lg"
+                      aria-label={`删除 ${model.label}`}
+                      disabled={downloading !== null || deleting}
+                      onClick={() => {
+                        setDeleteError(null);
+                        setDeleteTarget(model);
+                      }}
+                    >
+                      <Trash2 aria-hidden="true" />
+                      删除
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="rounded-lg"
+                      aria-label={`下载 ${model.label}`}
+                      disabled={downloading !== null}
+                      aria-busy={active}
+                      onClick={() => void handleDownload(model)}
+                    >
+                      {active ? (
+                        <LoaderCircle className="animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Download aria-hidden="true" />
+                      )}
+                      {active ? "下载中…" : "下载"}
+                    </Button>
+                  )}
+                </div>
               </div>
               {active ? (
                 <div className="mt-3 flex flex-col gap-1.5">
@@ -198,6 +296,50 @@ export function ModelManager({ className }: ModelManagerProps) {
           {downloadError}
         </p>
       ) : null}
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(next) => {
+          if (!next && !deleting) setDeleteTarget(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>删除模型</DialogTitle>
+            <DialogDescription>
+              确定删除本地模型「{deleteTarget?.label}」吗？删除后需要重新下载才能使用。
+            </DialogDescription>
+          </DialogHeader>
+          {deleteError ? (
+            <p role="alert" className="break-words text-xs text-destructive-text">
+              {deleteError}
+            </p>
+          ) : null}
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setDeleteTarget(null)}
+              disabled={deleting}
+            >
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => void handleDelete()}
+              disabled={deleting}
+              aria-busy={deleting}
+            >
+              {deleting ? (
+                <LoaderCircle className="animate-spin" aria-hidden="true" />
+              ) : (
+                <Trash2 aria-hidden="true" />
+              )}
+              确认删除
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

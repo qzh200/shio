@@ -5,13 +5,14 @@ import {
   onPipelineState,
   onSettingsChanged,
   onSubtitle,
+  onSubtitleInterim,
   type UnlistenFn,
 } from "@/lib/api/events";
 import { toErrorMessage } from "@/lib/api/errors";
 import { hideOverlay, showMainWindow } from "@/lib/api/overlay";
 import { getPipelineState, startSession, stopSession } from "@/lib/api/session";
 import { getSettings } from "@/lib/api/settings";
-import type { PipelineState, Settings, SubtitleSegment } from "@/types";
+import type { InterimSubtitle, PipelineState, Settings, SubtitleSegment } from "@/types";
 
 /** 悬浮窗本地保留的字幕条数上限；超出时丢弃最早的条目。 */
 const MAX_LINES = 50;
@@ -31,6 +32,8 @@ function clampLevel(rms: number): number {
 export interface UseOverlayResult {
   settings: Settings | null;
   lines: SubtitleSegment[];
+  /** 最新一条已识别、翻译未返回的临时字幕；最终字幕抵达、停止或开始时清除。 */
+  interim: InterimSubtitle | null;
   state: PipelineState;
   /** 最近一次音频电平 rms，范围 0..1。 */
   level: number;
@@ -41,12 +44,13 @@ export interface UseOverlayResult {
 }
 
 /**
- * 悬浮字幕窗状态：初始化设置与管线状态，订阅 `subtitle` / `pipeline-state` /
- * `settings-changed` / `audio-level`，并提供开始/停止/隐藏/打开主窗口动作。
+ * 悬浮字幕窗状态：初始化设置与管线状态，订阅 `subtitle` / `subtitle-interim` /
+ * `pipeline-state` / `settings-changed` / `audio-level`，并提供开始/停止/隐藏/打开主窗口动作。
  */
 export function useOverlay(): UseOverlayResult {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [lines, setLines] = useState<SubtitleSegment[]>([]);
+  const [interim, setInterim] = useState<InterimSubtitle | null>(null);
   const [state, setState] = useState<PipelineState>(IDLE_STATE);
   const [level, setLevel] = useState(0);
   const receivedStateRef = useRef(false);
@@ -72,6 +76,17 @@ export function useOverlay(): UseOverlayResult {
           const next = [...prev, segment];
           return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
         });
+        // 最终字幕到达：只有匹配当前临时字幕的会话与原文时才清除。
+        setInterim((prev) =>
+          prev && prev.sessionId === segment.sessionId && prev.original === segment.original
+            ? null
+            : prev,
+        );
+      }),
+    );
+    register(
+      onSubtitleInterim((payload) => {
+        setInterim(payload);
       }),
     );
     register(
@@ -79,7 +94,10 @@ export function useOverlay(): UseOverlayResult {
         receivedStateRef.current = true;
         runningRef.current = next.running;
         setState(next);
-        if (!next.running) setLevel(0);
+        if (!next.running) {
+          setLevel(0);
+          setInterim(null);
+        }
       }),
     );
     register(
@@ -123,6 +141,7 @@ export function useOverlay(): UseOverlayResult {
     try {
       const next = await startSession();
       runningRef.current = next.running;
+      setInterim(null);
       setState(next);
       if (!next.running) setLevel(0);
     } catch (err) {
@@ -134,6 +153,7 @@ export function useOverlay(): UseOverlayResult {
     try {
       const next = await stopSession();
       runningRef.current = next.running;
+      setInterim(null);
       setState(next);
       if (!next.running) setLevel(0);
     } catch (err) {
@@ -157,5 +177,5 @@ export function useOverlay(): UseOverlayResult {
     }
   }, []);
 
-  return { settings, lines, state, level, start, stop, hide, openMain };
+  return { settings, lines, interim, state, level, start, stop, hide, openMain };
 }

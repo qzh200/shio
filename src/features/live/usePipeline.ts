@@ -13,10 +13,16 @@ import {
   onPipelineError,
   onPipelineState,
   onSubtitle,
+  onSubtitleInterim,
   type UnlistenFn,
 } from "@/lib/api/events";
 import { getPipelineState, startSession, stopSession } from "@/lib/api/session";
-import type { PipelineErrorPayload, PipelineState, SubtitleSegment } from "@/types";
+import type {
+  InterimSubtitle,
+  PipelineErrorPayload,
+  PipelineState,
+  SubtitleSegment,
+} from "@/types";
 
 /** 字幕流最多保留的条目数；超出时丢弃最早的条目。会话统计不受此上限影响。 */
 const MAX_SUBTITLES = 200;
@@ -36,6 +42,8 @@ function clampLevel(rms: number): number {
 export interface UsePipelineResult {
   state: PipelineState;
   subtitles: SubtitleSegment[];
+  /** 已识别、翻译未返回的临时字幕；最终字幕到达后按会话与原文替换移除。 */
+  interims: InterimSubtitle[];
   /** 最近一次音频电平 rms，范围 0..1。 */
   level: number;
   error: PipelineErrorPayload | null;
@@ -60,12 +68,13 @@ interface SessionTotals {
 const EMPTY_TOTALS: SessionTotals = { segmentCount: 0, totalLatencyMs: 0 };
 
 /**
- * 实时翻译管线的前端状态：订阅 `subtitle` / `pipeline-state` / `pipeline-error` /
- * `audio-level` 事件，并提供开始/停止动作。事件处理只依赖函数式更新，避免闭包过期。
+ * 实时翻译管线的前端状态：订阅 `subtitle` / `subtitle-interim` / `pipeline-state` /
+ * `pipeline-error` / `audio-level` 事件，并提供开始/停止动作。事件处理只依赖函数式更新，避免闭包过期。
  */
 function usePipelineState(): UsePipelineResult {
   const [state, setState] = useState<PipelineState>(IDLE_STATE);
   const [subtitles, setSubtitles] = useState<SubtitleSegment[]>([]);
+  const [interims, setInterims] = useState<InterimSubtitle[]>([]);
   const [totals, setTotals] = useState<SessionTotals>(EMPTY_TOTALS);
   const [sessionStartedAt, setSessionStartedAt] = useState<number | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -127,6 +136,33 @@ function usePipelineState(): UsePipelineResult {
           segmentCount: prev.segmentCount + 1,
           totalLatencyMs: prev.totalLatencyMs + segment.latencyMs,
         }));
+        // 最终字幕到达：移除同一会话、同一原文的临时字幕。
+        setInterims((prev) =>
+          prev.some(
+            (item) => item.sessionId === segment.sessionId && item.original === segment.original,
+          )
+            ? prev.filter(
+                (item) =>
+                  !(item.sessionId === segment.sessionId && item.original === segment.original),
+              )
+            : prev,
+        );
+      }),
+    );
+    register(
+      onSubtitleInterim((interim) => {
+        setInterims((prev) => {
+          const index = prev.findIndex(
+            (item) => item.sessionId === interim.sessionId && item.interimId === interim.interimId,
+          );
+          if (index >= 0) {
+            const next = [...prev];
+            next[index] = interim;
+            return next;
+          }
+          const next = [...prev, interim];
+          return next.length > MAX_SUBTITLES ? next.slice(next.length - MAX_SUBTITLES) : next;
+        });
       }),
     );
     register(
@@ -135,7 +171,10 @@ function usePipelineState(): UsePipelineResult {
         runningRef.current = next.running;
         syncSession(next);
         setState(next);
-        if (!next.running) setLevel(0);
+        if (!next.running) {
+          setLevel(0);
+          setInterims([]);
+        }
       }),
     );
     register(
@@ -157,7 +196,10 @@ function usePipelineState(): UsePipelineResult {
         runningRef.current = current.running;
         syncSession(current);
         setState(current);
-        if (!current.running) setLevel(0);
+        if (!current.running) {
+          setLevel(0);
+          setInterims([]);
+        }
       })
       .catch((err: unknown) => {
         // 初始状态同步失败不阻塞界面，后续管线事件仍会更新状态。
@@ -178,6 +220,7 @@ function usePipelineState(): UsePipelineResult {
     sessionClockRef.current = null;
     syncSession(next);
     setSubtitles([]);
+    setInterims([]);
     setTotals(EMPTY_TOTALS);
     setLevel(0);
     setError(null);
@@ -191,6 +234,7 @@ function usePipelineState(): UsePipelineResult {
     syncSession(next);
     setState(next);
     setLevel(0);
+    setInterims([]);
   }, [syncSession]);
 
   const clearError = useCallback(() => setError(null), []);
@@ -198,6 +242,7 @@ function usePipelineState(): UsePipelineResult {
   return {
     state,
     subtitles,
+    interims,
     level,
     error,
     segmentCount: totals.segmentCount,

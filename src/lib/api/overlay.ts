@@ -20,3 +20,8 @@ export function showMainWindow(): Promise<void> {
 export function setOverlayClickThrough(enabled: boolean): Promise<Settings> {
   return invoke<Settings>("set_overlay_click_through", { enabled });
 }
+
+/** 把悬浮窗移回默认位置 (100, 100) 并保存设置。 */
+export function resetOverlayPosition(): Promise<Settings> {
+  return invoke<Settings>("reset_overlay_position");
+}

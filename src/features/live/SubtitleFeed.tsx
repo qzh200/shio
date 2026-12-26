@@ -1,13 +1,43 @@
 import { useEffect, useRef } from "react";
 import { AudioLines, Captions } from "lucide-react";
+import { formatClock } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { SubtitleSegment } from "@/types";
+import type { InterimSubtitle, SubtitleSegment } from "@/types";
 import { TranscriptItem } from "@/components/transcript/TranscriptItem";
 
 export interface SubtitleFeedProps {
   subtitles: SubtitleSegment[];
+  interims: InterimSubtitle[];
   running: boolean;
   className?: string;
+}
+
+/** 识别完成、翻译返回前的临时字幕行：原文 + 脉动的「翻译中…」占位。 */
+function InterimItem({ interim }: { interim: InterimSubtitle }) {
+  return (
+    <li
+      data-testid={`interim-line-${interim.interimId}`}
+      className="grid grid-cols-[54px_minmax(0,1fr)] gap-4 px-5 py-4 transition-colors sm:grid-cols-[62px_minmax(0,1fr)]"
+    >
+      <div className="flex flex-col gap-1 pt-0.5 font-mono text-[11px] leading-4 tabular-nums text-ink-faint">
+        <span>{formatClock(interim.tsMs)}</span>
+      </div>
+
+      <div className="min-w-0 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {interim.detectedLang ? (
+            <span className="rounded-md border border-line-strong bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] leading-4 text-ink-muted">
+              {interim.detectedLang.toUpperCase()}
+            </span>
+          ) : null}
+          <span className="motion-safe:animate-pulse rounded-md bg-accent-soft px-1.5 py-0.5 text-[11px] leading-4 text-primary">
+            翻译中…
+          </span>
+        </div>
+        <p className="text-[13px] leading-relaxed text-ink-muted">{interim.original}</p>
+      </div>
+    </li>
+  );
 }
 
 function EmptyFeed({ running }: { running: boolean }) {
@@ -38,13 +68,13 @@ function EmptyFeed({ running }: { running: boolean }) {
   );
 }
 
-export function SubtitleFeed({ subtitles, running, className }: SubtitleFeedProps) {
+export function SubtitleFeed({ subtitles, interims, running, className }: SubtitleFeedProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [subtitles]);
+  }, [subtitles, interims]);
 
   return (
     <section className={cn("panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", className)}>
@@ -81,12 +111,18 @@ export function SubtitleFeed({ subtitles, running, className }: SubtitleFeedProp
         aria-relevant="additions"
         className="min-h-0 flex-1 overflow-y-auto"
       >
-        {subtitles.length === 0 ? (
+        {subtitles.length === 0 && interims.length === 0 ? (
           <EmptyFeed running={running} />
         ) : (
           <ul className="divide-y divide-line">
             {subtitles.map((segment) => (
               <TranscriptItem key={`${segment.sessionId}-${segment.id}`} segment={segment} />
+            ))}
+            {interims.map((interim) => (
+              <InterimItem
+                key={`interim-${interim.sessionId}-${interim.interimId}`}
+                interim={interim}
+              />
             ))}
           </ul>
         )}

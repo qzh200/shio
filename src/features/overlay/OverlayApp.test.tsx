@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { hideOverlay, showMainWindow } from "@/lib/api/overlay";
@@ -6,6 +6,7 @@ import { getPipelineState, startSession, stopSession } from "@/lib/api/session";
 import { getSettings } from "@/lib/api/settings";
 import type {
   AudioLevelPayload,
+  InterimSubtitle,
   OverlaySettings,
   PipelineState,
   Settings,
@@ -16,12 +17,14 @@ import { OverlayApp } from "./OverlayApp";
 const eventMocks = vi.hoisted(() => ({
   handlers: {} as {
     subtitle?: (payload: SubtitleSegment) => void;
+    interim?: (payload: InterimSubtitle) => void;
     state?: (payload: PipelineState) => void;
     settings?: (payload: Settings) => void;
     level?: (payload: AudioLevelPayload) => void;
   },
   unlisten: {
     subtitle: vi.fn(),
+    interim: vi.fn(),
     state: vi.fn(),
     settings: vi.fn(),
     level: vi.fn(),
@@ -32,6 +35,10 @@ vi.mock("@/lib/api/events", () => ({
   onSubtitle: vi.fn((cb: (payload: SubtitleSegment) => void) => {
     eventMocks.handlers.subtitle = cb;
     return Promise.resolve(eventMocks.unlisten.subtitle);
+  }),
+  onSubtitleInterim: vi.fn((cb: (payload: InterimSubtitle) => void) => {
+    eventMocks.handlers.interim = cb;
+    return Promise.resolve(eventMocks.unlisten.interim);
   }),
   onPipelineState: vi.fn((cb: (payload: PipelineState) => void) => {
     eventMocks.handlers.state = cb;
@@ -138,6 +145,19 @@ function emitSubtitle(payload: SubtitleSegment) {
   act(() => eventMocks.handlers.subtitle!(payload));
 }
 
+function emitInterim(payload: Pick<InterimSubtitle, "original"> & Partial<InterimSubtitle>) {
+  act(() =>
+    eventMocks.handlers.interim!({
+      sessionId: 1,
+      interimId: 1,
+      tsMs: 1000,
+      detectedLang: "en",
+      durationMs: 1200,
+      ...payload,
+    }),
+  );
+}
+
 function emitState(payload: PipelineState) {
   act(() => eventMocks.handlers.state!(payload));
 }
@@ -156,6 +176,7 @@ async function renderOverlay(settings: Settings = DEFAULT_SETTINGS) {
   await screen.findByTestId("overlay-card");
   await waitFor(() => {
     expect(eventMocks.handlers.subtitle).toBeTypeOf("function");
+    expect(eventMocks.handlers.interim).toBeTypeOf("function");
     expect(eventMocks.handlers.state).toBeTypeOf("function");
     expect(eventMocks.handlers.settings).toBeTypeOf("function");
     expect(eventMocks.handlers.level).toBeTypeOf("function");
@@ -198,6 +219,156 @@ test("renders latest lines respecting maxLines and showOriginal", async () => {
   expect(screen.getByText("第二条原文")).toBeInTheDocument();
   expect(screen.getByText("第三条译文")).toBeInTheDocument();
   expect(screen.getByText("第三条原文")).toBeInTheDocument();
+});
+
+test("latest final line is emphasized while earlier lines are dimmed", async () => {
+  await renderOverlay();
+
+  emitSubtitle(segment(1, "first original", "第一条"));
+  emitSubtitle(segment(2, "second original", "第二条"));
+
+  const first = screen.getByTestId("overlay-line-1");
+  const latest = screen.getByTestId("overlay-line-2");
+  expect(first).toHaveClass("opacity-60");
+  expect(latest).toHaveClass("opacity-100");
+  expect(latest).not.toHaveClass("opacity-60");
+  expect(within(first).getByText("第一条")).toHaveClass("font-medium");
+  expect(within(latest).getByText("第二条")).toHaveClass("font-semibold");
+});
+
+test("interim subtitle shows as pending last line and is replaced by matching final", async () => {
+  await renderOverlay();
+  emitState({ running: true, sessionId: 1, phase: "recognizing", error: null });
+
+  emitInterim({ interimId: 3, original: "pending original" });
+
+  const pending = screen.getByTestId("overlay-interim");
+  expect(pending).toHaveTextContent("pending original");
+  expect(pending).toHaveTextContent("翻译中…");
+  expect(screen.queryByText(/等待音频/)).not.toBeInTheDocument();
+
+  // 只保留最新一条临时字幕。
+  emitInterim({ interimId: 4, original: "newer pending" });
+  expect(screen.getAllByTestId("overlay-interim")).toHaveLength(1);
+  expect(screen.getByTestId("overlay-interim")).toHaveTextContent("newer pending");
+
+  // 原文不匹配的最终字幕不清除临时行。
+  emitSubtitle(segment(1, "other original", "其它译文"));
+  expect(screen.getByTestId("overlay-interim")).toHaveTextContent("newer pending");
+
+  emitSubtitle(segment(2, "newer pending", "更新的译文"));
+
+  expect(screen.queryByTestId("overlay-interim")).not.toBeInTheDocument();
+  const line = screen.getByTestId("overlay-line-2");
+  expect(within(line).getByText("更新的译文")).toBeInTheDocument();
+  expect(within(line).getByText("newer pending")).toBeInTheDocument();
+});
+
+test("interim subtitle clears on stop, pipeline stop event, and start", async () => {
+  await renderOverlay();
+  const user = userEvent.setup();
+  emitState({ running: true, sessionId: 1, phase: "translating", error: null });
+
+  emitInterim({ interimId: 5, original: "待翻译" });
+  expect(screen.getByTestId("overlay-interim")).toBeInTheDocument();
+
+  emitState(IDLE_STATE);
+  expect(screen.queryByTestId("overlay-interim")).not.toBeInTheDocument();
+
+  emitState({ running: true, sessionId: 1, phase: "translating", error: null });
+  emitInterim({ interimId: 6, original: "再待翻译" });
+  expect(screen.getByTestId("overlay-interim")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "停止" }));
+  await waitFor(() => expect(stopSession).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.queryByTestId("overlay-interim")).not.toBeInTheDocument());
+
+  emitInterim({ interimId: 7, original: "开始前残留" });
+  expect(screen.getByTestId("overlay-interim")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "开始" }));
+  await waitFor(() => expect(startSession).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.queryByTestId("overlay-interim")).not.toBeInTheDocument());
+});
+
+test("top bar auto-hides until the frame is hovered or focused", async () => {
+  await renderOverlay();
+
+  const frame = screen.getByTestId("overlay-frame");
+  const topBar = screen.getByTestId("overlay-top-bar");
+  expect(frame).toHaveClass("group/frame");
+  expect(topBar).toHaveClass("opacity-0");
+  expect(topBar).toHaveClass("group-hover/frame:opacity-100");
+  expect(topBar).toHaveClass("group-focus-within/frame:opacity-100");
+
+  const hide = screen.getByRole("button", { name: "隐藏" });
+  expect(hide).toBeEnabled();
+  hide.focus();
+  expect(hide).toHaveFocus();
+  expect(topBar).not.toHaveClass("pointer-events-none");
+});
+
+test("auto-fades the frame after 15s without caption activity and restores on activity", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(getSettings).mockResolvedValue(DEFAULT_SETTINGS);
+    render(
+      <TooltipProvider>
+        <OverlayApp />
+      </TooltipProvider>,
+    );
+    await act(async () => {});
+    await act(async () => {});
+
+    const frame = screen.getByTestId("overlay-frame");
+    expect(frame).toHaveAttribute("data-idle", "false");
+    expect(frame).not.toHaveClass("opacity-60");
+
+    emitState({ running: true, sessionId: 1, phase: "listening", error: null });
+    expect(frame).toHaveAttribute("data-idle", "false");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(14_999);
+    });
+    expect(frame).toHaveAttribute("data-idle", "false");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(frame).toHaveAttribute("data-idle", "true");
+    expect(frame).toHaveClass("opacity-60", "hover:opacity-100");
+
+    // 最终字幕活动恢复整窗不透明度并重新计时。
+    emitSubtitle(segment(1, "hello again", "又来了"));
+    expect(frame).toHaveAttribute("data-idle", "false");
+    expect(frame).not.toHaveClass("opacity-60");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(frame).toHaveAttribute("data-idle", "true");
+
+    // 临时字幕活动同样恢复。
+    emitInterim({ interimId: 8, original: "pending again" });
+    expect(frame).toHaveAttribute("data-idle", "false");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(frame).toHaveAttribute("data-idle", "true");
+
+    // 停止会话立即恢复并取消计时。
+    emitState(IDLE_STATE);
+    expect(frame).toHaveAttribute("data-idle", "false");
+    expect(frame).not.toHaveClass("opacity-60");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(frame).toHaveAttribute("data-idle", "false");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("hides original text when showOriginal is false", async () => {
@@ -303,6 +474,7 @@ test("unsubscribes event listeners on unmount", async () => {
 
   await waitFor(() => {
     expect(eventMocks.unlisten.subtitle).toHaveBeenCalledTimes(1);
+    expect(eventMocks.unlisten.interim).toHaveBeenCalledTimes(1);
     expect(eventMocks.unlisten.state).toHaveBeenCalledTimes(1);
     expect(eventMocks.unlisten.settings).toHaveBeenCalledTimes(1);
     expect(eventMocks.unlisten.level).toHaveBeenCalledTimes(1);

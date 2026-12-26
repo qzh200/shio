@@ -5,11 +5,17 @@ import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PipelineProvider } from "@/features/live/usePipeline";
 import { toggleOverlay } from "@/lib/api/overlay";
-import { downloadWhisperModel, listWhisperModels } from "@/lib/api/providers";
+import {
+  deleteWhisperModel,
+  downloadWhisperModel,
+  engineReadiness,
+  listWhisperModels,
+} from "@/lib/api/providers";
 import {
   appInfo,
   getPipelineState,
   listAudioDevices,
+  openDataDir,
   startSession,
   stopSession,
   testAsr,
@@ -19,12 +25,13 @@ import { getSettings, resetSettings, saveSettings } from "@/lib/api/settings";
 import type {
   AudioDeviceInfo,
   AudioSourceKind,
+  EngineReadiness,
   ModelDownloadPayload,
   PipelineState,
   Settings,
   WhisperModelStatus,
 } from "@/types";
-import { SettingsPage } from "./SettingsPage";
+import { SettingsPage, type SettingsFocusRequest } from "./SettingsPage";
 
 const eventMocks = vi.hoisted(() => ({
   handlers: {} as {
@@ -36,6 +43,7 @@ const eventMocks = vi.hoisted(() => ({
     settingsChanged: vi.fn(),
     modelDownload: vi.fn(),
     subtitle: vi.fn(),
+    subtitleInterim: vi.fn(),
     pipelineState: vi.fn(),
     pipelineError: vi.fn(),
     audioLevel: vi.fn(),
@@ -52,6 +60,7 @@ vi.mock("@/lib/api/events", () => ({
     return Promise.resolve(eventMocks.unlisten.modelDownload);
   }),
   onSubtitle: vi.fn(() => Promise.resolve(eventMocks.unlisten.subtitle)),
+  onSubtitleInterim: vi.fn(() => Promise.resolve(eventMocks.unlisten.subtitleInterim)),
   onPipelineState: vi.fn((cb: (payload: PipelineState) => void) => {
     eventMocks.handlers.pipelineState = cb;
     return Promise.resolve(eventMocks.unlisten.pipelineState);
@@ -74,11 +83,14 @@ vi.mock("@/lib/api/session", () => ({
   testAsr: vi.fn(),
   testTranslation: vi.fn(),
   appInfo: vi.fn(),
+  openDataDir: vi.fn(),
 }));
 
 vi.mock("@/lib/api/providers", () => ({
   listWhisperModels: vi.fn(),
   downloadWhisperModel: vi.fn(),
+  deleteWhisperModel: vi.fn(),
+  engineReadiness: vi.fn(),
 }));
 
 vi.mock("@/lib/api/overlay", () => ({
@@ -144,6 +156,7 @@ const MODELS: WhisperModelStatus[] = [
     path: "C:\\Users\\demo\\.shio\\models\\ggml-tiny.bin",
     downloaded: true,
     sizeBytes: 75 * 1024 * 1024,
+    active: true,
   },
   {
     id: "base",
@@ -151,6 +164,7 @@ const MODELS: WhisperModelStatus[] = [
     path: "C:\\Users\\demo\\.shio\\models\\ggml-base.bin",
     downloaded: false,
     sizeBytes: 142 * 1024 * 1024,
+    active: false,
   },
   {
     id: "small",
@@ -158,8 +172,15 @@ const MODELS: WhisperModelStatus[] = [
     path: "C:\\Users\\demo\\.shio\\models\\ggml-small.bin",
     downloaded: false,
     sizeBytes: 466 * 1024 * 1024,
+    active: false,
   },
 ];
+
+const READY_READINESS: EngineReadiness = {
+  asr: { ready: true, detail: "本地 Whisper 模型已就绪" },
+  translation: { ready: true, detail: "Google 翻译（免费端点）" },
+  issues: [],
+};
 
 const IDLE_STATE: PipelineState = {
   running: false,
@@ -187,7 +208,7 @@ function cloneModels(): WhisperModelStatus[] {
 
 let queryClient: QueryClient | undefined;
 
-function renderPage() {
+function renderPage(focusSection?: SettingsFocusRequest | null) {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -195,15 +216,15 @@ function renderPage() {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <PipelineProvider>
-          <SettingsPage />
+          <SettingsPage focusSection={focusSection} />
         </PipelineProvider>
       </TooltipProvider>
     </QueryClientProvider>,
   );
 }
 
-async function renderReady() {
-  const view = renderPage();
+async function renderReady(focusSection?: SettingsFocusRequest | null) {
+  const view = renderPage(focusSection);
   await waitFor(() => {
     expect(screen.getByRole("button", { name: "保存设置" })).toBeEnabled();
   });
@@ -255,6 +276,9 @@ beforeEach(() => {
   vi.mocked(downloadWhisperModel)
     .mockReset()
     .mockResolvedValue("C:\\Users\\demo\\.shio\\models\\ggml-base.bin");
+  vi.mocked(deleteWhisperModel).mockReset().mockResolvedValue(undefined);
+  vi.mocked(engineReadiness).mockReset().mockResolvedValue({ ...READY_READINESS });
+  vi.mocked(openDataDir).mockReset().mockResolvedValue(undefined);
   vi.mocked(toggleOverlay).mockReset().mockResolvedValue(undefined);
 
   vi.mocked(toast.error).mockReset();
@@ -600,5 +624,231 @@ test("switching asr provider clears previous test result", async () => {
   await user.click(within(asrRegion()).getByRole("button", { name: "本地 Whisper" }));
   expect(within(asrRegion()).queryByText(/openai: HTTP 401/)).not.toBeInTheDocument();
   expect(within(asrRegion()).queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("readiness card shows engine status and issues and refetches on refresh", async () => {
+  vi.mocked(engineReadiness)
+    .mockResolvedValueOnce({
+      asr: { ready: false, detail: "缺少本地 Whisper 模型，请在设置中下载" },
+      translation: { ready: true, detail: "Google 翻译（免费端点）" },
+      issues: ["语音识别：缺少本地 Whisper 模型，请在设置中下载"],
+    })
+    .mockResolvedValueOnce({
+      asr: { ready: true, detail: "本地 Whisper 模型已就绪" },
+      translation: { ready: true, detail: "Google 翻译（免费端点）" },
+      issues: [],
+    });
+  await renderReady();
+
+  const card = screen.getByTestId("readiness-card");
+  expect(within(card).getByRole("heading", { name: "引擎就绪" })).toBeInTheDocument();
+  expect(within(card).getByText("本地 Whisper")).toBeInTheDocument();
+  expect(within(card).getByText("Google 翻译")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(within(card).getByText("缺少本地 Whisper 模型，请在设置中下载")).toBeInTheDocument(),
+  );
+  expect(
+    within(card).getByText("语音识别：缺少本地 Whisper 模型，请在设置中下载"),
+  ).toBeInTheDocument();
+  expect(within(card).getByText("缺少本地 Whisper 模型，请在设置中下载")).toHaveClass(
+    "text-warning-text",
+  );
+
+  const user = userEvent.setup();
+  await user.click(within(card).getByRole("button", { name: "重新检测" }));
+
+  await waitFor(() => expect(engineReadiness).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(within(card).getByText("本地 Whisper 模型已就绪")).toBeInTheDocument(),
+  );
+  expect(
+    within(card).queryByText("语音识别：缺少本地 Whisper 模型，请在设置中下载"),
+  ).not.toBeInTheDocument();
+});
+
+test("save invalidates readiness and model queries", async () => {
+  await renderReady();
+  await waitFor(() => expect(engineReadiness).toHaveBeenCalledTimes(1));
+  expect(listWhisperModels).toHaveBeenCalledTimes(1);
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole("button", { name: "保存设置" }));
+
+  await waitFor(() => expect(engineReadiness).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(listWhisperModels).toHaveBeenCalledTimes(2));
+});
+
+test("set active model updates draft model path and saves it", async () => {
+  vi.mocked(listWhisperModels).mockResolvedValue(
+    cloneModels().map((model) =>
+      model.id === "base" ? { ...model, downloaded: true } : model,
+    ),
+  );
+  await renderReady();
+  const user = userEvent.setup();
+
+  const tinyRow = screen.getByRole("listitem", { name: "Tiny · 75 MB" });
+  expect(within(tinyRow).getByText("当前使用")).toBeInTheDocument();
+  expect(
+    within(tinyRow).queryByRole("button", { name: /设为当前/ }),
+  ).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "设为当前 Base · 142 MB" }));
+
+  expect(screen.getByLabelText("当前模型路径")).toHaveValue(
+    "C:\\Users\\demo\\.shio\\models\\ggml-base.bin",
+  );
+  expect(screen.getByText("未保存的更改")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "保存设置" }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(saveSettings).mock.calls[0][0].asr.local.modelPath).toBe(
+    "C:\\Users\\demo\\.shio\\models\\ggml-base.bin",
+  );
+});
+
+test("delete model confirms in dialog, calls deleteWhisperModel and refreshes queries", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole("button", { name: "删除 Tiny · 75 MB" }));
+
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("删除模型")).toBeInTheDocument();
+  expect(within(dialog).getByText(/Tiny · 75 MB/)).toBeInTheDocument();
+  expect(deleteWhisperModel).not.toHaveBeenCalled();
+
+  await user.click(within(dialog).getByRole("button", { name: "确认删除" }));
+
+  await waitFor(() => expect(deleteWhisperModel).toHaveBeenCalledWith("tiny"));
+  await waitFor(() => expect(listWhisperModels).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(engineReadiness).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("Tiny · 75 MB")),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+test("delete failure keeps dialog open with inline error", async () => {
+  vi.mocked(deleteWhisperModel).mockRejectedValueOnce({
+    kind: "validation",
+    message: "当前正在使用该模型，请先切换其他模型",
+  });
+  await renderReady();
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole("button", { name: "删除 Tiny · 75 MB" }));
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "确认删除" }));
+
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(
+      expect.stringContaining("当前正在使用该模型，请先切换其他模型"),
+    ),
+  );
+  expect(within(dialog).getByRole("alert")).toHaveTextContent(
+    "当前正在使用该模型，请先切换其他模型",
+  );
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  await user.click(within(dialog).getByRole("button", { name: "取消" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+test("general section lists shortcuts and opens data directory", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+
+  expect(screen.getByText("快捷键")).toBeInTheDocument();
+  expect(screen.getByText("开始/停止翻译（任意窗口）")).toBeInTheDocument();
+  expect(screen.getByText("Ctrl+Shift+Space")).toBeInTheDocument();
+  expect(screen.getByText("显示/隐藏悬浮字幕窗")).toBeInTheDocument();
+  expect(screen.getByText("Ctrl+Shift+H")).toBeInTheDocument();
+  expect(screen.getByText("切换点击穿透")).toBeInTheDocument();
+  expect(screen.getByText("Ctrl+Shift+L")).toBeInTheDocument();
+  expect(screen.getByText("Ctrl+K")).toBeInTheDocument();
+  expect(screen.getByText("Ctrl+1")).toBeInTheDocument();
+  expect(screen.getByText("Ctrl+2")).toBeInTheDocument();
+  expect(screen.getByText("Ctrl+3")).toBeInTheDocument();
+  expect(screen.getByText("C:\\Users\\demo\\.shio")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "打开数据目录" }));
+  await waitFor(() => expect(openDataDir).toHaveBeenCalledTimes(1));
+
+  vi.mocked(openDataDir).mockRejectedValueOnce({ kind: "io", message: "无法打开文件管理器" });
+  await user.click(screen.getByRole("button", { name: "打开数据目录" }));
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("无法打开文件管理器")),
+  );
+});
+
+test("readiness labels follow persisted providers until save", async () => {
+  await renderReady();
+  const card = screen.getByTestId("readiness-card");
+  const user = userEvent.setup();
+
+  expect(within(card).getByText("本地 Whisper")).toBeInTheDocument();
+  expect(within(card).getByText("Google 翻译")).toBeInTheDocument();
+
+  await user.click(within(translationRegion()).getByRole("combobox", { name: "翻译服务" }));
+  await user.click(await screen.findByRole("option", { name: "DeepL" }));
+  const asrRegion = screen.getByRole("region", { name: "语音识别" });
+  await user.click(within(asrRegion).getByRole("button", { name: "OpenAI 兼容" }));
+
+  expect(within(card).getByText("Google 翻译")).toBeInTheDocument();
+  expect(within(card).queryByText("DeepL")).not.toBeInTheDocument();
+  expect(within(card).getByText("本地 Whisper")).toBeInTheDocument();
+  expect(within(card).queryByText("OpenAI 兼容")).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "保存设置" }));
+  await waitFor(() => expect(within(card).getByText("DeepL")).toBeInTheDocument());
+  expect(within(card).getByText("OpenAI 兼容")).toBeInTheDocument();
+});
+
+test("focusSection activates and scrolls the target settings section", async () => {
+  const scrollSpy = vi.spyOn(Element.prototype, "scrollIntoView");
+  try {
+    await renderReady({ section: "translation", nonce: 1 });
+
+    const nav = screen.getByRole("navigation", { name: "设置分区" });
+    await waitFor(() =>
+      expect(within(nav).getByRole("button", { name: "翻译服务" })).toHaveAttribute(
+        "aria-current",
+        "true",
+      ),
+    );
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    expect(scrollSpy).toHaveBeenCalledWith({ block: "start" });
+  } finally {
+    scrollSpy.mockRestore();
+  }
+});
+
+test("repeating the same section jump scrolls again when the nonce changes", async () => {
+  const scrollSpy = vi.spyOn(Element.prototype, "scrollIntoView");
+  try {
+    const view = await renderReady({ section: "general", nonce: 1 });
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledTimes(1));
+    scrollSpy.mockClear();
+
+    view.rerender(
+      <QueryClientProvider client={queryClient!}>
+        <TooltipProvider>
+          <PipelineProvider>
+            <SettingsPage focusSection={{ section: "general", nonce: 2 }} />
+          </PipelineProvider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledTimes(1));
+    expect(scrollSpy).toHaveBeenCalledWith({ block: "start" });
+    const nav = screen.getByRole("navigation", { name: "设置分区" });
+    expect(within(nav).getByRole("button", { name: "通用" })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+  } finally {
+    scrollSpy.mockRestore();
+  }
 });
 

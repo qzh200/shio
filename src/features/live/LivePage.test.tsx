@@ -4,12 +4,15 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { engineReadiness } from "@/lib/api/providers";
 import { getPipelineState, listAudioDevices, startSession, stopSession } from "@/lib/api/session";
 import { getSettings, saveSettings } from "@/lib/api/settings";
 import type {
   AudioDeviceInfo,
   AudioLevelPayload,
   AudioSourceKind,
+  EngineReadiness,
+  InterimSubtitle,
   PipelineErrorPayload,
   PipelineState,
   Settings,
@@ -21,12 +24,14 @@ import { PipelineProvider } from "./usePipeline";
 const eventMocks = vi.hoisted(() => ({
   handlers: {} as {
     subtitle?: (payload: SubtitleSegment) => void;
+    interim?: (payload: InterimSubtitle) => void;
     state?: (payload: PipelineState) => void;
     error?: (payload: PipelineErrorPayload) => void;
     level?: (payload: AudioLevelPayload) => void;
   },
   unlisten: {
     subtitle: vi.fn(),
+    interim: vi.fn(),
     state: vi.fn(),
     error: vi.fn(),
     level: vi.fn(),
@@ -37,6 +42,10 @@ vi.mock("@/lib/api/events", () => ({
   onSubtitle: vi.fn((cb: (payload: SubtitleSegment) => void) => {
     eventMocks.handlers.subtitle = cb;
     return Promise.resolve(eventMocks.unlisten.subtitle);
+  }),
+  onSubtitleInterim: vi.fn((cb: (payload: InterimSubtitle) => void) => {
+    eventMocks.handlers.interim = cb;
+    return Promise.resolve(eventMocks.unlisten.interim);
   }),
   onPipelineState: vi.fn((cb: (payload: PipelineState) => void) => {
     eventMocks.handlers.state = cb;
@@ -50,6 +59,10 @@ vi.mock("@/lib/api/events", () => ({
     eventMocks.handlers.level = cb;
     return Promise.resolve(eventMocks.unlisten.level);
   }),
+}));
+
+vi.mock("@/lib/api/providers", () => ({
+  engineReadiness: vi.fn(),
 }));
 
 vi.mock("@/lib/api/session", () => ({
@@ -128,6 +141,18 @@ const RUNNING_STATE: PipelineState = {
   error: null,
 };
 
+const READY_RESULT: EngineReadiness = {
+  asr: { ready: true, detail: "本地 Whisper 模型已就绪" },
+  translation: { ready: true, detail: "Google 翻译（免费端点）" },
+  issues: [],
+};
+
+const NOT_READY_RESULT: EngineReadiness = {
+  asr: { ready: false, detail: "缺少本地 Whisper 模型，请在设置中下载" },
+  translation: { ready: true, detail: "Google 翻译（免费端点）" },
+  issues: ["语音识别：缺少本地 Whisper 模型，请在设置中下载"],
+};
+
 function cloneSettings(): Settings {
   return JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as Settings;
 }
@@ -173,11 +198,29 @@ async function renderReady() {
   });
   await waitFor(() => {
     expect(eventMocks.handlers.subtitle).toBeTypeOf("function");
+    expect(eventMocks.handlers.interim).toBeTypeOf("function");
     expect(eventMocks.handlers.state).toBeTypeOf("function");
     expect(eventMocks.handlers.error).toBeTypeOf("function");
     expect(eventMocks.handlers.level).toBeTypeOf("function");
   });
   return view;
+}
+
+async function emitInterim(
+  partial: Pick<InterimSubtitle, "original"> & Partial<InterimSubtitle>,
+) {
+  const interim: InterimSubtitle = {
+    sessionId: 42,
+    interimId: 1,
+    tsMs: new Date(2026, 11, 25, 12, 34, 57).getTime(),
+    detectedLang: "en",
+    durationMs: 1200,
+    ...partial,
+  };
+  await act(async () => {
+    eventMocks.handlers.interim?.(interim);
+  });
+  return interim;
 }
 
 async function emitSubtitle(
@@ -222,6 +265,7 @@ function levelPercent() {
 
 beforeEach(() => {
   eventMocks.handlers.subtitle = undefined;
+  eventMocks.handlers.interim = undefined;
   eventMocks.handlers.state = undefined;
   eventMocks.handlers.error = undefined;
   eventMocks.handlers.level = undefined;
@@ -233,6 +277,7 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(async (kind) => DEVICES[kind]);
   vi.mocked(getSettings).mockReset().mockResolvedValue(cloneSettings());
+  vi.mocked(engineReadiness).mockReset().mockResolvedValue(READY_RESULT);
   vi.mocked(saveSettings)
     .mockReset()
     .mockImplementation(async (next) => next);
@@ -301,6 +346,64 @@ test("subtitle event renders original and translation; null translation shows fa
   expect(within(feed()).getByText("你好")).toBeInTheDocument();
 });
 
+test("interim subtitle renders in the feed and is replaced by the matching final subtitle", async () => {
+  await renderReady();
+  const feed = () => screen.getByRole("log", { name: "字幕流" });
+
+  await emitState(RUNNING_STATE);
+  await emitInterim({ interimId: 7, original: "hello interim" });
+
+  const interim = within(feed()).getByTestId("interim-line-7");
+  expect(interim).toHaveTextContent("hello interim");
+  expect(interim).toHaveTextContent("翻译中…");
+  expect(within(feed()).queryByText("等待音频")).not.toBeInTheDocument();
+
+  // 同一 interimId 的新事件替换旧内容，不重复追加。
+  await emitInterim({ interimId: 7, original: "hello interim refined" });
+  expect(within(feed()).getAllByTestId("interim-line-7")).toHaveLength(1);
+  expect(within(feed()).getByTestId("interim-line-7")).toHaveTextContent("hello interim refined");
+
+  // 原文不匹配的最终字幕不会清掉临时行。
+  await emitSubtitle({ id: 1, original: "unrelated", translated: "无关" });
+  expect(within(feed()).getByTestId("interim-line-7")).toBeInTheDocument();
+
+  await emitSubtitle({ id: 2, original: "hello interim refined", translated: "你好" });
+
+  expect(within(feed()).queryByTestId("interim-line-7")).not.toBeInTheDocument();
+  expect(within(feed()).getByText("你好")).toBeInTheDocument();
+  expect(within(feed()).getByText("hello interim refined")).toBeInTheDocument();
+});
+
+test("interim subtitles clear when stopping or starting a session", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const feed = () => screen.getByRole("log", { name: "字幕流" });
+
+  await user.click(screen.getByRole("button", { name: "开始翻译" }));
+  await waitFor(() => expect(startSession).toHaveBeenCalledTimes(1));
+  await emitInterim({ interimId: 1, original: "first interim" });
+  expect(within(feed()).getByTestId("interim-line-1")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "停止翻译" }));
+  await waitFor(() => expect(stopSession).toHaveBeenCalledTimes(1));
+  expect(within(feed()).queryByTestId("interim-line-1")).not.toBeInTheDocument();
+
+  // 由 pipeline-state 事件触发的停止同样清空临时行。
+  await emitState(RUNNING_STATE);
+  await emitInterim({ interimId: 2, original: "second interim" });
+  expect(within(feed()).getByTestId("interim-line-2")).toBeInTheDocument();
+  await emitState(IDLE_STATE);
+  expect(within(feed()).queryByTestId("interim-line-2")).not.toBeInTheDocument();
+  expect(within(feed()).getByText("等待音频")).toBeInTheDocument();
+
+  // 重新开始时残留的临时行也会被清空。
+  await emitInterim({ interimId: 3, original: "stale interim" });
+  expect(within(feed()).getByTestId("interim-line-3")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "开始翻译" }));
+  await waitFor(() => expect(startSession).toHaveBeenCalledTimes(2));
+  expect(within(feed()).queryByTestId("interim-line-3")).not.toBeInTheDocument();
+});
+
 test("pipeline error event shows error banner", async () => {
   await renderReady();
   const user = userEvent.setup();
@@ -314,6 +417,44 @@ test("pipeline error event shows error banner", async () => {
 
   await user.click(screen.getByRole("button", { name: "关闭错误提示" }));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("shows idle readiness issues and opens settings from the warning card", async () => {
+  vi.mocked(engineReadiness).mockResolvedValue(NOT_READY_RESULT);
+  const onOpenSettings = vi.fn();
+  renderWithProviders(<LivePage onOpenSettings={onOpenSettings} />);
+  const user = userEvent.setup();
+
+  const card = await screen.findByTestId("readiness-issues");
+  expect(card).toHaveTextContent("语音识别：缺少本地 Whisper 模型，请在设置中下载");
+  expect(card).not.toHaveAttribute("role");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+
+  await user.click(within(card).getByRole("button", { name: "去检查设置" }));
+  expect(onOpenSettings).toHaveBeenCalledTimes(1);
+});
+
+test("omits readiness card when engines are ready", async () => {
+  await renderReady();
+
+  await waitFor(() => expect(engineReadiness).toHaveBeenCalled());
+  await waitFor(() => expect(queryClient?.isFetching()).toBe(0));
+  expect(screen.queryByTestId("readiness-issues")).not.toBeInTheDocument();
+});
+
+test("readiness card hides while running and omits settings button without callback", async () => {
+  vi.mocked(engineReadiness).mockResolvedValue(NOT_READY_RESULT);
+  await renderReady();
+
+  expect(await screen.findByTestId("readiness-issues")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "去检查设置" })).not.toBeInTheDocument();
+
+  await emitState(RUNNING_STATE);
+  expect(screen.queryByTestId("readiness-issues")).not.toBeInTheDocument();
+
+  await emitState(IDLE_STATE);
+  expect(await screen.findByTestId("readiness-issues")).toBeInTheDocument();
 });
 
 test("stats show count and average latency", async () => {
@@ -561,6 +702,7 @@ test("subscribes to pipeline events on mount and unlistens on unmount", async ()
   unmount();
 
   expect(eventMocks.unlisten.subtitle).toHaveBeenCalledTimes(1);
+  expect(eventMocks.unlisten.interim).toHaveBeenCalledTimes(1);
   expect(eventMocks.unlisten.state).toHaveBeenCalledTimes(1);
   expect(eventMocks.unlisten.error).toHaveBeenCalledTimes(1);
   expect(eventMocks.unlisten.level).toHaveBeenCalledTimes(1);

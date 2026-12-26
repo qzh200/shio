@@ -1,5 +1,6 @@
 import type {
   AudioLevelPayload,
+  InterimSubtitle,
   ModelDownloadPayload,
   PipelineErrorPayload,
   PipelineState,
@@ -16,6 +17,11 @@ function subscribe<T>(event: string, cb: (payload: T) => void): Promise<Unlisten
 
 export function onSubtitle(cb: (payload: SubtitleSegment) => void): Promise<UnlistenFn> {
   return subscribe("subtitle", cb);
+}
+
+/** 识别完成、翻译未返回的临时字幕；对应 `subtitle` 到达后应替换。 */
+export function onSubtitleInterim(cb: (payload: InterimSubtitle) => void): Promise<UnlistenFn> {
+  return subscribe("subtitle-interim", cb);
 }
 
 export function onPipelineState(cb: (payload: PipelineState) => void): Promise<UnlistenFn> {

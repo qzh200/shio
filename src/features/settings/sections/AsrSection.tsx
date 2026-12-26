@@ -96,7 +96,12 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
               本地识别会加载该模型文件；下载的模型保存在数据目录的 models 文件夹中。
             </p>
           </div>
-          <ModelManager />
+          <ModelManager
+            activeModelPath={value.local.modelPath}
+            onSelectModel={(path) =>
+              onChange({ ...value, local: { ...value.local, modelPath: path } })
+            }
+          />
         </div>
       ) : (
         <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">

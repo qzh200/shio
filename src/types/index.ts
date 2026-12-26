@@ -109,9 +109,43 @@ export interface SessionSummary {
   endedAt: string | null;
   sourceLang: string;
   targetLang: string;
+  /** 用户重命名的会话标题；未命名时为 null。 */
+  title: string | null;
   segmentCount: number;
   preview: string | null;
 }
+
+/** 语音识别已完成、翻译尚未返回的临时字幕（`subtitle-interim` 事件）。 */
+export interface InterimSubtitle {
+  sessionId: number;
+  interimId: number;
+  tsMs: number;
+  original: string;
+  detectedLang: string | null;
+  durationMs: number;
+}
+
+/** 单个引擎（识别或翻译）的就绪状态。 */
+export interface ReadinessItem {
+  ready: boolean;
+  detail: string;
+}
+
+/** 「现在能不能开始翻译」的后端评估结果。 */
+export interface EngineReadiness {
+  asr: ReadinessItem;
+  translation: ReadinessItem;
+  issues: string[];
+}
+
+/** 历史全文搜索结果：命中的会话与其中命中的字幕段。 */
+export interface SessionSearchResult {
+  session: SessionSummary;
+  matches: SubtitleSegment[];
+  matchCount: number;
+}
+
+export type ExportFormat = "md" | "srt" | "vtt";
 
 export type PipelinePhase = "idle" | "listening" | "recognizing" | "translating" | "error";
 
@@ -134,6 +168,8 @@ export interface WhisperModelStatus {
   path: string;
   downloaded: boolean;
   sizeBytes: number;
+  /** 是否为当前本地 Whisper 设置指向的模型。 */
+  active: boolean;
 }
 
 /** `test_asr` 返回（Rust `AsrTestOutput`）。 */

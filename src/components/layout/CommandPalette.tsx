@@ -1,35 +1,48 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AudioLines,
   Check,
   Eye,
   History,
   Languages,
+  Lock,
+  Mic,
   Monitor,
+  MonitorSpeaker,
   Moon,
+  MousePointerClick,
+  Move,
   Palette,
   Play,
   Search,
   Settings as SettingsIcon,
+  SlidersHorizontal,
+  Sparkles,
   Square,
   Sun,
+  Unlock,
   Waves,
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
-import { toggleOverlay } from "@/lib/api/overlay";
+import {
+  resetOverlayPosition,
+  setOverlayClickThrough,
+  toggleOverlay,
+} from "@/lib/api/overlay";
 import { getSettings, saveSettings } from "@/lib/api/settings";
 import { PAGES, type PageKey } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
-import type { Settings, ThemeMode } from "@/types";
+import type { AudioSourceKind, Settings, ThemeMode } from "@/types";
 import { usePipeline } from "@/features/live/usePipeline";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 
 interface PaletteCommand {
   id: string;
-  section: "导航" | "会话" | "界面";
+  section: "导航" | "会话" | "音频" | "悬浮窗" | "界面" | "设置";
   label: string;
   hint?: string;
   keywords: string;
@@ -41,7 +54,8 @@ export interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   page: PageKey;
-  onNavigate: (page: PageKey) => void;
+  /** 页面跳转；跳转到设置页时可携带目标分区 id。 */
+  onNavigate: (page: PageKey, section?: string) => void;
 }
 
 const THEME_COMMANDS: ReadonlyArray<{
@@ -76,7 +90,71 @@ const PAGE_COMMAND_ICONS: Record<PageKey, LucideIcon> = {
   settings: SettingsIcon,
 };
 
-/** `Ctrl/Cmd+K` 命令面板：键盘优先切换页面、启停会话、显隐悬浮窗与主题。 */
+const AUDIO_SOURCE_COMMANDS: ReadonlyArray<{
+  source: AudioSourceKind;
+  label: string;
+  keywords: string;
+  icon: LucideIcon;
+}> = [
+  {
+    source: "loopback",
+    label: "音频来源：系统声音",
+    keywords: "audio source loopback system speaker 系统声音 音频来源 音源",
+    icon: MonitorSpeaker,
+  },
+  {
+    source: "microphone",
+    label: "音频来源：麦克风",
+    keywords: "audio source microphone mic 麦克风 音频来源 音源",
+    icon: Mic,
+  },
+];
+
+const SETTINGS_SECTION_COMMANDS: ReadonlyArray<{
+  id: string;
+  label: string;
+  section: string;
+  keywords: string;
+  icon: LucideIcon;
+}> = [
+  {
+    id: "settings-audio",
+    label: "打开音频设置",
+    section: "audio",
+    keywords: "audio device source 音频 声音 麦克风 设置",
+    icon: AudioLines,
+  },
+  {
+    id: "settings-asr",
+    label: "打开语音识别设置",
+    section: "asr",
+    keywords: "asr whisper model openai 语音识别 识别 设置",
+    icon: Sparkles,
+  },
+  {
+    id: "settings-translation",
+    label: "打开翻译服务设置",
+    section: "translation",
+    keywords: "provider translation language deepl llm google 翻译 语言 设置",
+    icon: Languages,
+  },
+  {
+    id: "settings-overlay",
+    label: "打开悬浮窗设置",
+    section: "overlay",
+    keywords: "overlay opacity font 悬浮窗 外观 设置",
+    icon: Palette,
+  },
+  {
+    id: "settings-general",
+    label: "打开通用设置",
+    section: "general",
+    keywords: "general theme shortcuts data dir 通用 主题 快捷键 数据目录 设置",
+    icon: SlidersHorizontal,
+  },
+];
+
+/** `Ctrl/Cmd+K` 命令面板：键盘优先切换页面、启停会话、音频来源、悬浮窗与主题。 */
 export function CommandPalette({ open, onOpenChange, page, onNavigate }: CommandPaletteProps) {
   const queryClient = useQueryClient();
   const { state, start, stop } = usePipeline();
@@ -98,11 +176,13 @@ export function CommandPalette({ open, onOpenChange, page, onNavigate }: Command
   }, [open]);
 
   const commands = useMemo<PaletteCommand[]>(() => {
+    const loadSettings = async (): Promise<Settings> =>
+      queryClient.getQueryData<Settings>(["settings"]) ?? settings ?? (await getSettings());
+
     const applyTheme = async (mode: ThemeMode, label: string) => {
-      const cached =
-        queryClient.getQueryData<Settings>(["settings"]) ?? settings ?? (await getSettings());
-      const next: Settings = { ...cached, general: { ...cached.general, theme: mode } };
       try {
+        const cached = await loadSettings();
+        const next: Settings = { ...cached, general: { ...cached.general, theme: mode } };
         const saved = await saveSettings(next);
         queryClient.setQueryData(["settings"], saved);
         toast.success(`外观已切换：${label}`);
@@ -135,6 +215,60 @@ export function CommandPalette({ open, onOpenChange, page, onNavigate }: Command
       }
     };
 
+    const setAudioSource = async (source: AudioSourceKind, label: string) => {
+      if (state.running) {
+        toast.error("会话进行中，请先停止再切换音频来源");
+        return;
+      }
+      try {
+        const current = await loadSettings();
+        const saved = await saveSettings({
+          ...current,
+          audio: { ...current.audio, source, deviceId: null },
+        });
+        queryClient.setQueryData(["settings"], saved);
+        toast.success(`音频来源已切换：${label}`);
+      } catch (error) {
+        toast.error(`切换音频来源失败：${toErrorMessage(error)}`);
+      }
+    };
+
+    const toggleClickThrough = async () => {
+      try {
+        const current = await loadSettings();
+        const saved = await setOverlayClickThrough(!current.overlay.clickThrough);
+        queryClient.setQueryData(["settings"], saved);
+        toast.success(saved.overlay.clickThrough ? "已开启点击穿透" : "已关闭点击穿透");
+      } catch (error) {
+        toast.error(`切换点击穿透失败：${toErrorMessage(error)}`);
+      }
+    };
+
+    const toggleOverlayLocked = async () => {
+      try {
+        const current = await loadSettings();
+        const locked = !current.overlay.locked;
+        const saved = await saveSettings({
+          ...current,
+          overlay: { ...current.overlay, locked },
+        });
+        queryClient.setQueryData(["settings"], saved);
+        toast.success(locked ? "已锁定悬浮窗位置" : "已解锁悬浮窗位置");
+      } catch (error) {
+        toast.error(`切换悬浮窗锁定失败：${toErrorMessage(error)}`);
+      }
+    };
+
+    const resetPosition = async () => {
+      try {
+        const saved = await resetOverlayPosition();
+        queryClient.setQueryData(["settings"], saved);
+        toast.success("悬浮窗位置已重置");
+      } catch (error) {
+        toast.error(`重置悬浮窗位置失败：${toErrorMessage(error)}`);
+      }
+    };
+
     const nav: PaletteCommand[] = PAGES.map((item) => ({
       id: `nav-${item.key}`,
       section: "导航",
@@ -164,35 +298,65 @@ export function CommandPalette({ open, onOpenChange, page, onNavigate }: Command
       },
     ];
 
-    const appearance: PaletteCommand[] = [
-      ...THEME_COMMANDS.map<PaletteCommand>((item) => ({
-        id: `theme-${item.mode}`,
-        section: "界面",
-        label: item.label,
-        hint: settings?.general.theme === item.mode ? "当前" : undefined,
-        keywords: item.keywords,
-        icon: item.icon,
-        run: () => applyTheme(item.mode, item.label.replace("主题：", "")),
-      })),
+    const audio: PaletteCommand[] = AUDIO_SOURCE_COMMANDS.map<PaletteCommand>((item) => ({
+      id: `audio-source-${item.source}`,
+      section: "音频",
+      label: item.label,
+      hint: settings?.audio.source === item.source ? "当前" : undefined,
+      keywords: item.keywords,
+      icon: item.icon,
+      run: () => setAudioSource(item.source, item.label.replace("音频来源：", "")),
+    }));
+
+    const overlay: PaletteCommand[] = [
       {
-        id: "settings-translation",
-        section: "界面",
-        label: "打开翻译服务设置",
-        keywords: "provider translation language deepl llm google 翻译 语言",
-        icon: Languages,
-        run: () => onNavigate("settings"),
+        id: "overlay-click-through",
+        section: "悬浮窗",
+        label: "切换点击穿透",
+        keywords: "overlay click through mouse 点击穿透 悬浮窗 鼠标",
+        icon: MousePointerClick,
+        run: toggleClickThrough,
       },
       {
-        id: "settings-overlay",
-        section: "界面",
-        label: "打开悬浮窗设置",
-        keywords: "overlay opacity font 悬浮窗 外观",
-        icon: Palette,
-        run: () => onNavigate("settings"),
+        id: "overlay-lock",
+        section: "悬浮窗",
+        label: settings?.overlay.locked ? "解锁悬浮窗位置" : "锁定悬浮窗位置",
+        keywords: "overlay lock unlock position 锁定 解锁 悬浮窗 位置",
+        icon: settings?.overlay.locked ? Unlock : Lock,
+        run: toggleOverlayLocked,
+      },
+      {
+        id: "overlay-reset-position",
+        section: "悬浮窗",
+        label: "重置悬浮窗位置",
+        keywords: "overlay reset position move 重置 悬浮窗 位置 复位",
+        icon: Move,
+        run: resetPosition,
       },
     ];
 
-    return [...nav, ...session, ...appearance];
+    const appearance: PaletteCommand[] = THEME_COMMANDS.map<PaletteCommand>((item) => ({
+      id: `theme-${item.mode}`,
+      section: "界面",
+      label: item.label,
+      hint: settings?.general.theme === item.mode ? "当前" : undefined,
+      keywords: item.keywords,
+      icon: item.icon,
+      run: () => applyTheme(item.mode, item.label.replace("主题：", "")),
+    }));
+
+    const settingsJumps: PaletteCommand[] = SETTINGS_SECTION_COMMANDS.map<PaletteCommand>(
+      (item) => ({
+        id: item.id,
+        section: "设置",
+        label: item.label,
+        keywords: item.keywords,
+        icon: item.icon,
+        run: () => onNavigate("settings", item.section),
+      }),
+    );
+
+    return [...nav, ...session, ...audio, ...overlay, ...appearance, ...settingsJumps];
   }, [onNavigate, queryClient, settings, start, state.running, stop]);
 
   const normalized = query.trim().toLowerCase();
@@ -239,7 +403,7 @@ export function CommandPalette({ open, onOpenChange, page, onNavigate }: Command
       >
         <DialogTitle className="sr-only">命令面板</DialogTitle>
         <DialogDescription className="sr-only">
-          搜索并执行页面跳转、会话控制、悬浮窗与主题切换命令
+          搜索并执行页面跳转、会话控制、音频来源、悬浮窗与主题切换命令
         </DialogDescription>
 
         <div className="flex items-center gap-3 border-b border-line px-4 py-3.5">
