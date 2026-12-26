@@ -10,7 +10,7 @@ pub mod shortcuts;
 pub mod state;
 pub mod storage;
 pub mod tray;
-use crate::commands::{adopt_main_window_size, apply_overlay_settings, handle_overlay_moved};
+use crate::commands::{adopt_main_window_size, apply_overlay_settings, handle_overlay_moved, handle_overlay_resized};
 use crate::domain::settings::CloseBehavior;
 use crate::frontend_events::{
     AudioLevelPayload, PipelineErrorPayload, EVENT_AUDIO_LEVEL, EVENT_PIPELINE_ERROR,
@@ -160,6 +160,10 @@ pub fn run() {
                 let state = window.state::<AppState>();
                 let scale = window.scale_factor().unwrap_or(1.0);
                 handle_overlay_moved(window.app_handle(), &state, *pos, scale);
+            }
+            WindowEvent::Resized(size) if window.label() == "overlay" => {
+                let scale = window.scale_factor().unwrap_or(1.0);
+                handle_overlay_resized(window, *size, scale);
             }
             WindowEvent::Resized(size) if window.label() == "main" => {
                 let scale = window.scale_factor().unwrap_or(1.0);

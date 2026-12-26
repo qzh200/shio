@@ -220,6 +220,41 @@ pub(crate) fn persist_overlay_move(state: &AppState, generation: u64) {
         log::warn!("保存悬浮窗位置失败：{err}");
     }
 }
+pub(crate) fn clamp_overlay_size(w: u32, h: u32) -> (u32, u32) {
+    (w.clamp(320, 2400), h.clamp(120, 1200))
+}
+pub fn handle_overlay_resized(window: &Window, size: PhysicalSize<u32>, scale_factor: f64) {
+    let Some(state) = window.try_state::<AppState>() else {
+        return;
+    };
+    let s = if scale_factor > 0.0 { scale_factor } else { 1.0 };
+    let w = (size.width as f64 / s).round() as u32;
+    let h = (size.height as f64 / s).round() as u32;
+    let (w, h) = clamp_overlay_size(w, h);
+    let app = window.app_handle().clone();
+    let generation = {
+        let _write = state.settings_write.lock().unwrap();
+        let mut settings = state.settings.write().unwrap();
+        if (settings.overlay.width, settings.overlay.height) == (w, h) {
+            return;
+        }
+        (settings.overlay.width, settings.overlay.height) = (w, h);
+        state.overlay_resize_generation.fetch_add(1, Ordering::SeqCst) + 1
+    };
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(DEBOUNCE_MS)).await;
+        let st = app.state::<AppState>();
+        let _write = st.settings_write.lock().unwrap();
+        if st.overlay_resize_generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        let snapshot = st.settings.read().unwrap().clone();
+        match st.write_settings_file(&snapshot) {
+            Ok(()) => emit_changed(&app, &secrets::redact(&snapshot)),
+            Err(err) => log::warn!("保存悬浮窗尺寸失败：{err}"),
+        }
+    });
+}
 pub fn handle_main_resized(window: &Window, size: PhysicalSize<u32>, scale_factor: f64) {
     if window.is_maximized().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
         return;

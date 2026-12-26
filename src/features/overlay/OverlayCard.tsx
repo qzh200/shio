@@ -1,12 +1,13 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion, type Transition } from "framer-motion";
-import { AudioLines, Eye, EyeOff, GripHorizontal, Lock, PanelTopClose, PanelTopOpen, Play, PointerOff, Square, TriangleAlert } from "lucide-react";
+import { AudioLines, Eye, EyeOff, GripHorizontal, Lock, PanelTopClose, PanelTopOpen, Play, PointerOff, Settings as SettingsIcon, Square, TriangleAlert } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PHASE_META } from "@/lib/pipeline-status";
 import { cn } from "@/lib/utils";
 import type { ResolvedTheme } from "@/lib/theme";
 import type { InterimSubtitle, OverlaySettings, PipelineState, SubtitleSegment } from "@/types";
+import { OverlaySettingsPanel } from "./OverlaySettingsPanel";
 const CLICK_THROUGH_HINT = "点击穿透已开启，可在主窗口或托盘关闭";
 const IDLE_FADE_MS = 15_000;
 const iconBtnCls =
@@ -14,7 +15,7 @@ const iconBtnCls =
 const toggleBtnCls =
   "relative inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium transition-[background-color,color,transform] duration-150 after:absolute after:-inset-1 after:content-[''] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent";
 const topBarCls =
-  "absolute inset-x-0 top-0 z-20 flex h-10 select-none items-center gap-2 px-3.5 text-[11px] text-ink-muted opacity-0 group-hover/frame:opacity-100 group-focus-within/frame:opacity-100";
+  "absolute inset-x-0 top-0 z-20 flex h-10 select-none items-center gap-2 px-3.5 text-[11px] text-ink-muted";
 const startPillCls =
   "mt-1 inline-flex h-8 items-center gap-1.5 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const originalCls = "overlay-text m-0 whitespace-pre-wrap break-words font-normal leading-snug text-ink-muted";
@@ -29,22 +30,30 @@ function LevelBars({ level }: { level: number }) {
     </span>
   );
 }
-function OverlayIconButton({ label, tooltip, onClick, children }: { label: string; tooltip: string; onClick: () => void; children: ReactNode }) {
+function OverlayIconButton({ label, tooltip, onClick, pressed, children }: { label: string; tooltip: string; onClick: () => void; pressed?: boolean; children: ReactNode }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <button type="button" aria-label={label} onClick={onClick} className={iconBtnCls}>{children}</button>
+        <button type="button" aria-label={label} aria-pressed={pressed} onClick={onClick} className={cn(iconBtnCls, pressed && "bg-primary/20 text-primary hover:bg-primary/25 hover:text-primary")}>{children}</button>
       </TooltipTrigger>
       <TooltipContent side="bottom">{tooltip}</TooltipContent>
     </Tooltip>
   );
 }
+function isDarkHex(hex: string): boolean {
+  const value = hex.replace("#", "");
+  if (value.length !== 6) return true;
+  const r = Number.parseInt(value.slice(0, 2), 16), g = Number.parseInt(value.slice(2, 4), 16), b = Number.parseInt(value.slice(4, 6), 16);
+  if (![r, g, b].every(Number.isFinite)) return true;
+  return 0.299 * r + 0.587 * g + 0.114 * b < 140;
+}
 interface OverlayCardProps {
   settings: OverlaySettings; lines: SubtitleSegment[]; interim: InterimSubtitle | null; state: PipelineState; level: number; theme: ResolvedTheme;
   onStart: () => void; onStop: () => void; onHide: () => void; onOpenMain: () => void; onToggleShowOriginal: () => void;
+  onPatchSettings: (patch: Partial<OverlaySettings>) => void;
 }
 export function OverlayCard({
-  settings, lines, interim, state, level, theme, onStart, onStop, onHide, onOpenMain, onToggleShowOriginal,
+  settings, lines, interim, state, level, theme, onStart, onStop, onHide, onOpenMain, onToggleShowOriginal, onPatchSettings,
 }: OverlayCardProps) {
   const reducedMotion = useReducedMotion() ?? false;
   const meta = PHASE_META[state.phase];
@@ -52,30 +61,35 @@ export function OverlayCard({
   const dragAttr = settings.locked ? {} : { "data-tauri-drag-region": "" };
   const maxLines = Math.max(0, Math.floor(settings.maxLines));
   const visibleLines = maxLines > 0 ? lines.slice(-maxLines) : [];
-  const darkSurface = theme === "dark" || settings.contrast === "high";
+  const darkSurface = settings.backgroundColor ? isDarkHex(settings.backgroundColor) : theme === "dark" || settings.contrast === "high";
   const primaryShadow = darkSurface ? "0 2px 10px rgba(0, 0, 0, 0.6)" : "0 1px 1px rgba(255, 255, 255, 0.75)";
   const secondaryShadow = darkSurface ? "0 1px 5px rgba(0, 0, 0, 0.5)" : "0 1px 0 rgba(255, 255, 255, 0.5)";
   const showOriginalLabel = settings.showOriginal ? "隐藏原文" : "显示原文";
   const enter = reducedMotion ? false : { opacity: 0, y: 6 };
   const transition: Transition = reducedMotion ? { duration: 0 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] };
   const [idle, setIdle] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(false);
   useEffect(() => {
     setIdle(false);
     if (!state.running || state.phase === "paused") return;
     const timer = window.setTimeout(() => setIdle(true), IDLE_FADE_MS);
     return () => window.clearTimeout(timer);
   }, [state.running, state.phase, lines, interim]);
+  useEffect(() => { if (settings.clickThrough) setPanelOpen(false); }, [settings.clickThrough]);
+  const subtitleVars: CSSProperties | undefined = settings.textColor
+    ? ({ color: settings.textColor, "--text-strong": settings.textColor, "--text-muted": `color-mix(in srgb, ${settings.textColor} 78%, transparent)` } as CSSProperties)
+    : undefined;
   return (
     <div
       data-testid="overlay-frame"
       data-idle={idle ? "true" : "false"}
-      className={cn("group/frame relative h-full w-full", !reducedMotion && "transition-opacity duration-500", idle && "opacity-60 hover:opacity-100")}
+      className={cn("group/frame relative h-full w-full", !reducedMotion && "transition-opacity duration-500", panelOpen ? "opacity-100" : idle && "opacity-60 hover:opacity-100")}
     >
       <div
         data-testid="overlay-card"
         aria-hidden="true"
         className={cn("overlay-surface pointer-events-none absolute inset-0 overflow-hidden rounded-2xl", settings.contrast === "high" && "overlay-contrast-high")}
-        style={{ fontSize: `${settings.fontSize}px`, opacity: Number.isFinite(settings.opacity) ? Math.min(1, Math.max(0, settings.opacity)) : 0.86 }}
+        style={{ fontSize: `${settings.fontSize}px`, opacity: Number.isFinite(settings.opacity) ? Math.min(1, Math.max(0, settings.opacity)) : 0.86, ...(settings.backgroundColor ? { background: settings.backgroundColor } : {}) }}
       />
       <div
         data-testid="overlay-content"
@@ -85,7 +99,7 @@ export function OverlayCard({
         <div
           data-testid="overlay-top-bar"
           {...dragAttr}
-          className={cn(topBarCls, !reducedMotion && "transition-opacity duration-200", settings.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing")}
+          className={cn(topBarCls, !reducedMotion && "transition-opacity duration-200", panelOpen ? "opacity-100" : "opacity-0 group-hover/frame:opacity-100 group-focus-within/frame:opacity-100", settings.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing")}
         >
           <div {...dragAttr} className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch">
             {settings.locked ? (
@@ -105,6 +119,9 @@ export function OverlayCard({
             ) : null}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            <OverlayIconButton label="悬浮窗设置" tooltip={panelOpen ? "关闭设置" : "调整颜色与外观"} pressed={panelOpen} onClick={() => setPanelOpen((open) => !open)}>
+              <SettingsIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            </OverlayIconButton>
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
@@ -159,7 +176,7 @@ export function OverlayCard({
             ) : null}
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col justify-end gap-2 overflow-hidden px-5 pb-4 pt-2">
+          <div style={subtitleVars} className="flex min-h-0 flex-1 flex-col justify-end gap-2 overflow-hidden px-5 pb-4 pt-2">
             <AnimatePresence initial={false}>
               {visibleLines.map((segment, index) => {
                 const isLatest = index === visibleLines.length - 1;
@@ -209,6 +226,7 @@ export function OverlayCard({
             </AnimatePresence>
           </div>
         )}
+        {panelOpen ? <OverlaySettingsPanel settings={settings} theme={theme} onPatch={onPatchSettings} onClose={() => setPanelOpen(false)} /> : null}
         {settings.clickThrough ? (
           <div
             data-testid="overlay-click-through-badge"

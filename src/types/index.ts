@@ -33,6 +33,7 @@ export interface ProxySettings { mode: ProxyMode; url: string }
 export interface OverlaySettings {
   opacity: number; fontSize: number; showOriginal: boolean; maxLines: number; width: number; height: number;
   x: number; y: number; clickThrough: boolean; locked: boolean; contrast: OverlayContrast;
+  backgroundColor: string; textColor: string;
 }
 export interface GeneralSettings {
   theme: ThemeMode; shortcuts: ShortcutSettings; closeBehavior: CloseBehavior; launchAtLogin: boolean;

@@ -4,8 +4,8 @@ import { onAudioLevel, onPipelineState, onSettingsChanged, onSubtitle, onSubtitl
 import { toErrorMessage } from "@/lib/api/errors";
 import { hideOverlay, showMainWindow, toggleOverlayShowOriginal } from "@/lib/api/overlay";
 import { getPipelineState, startSession, stopSession } from "@/lib/api/session";
-import { getSettings } from "@/lib/api/settings";
-import type { InterimSubtitle, PipelineState, Settings, SubtitleSegment } from "@/types";
+import { getSettings, patchSettings } from "@/lib/api/settings";
+import type { InterimSubtitle, OverlaySettings, PipelineState, Settings, SubtitleSegment } from "@/types";
 const MAX_LINES = 50;
 const IDLE_STATE: PipelineState = { running: false, sessionId: null, phase: "idle", error: null };
 export function useOverlay() {
@@ -16,6 +16,7 @@ export function useOverlay() {
   const [level, setLevel] = useState(0);
   const receivedStateRef = useRef(false);
   const runningRef = useRef(false);
+  const patchQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   useEffect(() => {
     let disposed = false;
     const unlisteners: UnlistenFn[] = [];
@@ -72,6 +73,11 @@ export function useOverlay() {
   const stop = useCallback(() => run(async () => applySession(await stopSession())), [run, applySession]);
   const hide = useCallback(() => run(hideOverlay), [run]);
   const openMain = useCallback(() => run(showMainWindow), [run]);
-  const toggleShowOriginal = useCallback(() => run(async () => setSettings(await toggleOverlayShowOriginal())), [run]);
-  return { settings, lines, interim, state, level, start, stop, hide, openMain, toggleShowOriginal };
+  const toggleShowOriginal = useCallback(() => {
+    patchQueueRef.current = patchQueueRef.current.then(() => run(async () => setSettings(await toggleOverlayShowOriginal())));
+  }, [run]);
+  const patchOverlay = useCallback((patch: Partial<OverlaySettings>) => {
+    patchQueueRef.current = patchQueueRef.current.then(() => run(async () => setSettings(await patchSettings({ overlay: patch }))));
+  }, [run]);
+  return { settings, lines, interim, state, level, start, stop, hide, openMain, toggleShowOriginal, patchOverlay };
 }

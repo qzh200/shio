@@ -31,6 +31,8 @@ impl Settings {
         ensure_range!(o.max_lines, 1..=8, "悬浮窗最大行数", "");
         ensure_range!(o.width, 320..=2400, "悬浮窗宽度", "");
         ensure_range!(o.height, 120..=1200, "悬浮窗高度", "");
+        ensure_hex_color(&o.background_color, "悬浮窗背景颜色")?;
+        ensure_hex_color(&o.text_color, "悬浮窗文字颜色")?;
         ensure_range!(a.silence_ms, 150..=3000, "静音结束时长", "毫秒");
         ensure_range!(a.min_speech_ms, 100..=3000, "最短语音时长", "毫秒");
         ensure_range!(a.max_segment_ms, 1000..=15000, "最长分段时长", "毫秒");
@@ -63,6 +65,18 @@ impl Settings {
 fn ensure_base_url(value: &str, label: &str) -> AppResult<()> {
     if value.trim().is_empty() {
         return Err(AppError::Validation(format!("{label}的服务地址不能为空")));
+    }
+    Ok(())
+}
+fn ensure_hex_color(value: &str, label: &str) -> AppResult<()> {
+    let raw = value.trim();
+    if raw.is_empty() {
+        return Ok(());
+    }
+    let invalid = || AppError::Validation(format!("{label}格式无效，应为 #RRGGBB"));
+    let hex = raw.strip_prefix('#').ok_or_else(invalid)?;
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -235,10 +249,12 @@ pub struct OverlaySettings {
     pub click_through: bool,
     pub locked: bool,
     pub contrast: OverlayContrast,
+    pub background_color: String,
+    pub text_color: String,
 }
 impl Default for OverlaySettings {
     fn default() -> Self {
-        Self { opacity: 0.86, font_size: 22, show_original: true, max_lines: 3, width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false, contrast: OverlayContrast::Normal }
+        Self { opacity: 0.86, font_size: 22, show_original: true, max_lines: 3, width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false, contrast: OverlayContrast::Normal, background_color: String::new(), text_color: String::new() }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]

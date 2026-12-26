@@ -3,7 +3,7 @@ import { useTheme } from "@/lib/theme";
 import { OverlayCard } from "./OverlayCard";
 import { useOverlay } from "./useOverlay";
 export function OverlayApp() {
-  const { settings, lines, interim, state, level, start, stop, hide, openMain, toggleShowOriginal } = useOverlay();
+  const { settings, lines, interim, state, level, start, stop, hide, openMain, toggleShowOriginal, patchOverlay } = useOverlay();
   const resolvedTheme = useTheme(settings?.general.theme ?? "system");
   useEffect(() => {
     document.documentElement.style.background = "transparent";
@@ -14,7 +14,7 @@ export function OverlayApp() {
     <div data-testid="overlay-root" className="h-full w-full p-2" style={{ background: "transparent" }}>
       <OverlayCard
         settings={settings.overlay} lines={lines} interim={interim} state={state} level={level} theme={resolvedTheme}
-        onStart={start} onStop={stop} onHide={hide} onOpenMain={openMain} onToggleShowOriginal={toggleShowOriginal}
+        onStart={start} onStop={stop} onHide={hide} onOpenMain={openMain} onToggleShowOriginal={toggleShowOriginal} onPatchSettings={patchOverlay}
       />
     </div>
   );
