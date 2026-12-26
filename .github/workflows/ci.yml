@@ -1,0 +1,79 @@
+name: CI
+
+# 每次推送与 PR 在 Windows 上校验版本一致性、前端类型/代码风格/单测/构建，
+# 以及 Rust clippy、单测与构建。windows-latest 预装 CMake，whisper.cpp 与 sherpa 运行库可直接编译。
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Frontend + Rust checks (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Fetch sherpa-onnx runtime libs
+        run: node scripts/fetch-sherpa.mjs
+
+      - name: Check version sync
+        run: pnpm check:versions
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Unit tests (frontend)
+        run: pnpm test:unit
+
+      - name: Build renderer
+        run: pnpm build
+
+      - name: Rust clippy (tests included)
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Rust unit tests
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Rust build
+        working-directory: src-tauri
+        run: cargo build
