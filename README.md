@@ -200,4 +200,5 @@ git push origin v0.1.0
 - 不包含说话人分离与字幕文件时间轴对齐。
 - 界面仅提供中文（`zh-CN`）。
 - 云服务商需要各自的有效 API Key；LLM 翻译可指向本地 Ollama 等 OpenAI 兼容服务。
+- Google 翻译使用非官方免费端点：主端点返回 429/403 时会自动回退到备用免费端点（`clients5.google.com/translate_a/t?client=dict-chrome-ex`）；两者都被限流时提示「请求过于频繁」并建议稍后重试或改用 DeepL / Microsoft / LLM / LibreTranslate（免费端点受 Google 侧限流影响，稳定性不作保证）。
 - 自动更新需要发布时配置真实的 updater 端点、公钥与签名私钥；仓库默认的 `OWNER/REPO` 与公钥只是占位值，未替换前更新不会生效。发布流水线当前只产出 Windows NSIS 安装包。

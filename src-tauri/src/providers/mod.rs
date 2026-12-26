@@ -122,8 +122,18 @@ pub fn build_asr_provider(cfg: &AsrSettings, client: reqwest::Client) -> Arc<dyn
 }
 
 pub fn http_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::ACCEPT_LANGUAGE,
+        reqwest::header::HeaderValue::from_static("zh-CN,zh;q=0.9,en;q=0.8"),
+    );
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
+        .user_agent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        )
+        .default_headers(headers)
         .build()
         .expect("http client")
 }
@@ -160,12 +170,20 @@ pub fn build_translate_provider(
 }
 
 pub(crate) fn provider_error(provider: &str, status: reqwest::StatusCode, body: &str) -> AppError {
+    let trimmed = body.trim();
+    let detail = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        "请求过于频繁（已触发服务商限流），请稍后重试或切换其他服务".to_string()
+    } else if trimmed.is_empty() {
+        "服务商未返回错误详情".to_string()
+    } else if trimmed.starts_with('<') {
+        // 限流/阻断页面通常是 HTML，避免把整段 HTML 直接抛给界面。
+        "服务商返回了 HTML 错误页面".to_string()
+    } else {
+        trimmed.chars().take(200).collect()
+    };
     AppError::Provider {
         provider: provider.into(),
-        message: format!(
-            "HTTP {status}: {}",
-            body.chars().take(200).collect::<String>()
-        ),
+        message: format!("HTTP {status}: {detail}"),
     }
 }
 
