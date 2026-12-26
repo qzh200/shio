@@ -1,0 +1,170 @@
+import { AudioLines, LoaderCircle, Play, Square } from "lucide-react";
+import { ACTIVE_PHASES, PHASE_META } from "@/lib/pipeline-status";
+import { ASR_LABELS, TRANSLATION_LABELS } from "@/lib/providers";
+import { cn } from "@/lib/utils";
+import type {
+  AudioDeviceInfo,
+  AudioSettings,
+  AudioSourceKind,
+  PipelineState,
+  Settings,
+} from "@/types";
+import { Button } from "@/components/ui/button";
+import { LevelMeter } from "./LevelMeter";
+import { SessionStats } from "./SessionStats";
+import { SourceControl } from "./SourceControl";
+
+export interface SessionDeckProps {
+  state: PipelineState;
+  hasError: boolean;
+  running: boolean;
+  level: number;
+  segmentCount: number;
+  averageLatency: number | null;
+  elapsedSec: number;
+  settings?: Settings;
+  devices: AudioDeviceInfo[];
+  devicesLoading: boolean;
+  settingsError: boolean;
+  controlsDisabled: boolean;
+  disabledHint?: string;
+  pending: "start" | "stop" | null;
+  buttonLabel: string;
+  onSourceChange: (source: AudioSourceKind) => void;
+  onDeviceChange: (deviceId: string) => void;
+  onToggle: () => void;
+  audio?: AudioSettings;
+}
+
+/** 实时页核心控制台：相位环、引擎链路、音频输入、主操作与会话统计。 */
+export function SessionDeck({
+  state,
+  hasError,
+  running,
+  level,
+  segmentCount,
+  averageLatency,
+  elapsedSec,
+  settings,
+  devices,
+  devicesLoading,
+  settingsError,
+  controlsDisabled,
+  disabledHint,
+  pending,
+  buttonLabel,
+  onSourceChange,
+  onDeviceChange,
+  onToggle,
+  audio,
+}: SessionDeckProps) {
+  const meta = PHASE_META[state.phase];
+  const active = running && ACTIVE_PHASES[state.phase];
+  const chain = settings
+    ? `${ASR_LABELS[settings.asr.provider]} → ${TRANSLATION_LABELS[settings.translation.provider]}`
+    : "正在读取引擎配置…";
+
+  return (
+    <section
+      aria-label="会话控制"
+      className="panel relative shrink-0 overflow-hidden p-4 md:p-5"
+    >
+      {/* 运行时的潮汐光晕：只做氛围，不影响文字对比度 */}
+      <div
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute -left-20 -top-28 h-64 w-64 rounded-full bg-[var(--accent-soft-strong)] blur-3xl transition-opacity duration-500",
+          running ? "opacity-100" : "opacity-0",
+        )}
+      />
+
+      <div className="relative flex flex-col gap-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="relative flex h-11 w-11 shrink-0 items-center justify-center">
+              {active ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-0 rounded-full border border-primary/50 motion-safe:animate-tide-ring"
+                />
+              ) : null}
+              <span className="relative flex h-11 w-11 items-center justify-center rounded-full border border-line-strong bg-[var(--surface-2)]">
+                <AudioLines
+                  className={cn("h-5 w-5", running ? "text-primary" : "text-ink-faint")}
+                  aria-hidden="true"
+                />
+              </span>
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[var(--surface-1)]",
+                  meta.dot,
+                )}
+              />
+            </span>
+
+            <div className="min-w-0">
+              <span
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 text-[15px] font-semibold leading-5 text-ink"
+              >
+                {meta.label}
+                {hasError && state.phase !== "error" ? (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full bg-destructive"
+                  />
+                ) : null}
+              </span>
+              <p className="mt-0.5 truncate text-[11.5px] text-ink-muted">{chain}</p>
+            </div>
+          </div>
+
+          <Button
+            size="lg"
+            className="min-w-[118px] shrink-0 rounded-full"
+            variant={running ? "outline" : "default"}
+            onClick={onToggle}
+            disabled={pending !== null || settings === undefined}
+            aria-busy={pending !== null}
+          >
+            {pending !== null ? (
+              <LoaderCircle className="animate-spin" aria-hidden="true" />
+            ) : running ? (
+              <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+            ) : (
+              <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+            )}
+            {buttonLabel}
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="mr-1 text-[11px] font-medium text-ink-faint">音频输入</span>
+          <SourceControl
+            audio={audio}
+            devices={devices}
+            devicesLoading={devicesLoading}
+            disabled={controlsDisabled}
+            disabledHint={disabledHint}
+            settingsError={settingsError}
+            onSourceChange={onSourceChange}
+            onDeviceChange={onDeviceChange}
+          />
+        </div>
+
+        <div className="flex flex-col gap-3 border-t border-line pt-4 sm:flex-row sm:items-end">
+          <SessionStats
+            segmentCount={segmentCount}
+            averageLatency={averageLatency}
+            elapsedSec={elapsedSec}
+            running={running}
+            className="w-full sm:w-[310px] sm:shrink-0"
+          />
+          <LevelMeter level={level} active={running} className="min-w-0 flex-1" />
+        </div>
+      </div>
+    </section>
+  );
+}

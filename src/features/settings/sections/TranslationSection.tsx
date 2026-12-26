@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { testTranslation } from "@/lib/api/session";
 import { languageLabel } from "@/lib/languages";
+import { TRANSLATION_PROVIDER_OPTIONS } from "@/lib/providers";
 import type {
   TranslateOutput,
   TranslationProviderKind,
@@ -23,17 +24,6 @@ import { Switch } from "@/components/ui/switch";
 import { LanguageSelect } from "../LanguageSelect";
 
 const TEST_SENTENCE = "Hello, how are you?";
-
-const PROVIDER_OPTIONS: ReadonlyArray<{
-  value: TranslationProviderKind;
-  label: string;
-}> = [
-  { value: "google", label: "Google 翻译" },
-  { value: "deepl", label: "DeepL" },
-  { value: "microsoft", label: "Microsoft Translator" },
-  { value: "llm", label: "LLM (OpenAI 兼容)" },
-  { value: "libretranslate", label: "LibreTranslate" },
-];
 
 export interface TranslationSectionProps {
   value: TranslationSettings;
@@ -71,26 +61,26 @@ export function TranslationSection({ value, onChange }: TranslationSectionProps)
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-col gap-2">
-        <Label htmlFor="settings-translation-provider">翻译服务</Label>
-        <Select
-          value={value.provider}
-          onValueChange={(next) => handleProviderChange(next as TranslationProviderKind)}
-        >
-          <SelectTrigger id="settings-translation-provider" aria-label="翻译服务">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {PROVIDER_OPTIONS.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
+      <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">
+        <div className="flex flex-col gap-2 sm:col-span-2">
+          <Label htmlFor="settings-translation-provider">翻译服务</Label>
+          <Select
+            value={value.provider}
+            onValueChange={(next) => handleProviderChange(next as TranslationProviderKind)}
+          >
+            <SelectTrigger id="settings-translation-provider" aria-label="翻译服务">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {TRANSLATION_PROVIDER_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
 
-      <div className="grid gap-4 sm:grid-cols-2">
         <div className="flex flex-col gap-2">
           <Label htmlFor="settings-translation-source">源语言</Label>
           <LanguageSelect
@@ -113,14 +103,14 @@ export function TranslationSection({ value, onChange }: TranslationSectionProps)
       </div>
 
       {value.provider === "google" ? (
-        <p className="flex items-start gap-2 rounded-md border border-border bg-background px-3 py-2 text-[11px] leading-relaxed text-muted-foreground/85">
-          <Globe className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <p className="flex items-start gap-2.5 rounded-xl border border-line bg-[var(--surface-2)]/70 px-3.5 py-3 text-xs leading-relaxed text-ink-muted">
+          <Globe className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
           Google 翻译无需额外配置，保存后即可使用。
         </p>
       ) : null}
 
       {value.provider === "deepl" ? (
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">
           <div className="flex flex-col gap-2">
             <Label htmlFor="settings-translation-deepl-api-key">DeepL API Key</Label>
             <Input
@@ -134,12 +124,12 @@ export function TranslationSection({ value, onChange }: TranslationSectionProps)
               }
             />
           </div>
-          <div className="flex items-center justify-between gap-4 rounded-md border border-border bg-background px-3 py-2.5">
-            <div className="min-w-0 space-y-0.5">
-              <Label htmlFor="settings-translation-deepl-pro" className="text-foreground">
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-line bg-[var(--surface-1)] px-3.5 py-3">
+            <div className="min-w-0 space-y-1">
+              <Label htmlFor="settings-translation-deepl-pro" className="text-ink">
                 使用 DeepL Pro
               </Label>
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
+              <p className="text-[11px] leading-relaxed text-ink-faint">
                 开启后使用 api.deepl.com，关闭则使用免费版 api-free.deepl.com。
               </p>
             </div>
@@ -156,7 +146,7 @@ export function TranslationSection({ value, onChange }: TranslationSectionProps)
       ) : null}
 
       {value.provider === "microsoft" ? (
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">
           <div className="flex flex-col gap-2">
             <Label htmlFor="settings-translation-microsoft-api-key">API Key</Label>
             <Input
@@ -190,7 +180,7 @@ export function TranslationSection({ value, onChange }: TranslationSectionProps)
       ) : null}
 
       {value.provider === "llm" ? (
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">
           <div className="flex flex-col gap-2 sm:col-span-2">
             <Label htmlFor="settings-translation-llm-base-url">Base URL</Label>
             <Input
@@ -229,7 +219,7 @@ export function TranslationSection({ value, onChange }: TranslationSectionProps)
       ) : null}
 
       {value.provider === "libretranslate" ? (
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">
           <div className="flex flex-col gap-2">
             <Label htmlFor="settings-translation-libretranslate-base-url">Base URL</Label>
             <Input
@@ -268,7 +258,7 @@ export function TranslationSection({ value, onChange }: TranslationSectionProps)
         </div>
       ) : null}
 
-      <div className="flex flex-col gap-3 border-t border-border pt-4">
+      <div className="flex flex-col gap-3 border-t border-line pt-4">
         <div className="flex flex-wrap items-center gap-3">
           <Button
             variant="outline"
@@ -283,22 +273,17 @@ export function TranslationSection({ value, onChange }: TranslationSectionProps)
             )}
             测试翻译
           </Button>
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-[11.5px] text-ink-faint">
             使用已保存的配置试译：“{TEST_SENTENCE}”
           </span>
         </div>
         {result ? (
-          <div
-            role="status"
-            className="rounded-md border border-border bg-background px-3 py-2.5"
-          >
-            <p className="text-xs font-medium text-success-text">
+          <div role="status" className="panel-inset px-3.5 py-3">
+            <p className="text-[11px] font-medium text-success-text">
               译文
               {result.detectedSource ? ` · 检测到 ${languageLabel(result.detectedSource)}` : ""}
             </p>
-            <p className="mt-1 whitespace-pre-wrap break-words text-sm text-foreground">
-              {result.text}
-            </p>
+            <p className="mt-1 whitespace-pre-wrap break-words text-sm text-ink">{result.text}</p>
           </div>
         ) : null}
         {failure ? (

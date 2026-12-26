@@ -25,16 +25,17 @@ function clampOpacity(value: number): number {
   return Math.min(1, Math.max(0, value));
 }
 
+/** 顶部状态条里的迷你波形，随实时电平起伏。 */
 function LevelBars({ level }: { level: number }) {
   const clamped = Math.min(1, Math.max(0, level));
-  const factors = [0.45, 0.85, 0.65];
+  const factors = [0.4, 0.9, 0.6, 0.78];
   return (
-    <span aria-hidden="true" className="pointer-events-none flex h-3 items-end gap-[2px]">
+    <span aria-hidden="true" className="pointer-events-none flex h-3.5 items-center gap-[2.5px]">
       {factors.map((factor, index) => (
         <span
           key={index}
-          className="w-[2px] rounded-full bg-primary/80 transition-[height] duration-75 ease-out"
-          style={{ height: `${Math.max(2, Math.round(clamped * factor * 12))}px` }}
+          className="w-[2.5px] rounded-full bg-primary transition-[height] duration-100 ease-out"
+          style={{ height: `${Math.max(3, Math.round(clamped * factor * 13))}px` }}
         />
       ))}
     </span>
@@ -56,7 +57,7 @@ function OverlayIconButton({ label, tooltip, onClick, children }: OverlayIconBut
           type="button"
           aria-label={label}
           onClick={onClick}
-          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent"
+          className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-foreground/[0.06] text-ink-muted transition-[background-color,color,transform] duration-150 hover:bg-foreground/[0.12] hover:text-ink active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent"
         >
           {children}
         </button>
@@ -96,11 +97,9 @@ export function OverlayCard({
   const maxLines = Math.max(0, Math.floor(settings.maxLines));
   const visibleLines = maxLines > 0 ? lines.slice(-maxLines) : [];
   const primaryShadow =
-    theme === "dark"
-      ? "0 2px 8px rgba(0, 0, 0, 0.55)"
-      : "0 1px 1px rgba(255, 255, 255, 0.7)";
+    theme === "dark" ? "0 2px 10px rgba(0, 0, 0, 0.6)" : "0 1px 1px rgba(255, 255, 255, 0.75)";
   const secondaryShadow =
-    theme === "dark" ? "0 1px 4px rgba(0, 0, 0, 0.45)" : "0 1px 0 rgba(255, 255, 255, 0.45)";
+    theme === "dark" ? "0 1px 5px rgba(0, 0, 0, 0.5)" : "0 1px 0 rgba(255, 255, 255, 0.5)";
 
   return (
     <div data-testid="overlay-frame" className="relative h-full w-full">
@@ -108,24 +107,24 @@ export function OverlayCard({
       <div
         data-testid="overlay-card"
         aria-hidden="true"
-        className="overlay-surface pointer-events-none absolute inset-0 overflow-hidden rounded-xl"
+        className="overlay-surface pointer-events-none absolute inset-0 overflow-hidden rounded-2xl"
         style={{ fontSize: `${settings.fontSize}px`, opacity: clampOpacity(settings.opacity) }}
       />
 
       <div
         data-testid="overlay-content"
-        className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-xl text-foreground"
+        className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-2xl text-foreground"
         style={{ fontSize: `${settings.fontSize}px` }}
       >
         <div
           data-testid="overlay-top-bar"
           {...dragAttr}
           className={cn(
-            "group/topbar relative z-10 flex h-9 shrink-0 select-none items-center gap-2 px-3 text-[11px] text-muted-foreground",
+            "group/topbar relative z-10 flex h-10 shrink-0 select-none items-center gap-2 px-3.5 text-[11px] text-ink-muted",
             settings.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing",
           )}
         >
-          <div {...dragAttr} className="flex min-w-0 flex-1 items-center gap-2 self-stretch">
+          <div {...dragAttr} className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch">
             {settings.locked ? (
               <Lock className="pointer-events-none h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />
             ) : (
@@ -146,16 +145,13 @@ export function OverlayCard({
             <span
               role="status"
               aria-live="polite"
-              className="pointer-events-none shrink-0 font-medium text-foreground/80"
+              className="pointer-events-none shrink-0 font-medium text-ink/85"
             >
               {meta.label}
             </span>
             {state.running ? <LevelBars level={level} /> : null}
             {state.phase === "error" && state.error ? (
-              <span
-                title={state.error}
-                className="pointer-events-none truncate text-destructive-text"
-              >
+              <span title={state.error} className="pointer-events-none truncate text-destructive-text">
                 {state.error}
               </span>
             ) : null}
@@ -167,7 +163,7 @@ export function OverlayCard({
                 <span
                   role="img"
                   aria-label={CLICK_THROUGH_HINT}
-                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-warning/40 text-warning-text"
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-warning/40 bg-warning/10 text-warning-text"
                 >
                   <PointerOff className="h-3 w-3" aria-hidden="true" />
                 </span>
@@ -176,7 +172,7 @@ export function OverlayCard({
             </Tooltip>
           ) : null}
 
-          <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/topbar:opacity-100 group-focus-within/topbar:opacity-100">
+          <div className="flex shrink-0 items-center gap-1.5 opacity-0 transition-opacity duration-150 group-hover/topbar:opacity-100 group-focus-within/topbar:opacity-100">
             {state.running ? (
               <OverlayIconButton label="停止" tooltip="停止会话" onClick={onStop}>
                 <Square className="h-3 w-3 fill-current" aria-hidden="true" />
@@ -196,37 +192,44 @@ export function OverlayCard({
         </div>
 
         {visibleLines.length === 0 ? (
-          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center">
-            <div className="flex items-center gap-2 text-muted-foreground">
-              <AudioLines className="h-4 w-4 opacity-70" aria-hidden="true" />
-              <span className="text-sm font-medium">等待音频…</span>
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+            <div className="flex items-center gap-2 text-ink-muted">
+              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-foreground/[0.05]">
+                <AudioLines
+                  className={cn("h-4 w-4", pulse ? "text-primary" : "opacity-70")}
+                  aria-hidden="true"
+                />
+              </span>
+              <span className="text-sm font-medium text-ink">等待音频…</span>
             </div>
-            <p className="m-0 text-xs text-muted-foreground/80">
+            <p className="m-0 text-xs text-ink-muted/85">
               开始监听后，识别与翻译结果会实时显示在这里
             </p>
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col justify-end gap-1.5 overflow-hidden px-4 pb-3 pt-1">
+          <div className="flex min-h-0 flex-1 flex-col justify-end gap-2 overflow-hidden px-5 pb-4 pt-1">
             <AnimatePresence initial={false}>
               {visibleLines.map((segment) => (
                 <motion.div
                   key={segment.id}
                   data-testid={`overlay-line-${segment.id}`}
-                  initial={reducedMotion ? false : { opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={reducedMotion ? { duration: 0 } : { duration: 0.16, ease: "easeOut" }}
+                  initial={reducedMotion ? false : { opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={
+                    reducedMotion ? { duration: 0 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }
+                  }
                   className="flex shrink-0 flex-col gap-0.5"
                 >
                   {segment.translated !== null ? (
                     <p
-                      className="m-0 whitespace-pre-wrap break-words font-semibold leading-snug"
+                      className="m-0 whitespace-pre-wrap break-words font-semibold leading-snug tracking-[-0.01em]"
                       style={{ fontSize: "1em", textShadow: primaryShadow }}
                     >
                       {segment.translated}
                     </p>
                   ) : (
                     <div className="flex items-center gap-1.5">
-                      <Badge variant="destructive" className="gap-1 px-1.5 py-0.5 text-[11px]">
+                      <Badge variant="destructive" className="gap-1 px-2 py-0.5 text-[11px]">
                         <TriangleAlert className="h-3 w-3" aria-hidden="true" />
                         翻译失败
                       </Badge>
@@ -234,7 +237,7 @@ export function OverlayCard({
                   )}
                   {settings.showOriginal || segment.translated === null ? (
                     <p
-                      className="m-0 whitespace-pre-wrap break-words font-normal leading-snug text-muted-foreground"
+                      className="m-0 whitespace-pre-wrap break-words font-normal leading-snug text-ink-muted"
                       style={{ fontSize: "0.78em", textShadow: secondaryShadow }}
                     >
                       {segment.original}

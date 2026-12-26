@@ -30,7 +30,7 @@ export interface SourceControlProps {
   className?: string;
 }
 
-/** 实时页工具栏内的音频来源与输入设备选择器。 */
+/** 音频来源分段开关 + 输入设备下拉 + 运行中提示。 */
 export function SourceControl({
   audio,
   devices,
@@ -98,7 +98,7 @@ export function SourceControl({
           if (audio && value && value !== selectedId) onDeviceChange(value);
         }}
       >
-        <SelectTrigger aria-label="输入设备" className="h-8 min-w-[200px] max-w-[340px] flex-1">
+        <SelectTrigger aria-label="输入设备" className="min-w-[200px] max-w-[340px] flex-1">
           <SelectValue placeholder={placeholder}>{selectedDevice?.name}</SelectValue>
         </SelectTrigger>
         <SelectContent>
@@ -112,7 +112,7 @@ export function SourceControl({
       </Select>
 
       {disabledHint ? (
-        <span className="truncate text-[11px] text-muted-foreground/80">{disabledHint}</span>
+        <span className="truncate text-[11px] text-ink-faint">{disabledHint}</span>
       ) : null}
     </div>
   );

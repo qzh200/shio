@@ -1,27 +1,22 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Download, LoaderCircle, RefreshCw, TriangleAlert } from "lucide-react";
+import { Check, Download, HardDrive, LoaderCircle, RefreshCw, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { onModelDownload, type UnlistenFn } from "@/lib/api/events";
 import { downloadWhisperModel, listWhisperModels } from "@/lib/api/providers";
+import { formatBytes } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { ModelDownloadPayload, WhisperModelStatus } from "@/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  const exponent = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
-  return `${(bytes / 1024 ** exponent).toFixed(exponent === 0 ? 0 : 1)} ${units[exponent]}`;
-}
-
 export interface ModelManagerProps {
   className?: string;
 }
 
+/** 本地 Whisper 模型列表：下载、进度与错误提示。 */
 export function ModelManager({ className }: ModelManagerProps) {
   const modelsQuery = useQuery({
     queryKey: ["whisper-models"],
@@ -83,7 +78,7 @@ export function ModelManager({ className }: ModelManagerProps) {
 
   if (modelsQuery.isLoading) {
     return (
-      <div className={cn("flex items-center gap-2 text-[13px] text-muted-foreground", className)}>
+      <div className={cn("flex items-center gap-2 text-[13px] text-ink-muted", className)}>
         <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
         正在读取模型列表…
       </div>
@@ -94,7 +89,7 @@ export function ModelManager({ className }: ModelManagerProps) {
     return (
       <div
         className={cn(
-          "flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/[0.06] px-3 py-2.5 text-[13px]",
+          "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/25 bg-destructive/[0.07] px-3.5 py-3 text-[13px]",
           className,
         )}
       >
@@ -134,27 +129,40 @@ export function ModelManager({ className }: ModelManagerProps) {
             <li
               key={model.id}
               aria-label={model.label}
-              className="rounded-md border border-border bg-background px-3 py-2"
+              className="rounded-xl border border-line bg-[var(--surface-2)]/70 px-3.5 py-3"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[13px] font-medium text-foreground">{model.label}</span>
-                    {model.downloaded ? (
-                      <Badge variant="success">
-                        <Check className="h-3 w-3" aria-hidden="true" />
-                        已下载
-                      </Badge>
-                    ) : null}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span
+                    className={cn(
+                      "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border",
+                      model.downloaded
+                        ? "border-primary/30 bg-accent-soft text-primary"
+                        : "border-line bg-[var(--surface-1)] text-ink-faint",
+                    )}
+                  >
+                    <HardDrive className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13px] font-medium text-ink">{model.label}</span>
+                      {model.downloaded ? (
+                        <Badge variant="success">
+                          <Check className="h-3 w-3" aria-hidden="true" />
+                          已下载
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <p className="break-all text-[11px] leading-relaxed text-ink-faint">
+                      {model.downloaded ? `已保存：${model.path}` : "尚未下载"}
+                    </p>
                   </div>
-                  <p className="break-all text-[11px] text-muted-foreground/80">
-                    {model.downloaded ? `已保存：${model.path}` : "尚未下载"}
-                  </p>
                 </div>
                 {model.downloaded ? null : (
                   <Button
                     size="sm"
                     variant="outline"
+                    className="rounded-lg"
                     aria-label={`下载 ${model.label}`}
                     disabled={downloading !== null}
                     aria-busy={active}
@@ -170,9 +178,9 @@ export function ModelManager({ className }: ModelManagerProps) {
                 )}
               </div>
               {active ? (
-                <div className="mt-2 flex flex-col gap-1.5">
+                <div className="mt-3 flex flex-col gap-1.5">
                   <Progress value={percent} aria-label={`${model.label} 下载进度`} />
-                  <p className="font-mono text-xs text-muted-foreground">
+                  <p className="font-mono text-[11px] tabular-nums text-ink-muted">
                     {progress && progress.total > 0
                       ? `${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`
                       : progress

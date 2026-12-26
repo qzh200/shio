@@ -25,7 +25,7 @@ export function OverlayApp() {
   return (
     <div
       data-testid="overlay-root"
-      className="h-full w-full p-1.5"
+      className="h-full w-full p-2"
       style={{ background: "transparent" }}
     >
       <OverlayCard

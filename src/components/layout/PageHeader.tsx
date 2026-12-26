@@ -8,22 +8,22 @@ export interface PageHeaderProps {
   className?: string;
 }
 
-/** 页面顶栏：紧凑标题 + 描述，操作固定右侧，下方发丝边框与工作区分隔。 */
+/** 页面标题区：大号标题 + 说明，操作固定在右侧。 */
 export function PageHeader({ title, description, actions, className }: PageHeaderProps) {
   return (
     <header
       className={cn(
-        "flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--background)] px-5 py-2.5",
+        "flex shrink-0 flex-wrap items-end justify-between gap-x-4 gap-y-2 px-6 pb-4 pt-4",
         className,
       )}
     >
       <div className="min-w-0">
-        <h1 className="text-sm font-semibold leading-5 tracking-tight text-foreground">{title}</h1>
+        <h1 className="text-[20px] font-semibold leading-7 tracking-tight text-ink">{title}</h1>
         {description ? (
-          <p className="mt-0.5 text-xs leading-4 text-muted-foreground">{description}</p>
+          <p className="mt-1 max-w-xl text-[12.5px] leading-5 text-ink-muted">{description}</p>
         ) : null}
       </div>
-      {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
+      {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </header>
   );
 }

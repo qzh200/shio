@@ -51,6 +51,22 @@ export default {
         border: "hsl(var(--border) / <alpha-value>)",
         input: "hsl(var(--input) / <alpha-value>)",
         ring: "hsl(var(--ring) / <alpha-value>)",
+        line: "var(--border-subtle)",
+        "line-strong": "var(--border-strong)",
+        surface: {
+          1: "var(--surface-1)",
+          2: "var(--surface-2)",
+          3: "var(--surface-3)",
+          glass: "var(--surface-glass)",
+        },
+        ink: {
+          DEFAULT: "var(--text-strong)",
+          muted: "var(--text-muted)",
+          faint: "var(--text-faint)",
+        },
+        "accent-soft": "var(--accent-soft)",
+        "accent-soft-strong": "var(--accent-soft-strong)",
+        rail: "var(--rail)",
       },
       borderRadius: {
         lg: "var(--radius)",
@@ -58,7 +74,9 @@ export default {
         sm: "calc(var(--radius) - 4px)",
       },
       boxShadow: {
-        panel: "0 1px 2px rgb(15 23 42 / 0.05)",
+        panel: "var(--panel-shadow)",
+        lift: "0 12px 32px -16px rgba(0, 0, 0, 0.55)",
+        accent: "0 10px 28px -10px var(--accent-glow)",
       },
       fontFamily: {
         sans: [
@@ -69,7 +87,7 @@ export default {
           "system-ui",
           "sans-serif",
         ],
-        mono: ["ui-monospace", "Cascadia Code", "Consolas", "monospace"],
+        mono: ["Cascadia Code", "Cascadia Mono", "ui-monospace", "Consolas", "monospace"],
       },
     },
   },

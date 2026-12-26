@@ -19,12 +19,12 @@ interface SwitchRowProps {
 
 function SwitchRow({ id, label, description, checked, onCheckedChange }: SwitchRowProps) {
   return (
-    <div className="flex items-start justify-between gap-3 rounded-md border border-border bg-background px-3 py-2.5">
+    <div className="flex items-start justify-between gap-3 rounded-xl border border-line bg-[var(--surface-2)]/70 px-3.5 py-3">
       <div className="min-w-0 space-y-1">
-        <Label htmlFor={id} className="text-foreground">
+        <Label htmlFor={id} className="text-ink">
           {label}
         </Label>
-        <p className="text-[11px] leading-relaxed text-muted-foreground/80">{description}</p>
+        <p className="text-[11px] leading-relaxed text-ink-faint">{description}</p>
       </div>
       <Switch id={id} aria-label={label} checked={checked} onCheckedChange={onCheckedChange} />
     </div>
@@ -53,7 +53,7 @@ export function OverlaySection({ value, onChange }: OverlaySectionProps) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="panel-inset grid gap-x-8 gap-y-5 p-4 sm:grid-cols-2 lg:grid-cols-3">
         <SliderField
           label="不透明度"
           value={value.opacity}
@@ -108,7 +108,7 @@ export function OverlaySection({ value, onChange }: OverlaySectionProps) {
         />
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
+      <div className="flex flex-wrap items-center gap-3 border-t border-line pt-4">
         <Button
           variant="outline"
           onClick={() => void handleToggle()}
@@ -122,7 +122,7 @@ export function OverlaySection({ value, onChange }: OverlaySectionProps) {
           )}
           显示/隐藏悬浮窗
         </Button>
-        <span className="text-xs text-muted-foreground">
+        <span className="text-[11.5px] text-ink-faint">
           保存后悬浮窗外观立即生效；切换按钮直接显示或隐藏悬浮窗。
         </span>
       </div>

@@ -15,11 +15,14 @@ export function Progress({ className, value = 0, ...props }: ProgressProps) {
       aria-valuemax={100}
       aria-valuenow={Math.round(percent)}
       data-state={percent >= 100 ? "complete" : "loading"}
-      className={cn("relative h-1 w-full overflow-hidden rounded-full bg-foreground/10", className)}
+      className={cn(
+        "relative h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]",
+        className,
+      )}
       {...props}
     >
       <div
-        className="h-full rounded-full bg-primary transition-[width] duration-300 ease-out"
+        className="h-full rounded-full bg-gradient-to-r from-primary/75 to-primary transition-[width] duration-300 ease-out"
         style={{ width: `${percent}%` }}
       />
     </div>

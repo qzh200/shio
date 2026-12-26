@@ -38,11 +38,8 @@ export function GeneralSection({ value, onChange }: GeneralSectionProps) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-col gap-1.5">
-        <span
-          id="settings-theme-label"
-          className="text-xs font-medium text-muted-foreground"
-        >
+      <div className="panel-inset flex flex-col gap-2 p-4">
+        <span id="settings-theme-label" className="text-xs font-medium text-ink-muted">
           外观主题
         </span>
         <div
@@ -69,15 +66,15 @@ export function GeneralSection({ value, onChange }: GeneralSectionProps) {
             );
           })}
         </div>
-        <p className="text-xs leading-relaxed text-muted-foreground">
+        <p className="text-[11.5px] leading-relaxed text-ink-faint">
           保存后立即切换主窗口与悬浮窗主题。
         </p>
       </div>
 
-      <div className="flex flex-col gap-2 border-t border-border pt-4">
-        <span className="text-xs font-medium text-muted-foreground">应用信息</span>
+      <div className="flex flex-col gap-2.5 border-t border-line pt-4">
+        <span className="text-xs font-medium text-ink-muted">应用信息</span>
         {infoQuery.isLoading ? (
-          <p className="flex items-center gap-2 text-[13px] text-muted-foreground">
+          <p className="flex items-center gap-2 text-[13px] text-ink-muted">
             <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
             正在读取应用信息…
           </p>
@@ -97,11 +94,11 @@ export function GeneralSection({ value, onChange }: GeneralSectionProps) {
             </Button>
           </div>
         ) : info ? (
-          <dl className="grid gap-x-6 gap-y-2 text-[13px] sm:grid-cols-[auto_minmax(0,1fr)]">
-            <dt className="text-muted-foreground">版本</dt>
-            <dd className="font-mono text-foreground">v{info.version}</dd>
-            <dt className="text-muted-foreground">数据目录</dt>
-            <dd className="break-all font-mono text-xs leading-relaxed text-foreground">
+          <dl className="panel-inset grid gap-x-6 gap-y-3 p-4 text-[13px] sm:grid-cols-[auto_minmax(0,1fr)]">
+            <dt className="text-ink-faint">版本</dt>
+            <dd className="font-mono text-ink">v{info.version}</dd>
+            <dt className="text-ink-faint">数据目录</dt>
+            <dd className="break-all font-mono text-xs leading-relaxed text-ink">
               {info.dataDir}
             </dd>
           </dl>

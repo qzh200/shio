@@ -8,65 +8,12 @@ import {
 import { Toaster } from "sonner";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { onSettingsChanged, type UnlistenFn } from "@/lib/api/events";
-import { appInfo } from "@/lib/api/session";
 import { getSettings } from "@/lib/api/settings";
 import { useTheme, type ResolvedTheme } from "@/lib/theme";
 import type { ThemeMode } from "@/types";
-import { AppSidebar, type PageKey } from "@/components/layout/AppSidebar";
-import { StatusBar } from "@/components/layout/StatusBar";
+import { AppShell } from "@/components/layout/AppShell";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { HistoryPage } from "@/features/history/HistoryPage";
 import { OverlayApp } from "@/features/overlay/OverlayApp";
-import { LivePage } from "@/features/live/LivePage";
-import { PipelineProvider } from "@/features/live/usePipeline";
-import { SettingsPage } from "@/features/settings/SettingsPage";
-
-const SHORTCUT_PAGES: Record<string, PageKey> = {
-  "1": "live",
-  "2": "history",
-  "3": "settings",
-};
-
-function MainShell() {
-  const [page, setPage] = useState<PageKey>("live");
-  const { data: info } = useQuery({
-    queryKey: ["app-info"],
-    queryFn: appInfo,
-    staleTime: Infinity,
-  });
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
-      const next = SHORTCUT_PAGES[event.key];
-      if (!next) return;
-      event.preventDefault();
-      setPage(next);
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
-
-  return (
-    <PipelineProvider>
-      <div className="flex h-full w-full bg-[var(--app-bg)] text-foreground">
-        <AppSidebar active={page} onNavigate={setPage} version={info?.version} />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <main className="min-h-0 flex-1 overflow-hidden">
-            {page === "live" ? (
-              <LivePage />
-            ) : page === "settings" ? (
-              <SettingsPage />
-            ) : (
-              <HistoryPage />
-            )}
-          </main>
-          <StatusBar />
-        </div>
-      </div>
-    </PipelineProvider>
-  );
-}
 
 function AppContent() {
   const windowLabel = getCurrentWindow().label;
@@ -112,8 +59,19 @@ function AppContent() {
 
   return (
     <>
-      <MainShell />
-      <Toaster theme={resolvedTheme} position="bottom-right" richColors closeButton />
+      <AppShell />
+      <Toaster
+        theme={resolvedTheme}
+        position="bottom-right"
+        richColors
+        closeButton
+        toastOptions={{
+          classNames: {
+            toast:
+              "!rounded-xl !border !border-[var(--border-strong)] !shadow-lift !font-sans",
+          },
+        }}
+      />
     </>
   );
 }
@@ -134,7 +92,7 @@ export default function App() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <TooltipProvider delayDuration={200}>
+      <TooltipProvider delayDuration={180} skipDelayDuration={80}>
         <AppContent />
       </TooltipProvider>
     </QueryClientProvider>

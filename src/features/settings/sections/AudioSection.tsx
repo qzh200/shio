@@ -52,12 +52,9 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="flex flex-col gap-1.5">
-          <span
-            id="settings-audio-source-label"
-            className="text-xs font-medium text-muted-foreground"
-          >
+      <div className="panel-inset grid gap-4 p-4 sm:grid-cols-2">
+        <div className="flex flex-col gap-2">
+          <span id="settings-audio-source-label" className="text-xs font-medium text-ink-muted">
             音频来源
           </span>
           <div
@@ -88,10 +85,8 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
           </div>
         </div>
 
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="settings-audio-device" className="text-xs text-muted-foreground">
-            输入设备
-          </Label>
+        <div className="flex flex-col gap-2">
+          <Label htmlFor="settings-audio-device">输入设备</Label>
           <Select
             value={selectedDeviceValue}
             disabled={deviceSelectDisabled}
@@ -119,17 +114,17 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
             </SelectContent>
           </Select>
           {devicesQuery.isLoading ? (
-            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <p className="flex items-center gap-1.5 text-[11.5px] text-ink-faint">
               <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />
               正在读取音频设备…
             </p>
           ) : devicesQuery.isError ? (
-            <div className="flex flex-wrap items-center gap-2 text-xs text-destructive-text">
+            <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-destructive-text">
               <span>读取音频设备失败：{toErrorMessage(devicesQuery.error)}</span>
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-6 px-2 text-xs"
+                className="h-6 px-2 text-[11px]"
                 onClick={() => void devicesQuery.refetch()}
               >
                 <RefreshCw aria-hidden="true" />
@@ -137,14 +132,12 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
               </Button>
             </div>
           ) : devices.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              未检测到可用设备，将使用系统默认设备。
-            </p>
+            <p className="text-[11.5px] text-ink-faint">未检测到可用设备，将使用系统默认设备。</p>
           ) : null}
         </div>
       </div>
 
-      <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+      <div className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
         <SliderField
           label="静音判定时长"
           value={value.silenceMs}

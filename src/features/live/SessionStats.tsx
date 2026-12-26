@@ -1,3 +1,4 @@
+import { formatElapsed } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export interface SessionStatsProps {
@@ -11,13 +12,7 @@ export interface SessionStatsProps {
   className?: string;
 }
 
-function formatElapsed(totalSeconds: number): string {
-  const safe = Math.max(0, Math.floor(totalSeconds));
-  const minutes = Math.floor(safe / 60);
-  const seconds = safe % 60;
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-}
-
+/** 会话统计三宫格：大号等宽数字，单位弱化，供实时页与侧栏复用。 */
 export function SessionStats({
   segmentCount,
   averageLatency,
@@ -26,43 +21,50 @@ export function SessionStats({
   className,
 }: SessionStatsProps) {
   return (
-    <div className={cn("flex flex-col gap-2", className)}>
-      <div className="flex items-baseline justify-between gap-2">
-        <h2 className="text-xs font-medium text-muted-foreground">会话统计</h2>
-        <span className="text-[11px] text-muted-foreground/70">
-          {running ? "进行中" : "未开始"}
-        </span>
+    <dl className={cn("grid grid-cols-3 gap-2", className)}>
+      <div
+        data-testid="stat-segments"
+        className="min-w-0 rounded-xl border border-line bg-[var(--surface-2)]/80 px-3 py-2.5"
+      >
+        <dt className="text-[11px] font-medium text-ink-faint">字幕段数</dt>
+        <dd className="mt-1 whitespace-nowrap font-mono text-[20px] font-semibold leading-6 tracking-tight text-ink">
+          {segmentCount}
+        </dd>
       </div>
-
-      <dl className="flex flex-col">
-        <div
-          data-testid="stat-segments"
-          className="flex items-center justify-between gap-3 border-b border-border/60 py-2"
-        >
-          <dt className="text-xs text-muted-foreground">字幕段数</dt>
-          <dd className="font-mono text-[13px] font-medium tabular-nums text-foreground">
-            {segmentCount}
-          </dd>
-        </div>
-        <div
-          data-testid="stat-latency"
-          className="flex items-center justify-between gap-3 border-b border-border/60 py-2"
-        >
-          <dt className="text-xs text-muted-foreground">平均延迟</dt>
-          <dd className="font-mono text-[13px] font-medium tabular-nums text-foreground">
-            {averageLatency === null ? "—" : `${averageLatency} ms`}
-          </dd>
-        </div>
-        <div
-          data-testid="stat-duration"
-          className="flex items-center justify-between gap-3 py-2"
-        >
-          <dt className="text-xs text-muted-foreground">会话时长</dt>
-          <dd className="font-mono text-[13px] font-medium tabular-nums text-foreground">
-            {formatElapsed(elapsedSec)}
-          </dd>
-        </div>
-      </dl>
-    </div>
+      <div
+        data-testid="stat-latency"
+        className="min-w-0 rounded-xl border border-line bg-[var(--surface-2)]/80 px-3 py-2.5"
+      >
+        <dt className="text-[11px] font-medium text-ink-faint">平均延迟</dt>
+        <dd className="mt-1 whitespace-nowrap font-mono text-[20px] font-semibold leading-6 tracking-tight text-ink">
+          {averageLatency === null ? (
+            <span className="text-ink-faint">—</span>
+          ) : (
+            <>
+              {averageLatency}
+              {" "}
+              <span className="text-[10.5px] font-medium text-ink-faint">ms</span>
+            </>
+          )}
+        </dd>
+      </div>
+      <div
+        data-testid="stat-duration"
+        className="min-w-0 rounded-xl border border-line bg-[var(--surface-2)]/80 px-3 py-2.5"
+      >
+        <dt className="flex items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-ink-faint">
+          会话时长
+          {running ? (
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary motion-safe:animate-pulse"
+            />
+          ) : null}
+        </dt>
+        <dd className="mt-1 whitespace-nowrap font-mono text-[20px] font-semibold leading-6 tracking-tight text-ink">
+          {formatElapsed(elapsedSec)}
+        </dd>
+      </div>
+    </dl>
   );
 }

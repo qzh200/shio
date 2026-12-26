@@ -24,9 +24,9 @@ export function SliderField({
 }: SliderFieldProps) {
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-baseline justify-between gap-3">
+      <div className="flex items-center justify-between gap-3">
         <Label>{label}</Label>
-        <span className="font-mono text-[11px] tabular-nums text-muted-foreground/80">
+        <span className="rounded-md bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink-muted">
           {formatValue(value)}
         </span>
       </div>
@@ -40,7 +40,7 @@ export function SliderField({
           if (next.length > 0 && next[0] !== value) onChange(next[0]);
         }}
       />
-      {hint ? <p className="text-[11px] leading-relaxed text-muted-foreground/75">{hint}</p> : null}
+      {hint ? <p className="text-[11px] leading-relaxed text-ink-faint">{hint}</p> : null}
     </div>
   );
 }

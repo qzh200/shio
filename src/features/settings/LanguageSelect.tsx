@@ -38,11 +38,7 @@ export function LanguageSelect({
 
   return (
     <Select value={value} onValueChange={onChange} disabled={disabled}>
-      <SelectTrigger
-        id={id}
-        aria-label={ariaLabel}
-        className={cn("w-full", className)}
-      >
+      <SelectTrigger id={id} aria-label={ariaLabel} className={cn("w-full", className)}>
         <SelectValue placeholder="选择语言" />
       </SelectTrigger>
       <SelectContent>
