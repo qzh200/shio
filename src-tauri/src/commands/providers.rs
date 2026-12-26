@@ -20,10 +20,9 @@ use crate::providers::expand_tilde;
 use crate::providers::whisper_models::{self, WhisperModelStatus};
 use crate::state::AppState;
 
-const DOWNLOAD_PROVIDER: &str = "whisper_download";
+use super::settings::persist_settings;
 
-/// 本地模型文件视为可用所需的最小字节数（1 MiB）。
-const MIN_MODEL_BYTES: u64 = 1_048_576;
+const DOWNLOAD_PROVIDER: &str = "whisper_download";
 
 /// 单个引擎（识别或翻译）的就绪状态。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -206,9 +205,20 @@ pub async fn download_whisper_model(
                 let _ = tokio::fs::remove_file(&part_path).await;
                 return Err(download_error(format!("保存模型文件失败：{err}")));
             }
+            let final_path_str = final_path.to_string_lossy().into_owned();
+            // 当前生效的模型不可用（例如默认 base 尚未下载）时，自动把刚下载的模型设为当前，
+            // 避免下载完成后仍然提示「缺少本地 Whisper 模型」。
+            let active_path = expand_tilde(&state.settings.read().unwrap().asr.local.model_path);
+            if !whisper_models::is_usable_model_file(&active_path) {
+                let mut next = state.settings.read().unwrap().clone();
+                next.asr.local.model_path = final_path_str.clone();
+                if let Err(err) = persist_settings(&app, state.inner(), next) {
+                    log::warn!("自动切换当前 Whisper 模型失败：{err}");
+                }
+            }
             let done_total = if total == 0 { downloaded } else { total };
             emit_progress(&app, &name, downloaded, done_total, true);
-            Ok(final_path.to_string_lossy().into_owned())
+            Ok(final_path_str)
         }
         Err(err) => {
             let _ = tokio::fs::remove_file(&part_path).await;
@@ -280,9 +290,7 @@ pub(crate) fn evaluate_readiness(settings: &Settings) -> EngineReadiness {
     let asr = match settings.asr.provider {
         AsrProviderKind::WhisperLocal => {
             let path = expand_tilde(&settings.asr.local.model_path);
-            let ready = std::fs::metadata(&path)
-                .map(|meta| meta.is_file() && meta.len() >= MIN_MODEL_BYTES)
-                .unwrap_or(false);
+            let ready = whisper_models::is_usable_model_file(&path);
             readiness_item(
                 ready,
                 "本地 Whisper 模型已就绪",
@@ -379,6 +387,7 @@ fn open_in_file_manager(path: &Path) -> AppResult<()> {
 mod tests {
     use super::*;
     use crate::domain::settings::{AsrProviderKind, TranslationProviderKind};
+    use crate::providers::whisper_models::MIN_MODEL_BYTES;
 
     fn model_file(dir: &tempfile::TempDir, len: usize) -> PathBuf {
         let path = dir.path().join("ggml-base.bin");

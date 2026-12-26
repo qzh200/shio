@@ -6,9 +6,7 @@ mod wasapi_capture;
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(not(windows))]
-use crate::domain::error::AppError;
-use crate::domain::error::AppResult;
+use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::AudioSourceKind;
 
 /// 音频输入设备信息（回环对应渲染设备，麦克风对应采集设备）。
@@ -29,10 +27,19 @@ pub trait AudioSource: Send {
 }
 
 /// 枚举当前可用的音频设备。
+///
+/// Windows 上放在独立线程里以干净的 MTA 公寓执行：Tauri 同步命令运行在主线程，
+/// 而主线程已被 WebView2/tao 初始化为 STA，直接初始化 MTA 会返回
+/// `RPC_E_CHANGED_MODE (0x80010106)`。
 pub fn list_devices(kind: AudioSourceKind) -> AppResult<Vec<AudioDeviceInfo>> {
     #[cfg(windows)]
     {
-        wasapi_capture::list_wasapi_devices(kind)
+        std::thread::Builder::new()
+            .name("shio-audio-enum".into())
+            .spawn(move || wasapi_capture::list_wasapi_devices(kind))
+            .map_err(|err| AppError::Audio(format!("无法启动音频设备枚举线程：{err}")))?
+            .join()
+            .map_err(|_| AppError::Audio("音频设备枚举线程异常终止".into()))?
     }
     #[cfg(not(windows))]
     {
@@ -86,6 +93,19 @@ mod tests {
         if !mic.is_empty() {
             assert!(mic.iter().any(|d| d.is_default));
         }
+    }
+
+    /// 复现 Tauri 主线程场景：线程已初始化为 STA 时，设备枚举不能因 COM 模式冲突失败。
+    #[cfg(windows)]
+    #[test]
+    fn list_devices_succeeds_after_thread_initialized_as_sta() {
+        wasapi::initialize_sta()
+            .ok()
+            .map_err(|err| format!("initialize_sta 失败：{err}"))
+            .unwrap();
+        let result = list_devices(AudioSourceKind::Loopback);
+        assert!(result.is_ok(), "STA 线程上枚举设备失败：{result:?}");
+        assert!(list_devices(AudioSourceKind::Microphone).is_ok());
     }
 
     #[cfg(windows)]

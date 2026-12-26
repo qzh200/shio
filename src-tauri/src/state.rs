@@ -9,6 +9,8 @@ use crate::audio;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::Settings;
 use crate::pipeline::{EventSink, PipelineService, ProviderFactory, SourceFactory};
+use crate::providers::expand_tilde;
+use crate::providers::whisper_models;
 use crate::shortcuts::ShortcutRegistration;
 use crate::storage::history_store::{HistoryStore, SqliteHistoryStore};
 use crate::storage::secrets::{self, MemorySecretStore, SecretStore};
@@ -47,7 +49,20 @@ impl AppState {
         let settings_store = SettingsStore::new(data_dir.join("settings.json"));
         let mut settings = settings_store.load();
         let hydration = secrets::hydrate(&mut settings, secrets.as_ref());
-        if hydration.needs_rewrite {
+        let mut needs_rewrite = hydration.needs_rewrite;
+        // 遗留数据修复：配置的模型不存在（如默认 base）但目录里恰好有一个已下载模型时自动切换。
+        let active_model = expand_tilde(&settings.asr.local.model_path);
+        if let Some(replacement) =
+            whisper_models::find_replacement_model(&data_dir.join("models"), &active_model)
+        {
+            log::info!(
+                "当前配置的 Whisper 模型不可用，自动切换到已下载模型：{}",
+                replacement.display()
+            );
+            settings.asr.local.model_path = replacement.to_string_lossy().into_owned();
+            needs_rewrite = true;
+        }
+        if needs_rewrite {
             if let Err(err) = settings_store.save(&secrets::redact(&settings)) {
                 log::warn!("回写脱敏设置文件失败：{err}");
             }
@@ -139,6 +154,34 @@ mod tests {
         let session_id = state.history.create_session("en", "ja").unwrap();
         assert_eq!(state.history.list_sessions().unwrap()[0].id, session_id);
         assert!(!state.quitting.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn initialize_auto_selects_single_downloaded_model_when_active_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let mut saved = Settings::default();
+        let missing = dir.path().join("missing.bin");
+        saved.asr.local.model_path = missing.to_string_lossy().into_owned();
+        store.save(&saved).unwrap();
+
+        let models = dir.path().join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        let tiny = models.join("ggml-tiny.bin");
+        std::fs::File::create(&tiny)
+            .unwrap()
+            .set_len(whisper_models::MIN_MODEL_BYTES)
+            .unwrap();
+
+        let sink: EventSink = Arc::new(|_| {});
+        let state = AppState::initialize(dir.path().to_path_buf(), sink).unwrap();
+        let expected = tiny.to_string_lossy().into_owned();
+        assert_eq!(
+            state.settings.read().unwrap().asr.local.model_path,
+            expected
+        );
+        // 自动切换结果需要落盘，重启后保持一致。
+        assert_eq!(store.load().asr.local.model_path, expected);
     }
 
     #[test]

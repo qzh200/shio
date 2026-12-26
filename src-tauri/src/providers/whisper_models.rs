@@ -92,6 +92,33 @@ pub fn default_model_path(models_dir: &Path) -> PathBuf {
     models_dir.join("ggml-base.bin")
 }
 
+/// 本地模型文件视为可用所需的最小字节数（1 MiB）。
+pub const MIN_MODEL_BYTES: u64 = 1_048_576;
+
+/// 路径是否为可用的模型文件（存在、为普通文件且不小于 `MIN_MODEL_BYTES`）。
+pub fn is_usable_model_file(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|meta| meta.is_file() && meta.len() >= MIN_MODEL_BYTES)
+        .unwrap_or(false)
+}
+
+/// 当前配置的模型不可用时，若 `models_dir` 里恰好只有一个已下载的可用模型，返回它的路径。
+/// 没有或多个可用模型时返回 `None`，交给用户手动选择。
+pub fn find_replacement_model(models_dir: &Path, active_path: &Path) -> Option<PathBuf> {
+    if is_usable_model_file(active_path) {
+        return None;
+    }
+    let mut candidates = WHISPER_MODELS
+        .iter()
+        .map(|spec| models_dir.join(spec.file))
+        .filter(|path| is_usable_model_file(path));
+    let first = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    Some(first)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +158,33 @@ mod tests {
             default_model_path(dir.path()),
             dir.path().join("ggml-base.bin")
         );
+    }
+
+    #[test]
+    fn replacement_model_requires_missing_active_and_single_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let active = dir.path().join("ggml-base.bin");
+        // 没有任何已下载模型：无可替代项。
+        assert_eq!(find_replacement_model(dir.path(), &active), None);
+
+        let tiny = dir.path().join("ggml-tiny.bin");
+        let file = std::fs::File::create(&tiny).unwrap();
+        file.set_len(MIN_MODEL_BYTES).unwrap();
+        let expected = dir.path().join("ggml-tiny.bin");
+        assert_eq!(find_replacement_model(dir.path(), &active), Some(expected));
+
+        // 当前模型已可用时不切换。
+        let active_usable = dir.path().join("active.bin");
+        let file = std::fs::File::create(&active_usable).unwrap();
+        file.set_len(MIN_MODEL_BYTES).unwrap();
+        assert_eq!(find_replacement_model(dir.path(), &active_usable), None);
+
+        // 存在多个可用模型时不擅自替用户选择。
+        let base = dir.path().join("ggml-base.bin");
+        let file = std::fs::File::create(&base).unwrap();
+        file.set_len(MIN_MODEL_BYTES).unwrap();
+        let missing = dir.path().join("missing.bin");
+        assert_eq!(find_replacement_model(dir.path(), &missing), None);
     }
 
     #[test]
