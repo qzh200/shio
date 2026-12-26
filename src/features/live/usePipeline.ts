@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   onAudioLevel,
   onPipelineError,
@@ -9,7 +18,7 @@ import {
 import { getPipelineState, startSession, stopSession } from "@/lib/api/session";
 import type { PipelineErrorPayload, PipelineState, SubtitleSegment } from "@/types";
 
-/** 字幕流最多保留的条目数；超出时丢弃最早的条目。 */
+/** 字幕流最多保留的条目数；超出时丢弃最早的条目。会话统计不受此上限影响。 */
 const MAX_SUBTITLES = 200;
 
 const IDLE_STATE: PipelineState = {
@@ -30,18 +39,30 @@ export interface UsePipelineResult {
   /** 最近一次音频电平 rms，范围 0..1。 */
   level: number;
   error: PipelineErrorPayload | null;
+  /** 当前会话累计字幕段数（不受 200 条字幕流上限影响）。 */
+  segmentCount: number;
+  /** 当前会话全部字幕的平均延迟（毫秒），无字幕时为 null。 */
+  averageLatency: number | null;
   start: () => Promise<void>;
   stop: () => Promise<void>;
   clearError: () => void;
 }
 
+interface SessionTotals {
+  segmentCount: number;
+  totalLatencyMs: number;
+}
+
+const EMPTY_TOTALS: SessionTotals = { segmentCount: 0, totalLatencyMs: 0 };
+
 /**
  * 实时翻译管线的前端状态：订阅 `subtitle` / `pipeline-state` / `pipeline-error` /
  * `audio-level` 事件，并提供开始/停止动作。事件处理只依赖函数式更新，避免闭包过期。
  */
-export function usePipeline(): UsePipelineResult {
+function usePipelineState(): UsePipelineResult {
   const [state, setState] = useState<PipelineState>(IDLE_STATE);
   const [subtitles, setSubtitles] = useState<SubtitleSegment[]>([]);
+  const [totals, setTotals] = useState<SessionTotals>(EMPTY_TOTALS);
   const [level, setLevel] = useState(0);
   const [error, setError] = useState<PipelineErrorPayload | null>(null);
   const receivedStateRef = useRef(false);
@@ -67,6 +88,11 @@ export function usePipeline(): UsePipelineResult {
           const next = [...prev, segment];
           return next.length > MAX_SUBTITLES ? next.slice(next.length - MAX_SUBTITLES) : next;
         });
+        // 统计在切片前累计，避免超过上限后段数与平均延迟被截断。
+        setTotals((prev) => ({
+          segmentCount: prev.segmentCount + 1,
+          totalLatencyMs: prev.totalLatencyMs + segment.latencyMs,
+        }));
       }),
     );
     register(
@@ -113,6 +139,7 @@ export function usePipeline(): UsePipelineResult {
     receivedStateRef.current = true;
     runningRef.current = next.running;
     setSubtitles([]);
+    setTotals(EMPTY_TOTALS);
     setLevel(0);
     setError(null);
     setState(next);
@@ -128,5 +155,41 @@ export function usePipeline(): UsePipelineResult {
 
   const clearError = useCallback(() => setError(null), []);
 
-  return { state, subtitles, level, error, start, stop, clearError };
+  return {
+    state,
+    subtitles,
+    level,
+    error,
+    segmentCount: totals.segmentCount,
+    averageLatency:
+      totals.segmentCount === 0
+        ? null
+        : Math.round(totals.totalLatencyMs / totals.segmentCount),
+    start,
+    stop,
+    clearError,
+  };
+}
+
+const PipelineContext = createContext<UsePipelineResult | null>(null);
+
+export interface PipelineProviderProps {
+  children: ReactNode;
+}
+
+/**
+ * 把管线状态提升到页面之上：切换侧栏页面时 `LivePage` 会卸载，
+ * 但会话字幕、错误与统计由该 Provider 持续持有，切回后不丢失。
+ */
+export function PipelineProvider({ children }: PipelineProviderProps) {
+  const pipeline = usePipelineState();
+  return createElement(PipelineContext.Provider, { value: pipeline }, children);
+}
+
+export function usePipeline(): UsePipelineResult {
+  const pipeline = useContext(PipelineContext);
+  if (pipeline === null) {
+    throw new Error("usePipeline 必须在 PipelineProvider 内使用");
+  }
+  return pipeline;
 }

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Gauge } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { SubtitleSegment } from "@/types";
 
 export interface SessionStatsProps {
-  subtitles: SubtitleSegment[];
+  /** 当前会话累计字幕段数（由 usePipeline 统计，不受字幕流 200 条上限影响）。 */
+  segmentCount: number;
+  /** 当前会话全部字幕的平均延迟（毫秒），无字幕时为 null。 */
+  averageLatency: number | null;
   running: boolean;
   className?: string;
 }
@@ -16,13 +18,12 @@ function formatElapsed(totalSeconds: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
-function averageLatency(subtitles: SubtitleSegment[]): number | null {
-  if (subtitles.length === 0) return null;
-  const total = subtitles.reduce((sum, item) => sum + item.latencyMs, 0);
-  return Math.round(total / subtitles.length);
-}
-
-export function SessionStats({ subtitles, running, className }: SessionStatsProps) {
+export function SessionStats({
+  segmentCount,
+  averageLatency,
+  running,
+  className,
+}: SessionStatsProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
   const wasRunningRef = useRef(false);
 
@@ -34,9 +35,6 @@ export function SessionStats({ subtitles, running, className }: SessionStatsProp
     const timer = window.setInterval(() => setElapsedSec((prev) => prev + 1), 1000);
     return () => window.clearInterval(timer);
   }, [running]);
-
-  const count = subtitles.length;
-  const avg = averageLatency(subtitles);
 
   return (
     <div className={cn("flex flex-col gap-3", className)}>
@@ -59,7 +57,7 @@ export function SessionStats({ subtitles, running, className }: SessionStatsProp
         >
           <dt className="text-[11px] text-muted-foreground">字幕段数</dt>
           <dd className="mt-1 text-lg font-semibold tabular-nums tracking-tight text-foreground">
-            {count}
+            {segmentCount}
           </dd>
         </div>
         <div
@@ -68,7 +66,7 @@ export function SessionStats({ subtitles, running, className }: SessionStatsProp
         >
           <dt className="text-[11px] text-muted-foreground">平均延迟</dt>
           <dd className="mt-1 text-lg font-semibold tabular-nums tracking-tight text-foreground">
-            {avg === null ? "—" : `${avg} ms`}
+            {averageLatency === null ? "—" : `${averageLatency} ms`}
           </dd>
         </div>
         <div

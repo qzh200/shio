@@ -42,11 +42,16 @@ export function SourceControl({
   onDeviceChange,
   className,
 }: SourceControlProps) {
-  const selectedDevice =
-    devices.find((device) => device.id === audio?.deviceId) ??
-    devices.find((device) => device.isDefault) ??
-    devices[0] ??
-    null;
+  const configuredDevice = audio?.deviceId
+    ? (devices.find((device) => device.id === audio.deviceId) ?? null)
+    : null;
+  // 已保存的设备不在当前枚举结果中（例如设备被拔出）：不静默回退到默认设备，
+  // 而是显示占位提示并允许用户从下拉列表重新选择以修复配置。
+  const missingConfiguredDevice =
+    Boolean(audio?.deviceId) && configuredDevice === null && !devicesLoading && devices.length > 0;
+  const selectedDevice = missingConfiguredDevice
+    ? null
+    : (configuredDevice ?? devices.find((device) => device.isDefault) ?? devices[0] ?? null);
   const selectedId = selectedDevice?.id ?? "";
 
   const placeholder = !audio
@@ -55,9 +60,11 @@ export function SourceControl({
       : "加载设置…"
     : devicesLoading
       ? "正在加载设备…"
-      : devices.length === 0
-        ? "未检测到可用设备"
-        : "选择设备";
+      : missingConfiguredDevice
+        ? "原设备不可用，请重新选择"
+        : devices.length === 0
+          ? "未检测到可用设备"
+          : "选择设备";
 
   const selectDisabled = disabled || !audio || devicesLoading || devices.length === 0;
   const showHint = Boolean(disabled && disabledHint);
@@ -104,6 +111,7 @@ export function SourceControl({
           value={selectedId}
           disabled={selectDisabled}
           onValueChange={(value) => {
+            // 选中项缺省时 selectedId 为空，任何有效选项都应写回设置以修复配置。
             if (audio && value && value !== selectedId) onDeviceChange(value);
           }}
         >

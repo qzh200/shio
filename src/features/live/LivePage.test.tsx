@@ -1,3 +1,4 @@
+import { useState, type ReactNode } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -15,6 +16,7 @@ import type {
   SubtitleSegment,
 } from "@/types";
 import { LivePage } from "./LivePage";
+import { PipelineProvider } from "./usePipeline";
 
 const eventMocks = vi.hoisted(() => ({
   handlers: {} as {
@@ -132,16 +134,32 @@ function cloneSettings(): Settings {
 
 let queryClient: QueryClient | undefined;
 
-function renderLivePage() {
+function renderWithProviders(ui: ReactNode) {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
   return render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <LivePage />
+        <PipelineProvider>{ui}</PipelineProvider>
       </TooltipProvider>
     </QueryClientProvider>,
+  );
+}
+
+function renderLivePage() {
+  return renderWithProviders(<LivePage />);
+}
+
+function LiveShellHarness() {
+  const [showLive, setShowLive] = useState(true);
+  return (
+    <div>
+      <button type="button" onClick={() => setShowLive((prev) => !prev)}>
+        切换页面
+      </button>
+      {showLive ? <LivePage /> : <div>设置页占位</div>}
+    </div>
   );
 }
 
@@ -364,6 +382,31 @@ test("changing device saves the selected device id", async () => {
   );
 });
 
+test("missing saved device surfaces placeholder and can be repaired from the dropdown", async () => {
+  const settings = cloneSettings();
+  settings.audio.deviceId = "spk-missing";
+  vi.mocked(getSettings).mockResolvedValue(settings);
+  renderLivePage();
+  const user = userEvent.setup();
+
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "输入设备" })).toHaveTextContent(
+      "原设备不可用，请重新选择",
+    ),
+  );
+
+  await user.click(screen.getByRole("combobox", { name: "输入设备" }));
+  const option = await screen.findByRole("option", { name: /扬声器 \(Realtek\)/ });
+  await user.click(option);
+
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  const next = vi.mocked(saveSettings).mock.calls[0][0];
+  expect(next.audio.deviceId).toBe("spk-1");
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "输入设备" })).toHaveTextContent("扬声器 (Realtek)"),
+  );
+});
+
 test("source change failure shows toast and keeps previous source", async () => {
   await renderReady();
   vi.mocked(saveSettings).mockRejectedValueOnce({ kind: "validation", message: "设置无效" });
@@ -414,6 +457,63 @@ test("keeps only the latest 200 subtitles", async () => {
   expect(within(feed).queryByText("原文 0")).not.toBeInTheDocument();
   expect(within(feed).getByText("原文 1")).toBeInTheDocument();
   expect(within(feed).getByText("原文 200")).toBeInTheDocument();
+});
+
+test("session stats keep counting beyond the 200-entry feed cap", async () => {
+  await renderReady();
+  const baseTs = new Date(2026, 11, 25, 12, 0, 0).getTime();
+
+  await act(async () => {
+    for (let index = 0; index < 300; index += 1) {
+      eventMocks.handlers.subtitle?.({
+        id: index + 1,
+        sessionId: 42,
+        tsMs: baseTs + index * 1000,
+        original: `原文 ${index}`,
+        translated: `译文 ${index}`,
+        detectedLang: "en",
+        durationMs: 500,
+        // 前 100 条 1000 ms，后 200 条 100 ms：全会话均值 400 ms，若按 200 条窗口计算仅 100 ms。
+        latencyMs: index < 100 ? 1000 : 100,
+      });
+    }
+  });
+
+  expect(screen.getByTestId("stat-segments")).toHaveTextContent("300");
+  expect(screen.getByTestId("stat-latency")).toHaveTextContent("400 ms");
+  const feed = screen.getByRole("log", { name: "字幕流" });
+  expect(within(feed).queryByText("原文 99")).not.toBeInTheDocument();
+  expect(within(feed).getByText("原文 100")).toBeInTheDocument();
+  expect(within(feed).getByText("原文 299")).toBeInTheDocument();
+});
+
+test("keeps subtitles and session totals across page switches", async () => {
+  renderWithProviders(<LiveShellHarness />);
+  const user = userEvent.setup();
+  await waitFor(() => {
+    expect(screen.getByRole("combobox", { name: "输入设备" })).toHaveTextContent("扬声器 (Realtek)");
+    expect(eventMocks.handlers.subtitle).toBeTypeOf("function");
+  });
+
+  await emitSubtitle({ id: 1, original: "page one", translated: "第一页", latencyMs: 200 });
+  await emitSubtitle({ id: 2, original: "page two", translated: "第二页", latencyMs: 400 });
+  expect(screen.getByTestId("stat-segments")).toHaveTextContent("2");
+
+  await user.click(screen.getByRole("button", { name: "切换页面" }));
+  expect(screen.getByText("设置页占位")).toBeInTheDocument();
+  expect(screen.queryByRole("log", { name: "字幕流" })).not.toBeInTheDocument();
+  expect(eventMocks.unlisten.subtitle).not.toHaveBeenCalled();
+
+  // LivePage 卸载期间事件仍由 Provider 订阅并累计。
+  await emitSubtitle({ id: 3, original: "hidden page", translated: "后台页面", latencyMs: 600 });
+  expect(eventMocks.handlers.subtitle).toBeTypeOf("function");
+
+  await user.click(screen.getByRole("button", { name: "切换页面" }));
+  expect(screen.getByTestId("stat-segments")).toHaveTextContent("3");
+  expect(screen.getByTestId("stat-latency")).toHaveTextContent("400 ms");
+  const feed = screen.getByRole("log", { name: "字幕流" });
+  expect(within(feed).getByText("page one")).toBeInTheDocument();
+  expect(within(feed).getByText("hidden page")).toBeInTheDocument();
 });
 
 test("subscribes to pipeline events on mount and unlistens on unmount", async () => {

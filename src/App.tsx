@@ -20,6 +20,7 @@ import { Sidebar, type PageKey } from "@/components/layout/Sidebar";
 import { Card } from "@/components/ui/card";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { LivePage } from "@/features/live/LivePage";
+import { PipelineProvider } from "@/features/live/usePipeline";
 
 interface PageMeta {
   title: string;
@@ -78,30 +79,32 @@ function MainShell({ themeMode }: { themeMode: ThemeMode }) {
   });
 
   return (
-    <div className="flex h-full w-full gap-4 p-4">
-      <Sidebar
-        active={page}
-        onNavigate={setPage}
-        themeMode={themeMode}
-        version={info?.version}
-      />
-      <main className="min-w-0 flex-1 overflow-hidden">
-        <div className="h-full overflow-y-auto pr-1">
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.section
-              key={page}
-              className="min-h-full"
-              initial={{ opacity: 0, scale: 0.985 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.99 }}
-              transition={{ duration: 0.18, ease: "easeOut" }}
-            >
-              {page === "live" ? <LivePage /> : <PlaceholderPage page={page} />}
-            </motion.section>
-          </AnimatePresence>
-        </div>
-      </main>
-    </div>
+    <PipelineProvider>
+      <div className="flex h-full w-full gap-4 p-4">
+        <Sidebar
+          active={page}
+          onNavigate={setPage}
+          themeMode={themeMode}
+          version={info?.version}
+        />
+        <main className="min-w-0 flex-1 overflow-hidden">
+          <div className="h-full overflow-y-auto pr-1">
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.section
+                key={page}
+                className="min-h-full"
+                initial={{ opacity: 0, scale: 0.985 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.99 }}
+                transition={{ duration: 0.18, ease: "easeOut" }}
+              >
+                {page === "live" ? <LivePage /> : <PlaceholderPage page={page} />}
+              </motion.section>
+            </AnimatePresence>
+          </div>
+        </main>
+      </div>
+    </PipelineProvider>
   );
 }
 

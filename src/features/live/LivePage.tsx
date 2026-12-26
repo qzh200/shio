@@ -97,7 +97,17 @@ function StatusPill({ state, hasError }: { state: PipelineState; hasError: boole
 export function LivePage() {
   const queryClient = useQueryClient();
   const reducedMotion = useReducedMotion() ?? false;
-  const { state, subtitles, level, error, start, stop, clearError } = usePipeline();
+  const {
+    state,
+    subtitles,
+    level,
+    error,
+    segmentCount,
+    averageLatency,
+    start,
+    stop,
+    clearError,
+  } = usePipeline();
   const [pending, setPending] = useState<"start" | "stop" | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -258,7 +268,11 @@ export function LivePage() {
             <LevelMeter level={level} active={running} />
           </Card>
           <Card className="p-5">
-            <SessionStats subtitles={subtitles} running={running} />
+            <SessionStats
+              segmentCount={segmentCount}
+              averageLatency={averageLatency}
+              running={running}
+            />
           </Card>
         </div>
 
