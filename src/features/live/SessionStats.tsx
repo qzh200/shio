@@ -46,7 +46,7 @@ export function SessionStats({
           className="rounded-xl border border-border/60 bg-foreground/5 px-3 py-2.5"
         >
           <dt className="text-[11px] text-muted-foreground">字幕段数</dt>
-          <dd className="mt-1 text-lg font-semibold tabular-nums tracking-tight text-foreground">
+          <dd className="mt-1 whitespace-nowrap text-lg font-semibold leading-7 tabular-nums tracking-tight text-foreground">
             {segmentCount}
           </dd>
         </div>
@@ -55,7 +55,7 @@ export function SessionStats({
           className="rounded-xl border border-border/60 bg-foreground/5 px-3 py-2.5"
         >
           <dt className="text-[11px] text-muted-foreground">平均延迟</dt>
-          <dd className="mt-1 text-lg font-semibold tabular-nums tracking-tight text-foreground">
+          <dd className="mt-1 whitespace-nowrap text-base font-semibold leading-7 tabular-nums tracking-tight text-foreground">
             {averageLatency === null ? "—" : `${averageLatency} ms`}
           </dd>
         </div>
@@ -64,7 +64,7 @@ export function SessionStats({
           className="rounded-xl border border-border/60 bg-foreground/5 px-3 py-2.5"
         >
           <dt className="text-[11px] text-muted-foreground">会话时长</dt>
-          <dd className="mt-1 font-mono text-lg font-semibold tabular-nums tracking-tight text-foreground">
+          <dd className="mt-1 whitespace-nowrap font-mono text-lg font-semibold leading-7 tabular-nums tracking-tight text-foreground">
             {formatElapsed(elapsedSec)}
           </dd>
         </div>

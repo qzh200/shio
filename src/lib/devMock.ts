@@ -125,7 +125,7 @@ const SAMPLE_SEGMENTS: Record<number, SubtitleSegment[]> = {
     {
       id: 12,
       sessionId: 2,
-      tsMs: 1200,
+      tsMs: Date.parse("2026-12-25T14:02:00.000Z") + 1200,
       original: "Good morning everyone, thanks for joining the call.",
       translated: "大家早上好，感谢参加这次电话会议。",
       detectedLang: "en",
@@ -135,7 +135,7 @@ const SAMPLE_SEGMENTS: Record<number, SubtitleSegment[]> = {
     {
       id: 13,
       sessionId: 2,
-      tsMs: 6400,
+      tsMs: Date.parse("2026-12-25T14:02:00.000Z") + 6400,
       original: "Today we are going to walk through the new real-time translation pipeline.",
       translated: "今天我们将一起了解新的实时翻译管线。",
       detectedLang: "en",
@@ -145,7 +145,7 @@ const SAMPLE_SEGMENTS: Record<number, SubtitleSegment[]> = {
     {
       id: 14,
       sessionId: 2,
-      tsMs: 12800,
+      tsMs: Date.parse("2026-12-25T14:02:00.000Z") + 12800,
       original: "Let us know if anything is unclear.",
       translated: null,
       detectedLang: "en",
@@ -157,7 +157,7 @@ const SAMPLE_SEGMENTS: Record<number, SubtitleSegment[]> = {
     {
       id: 21,
       sessionId: 1,
-      tsMs: 900,
+      tsMs: Date.parse("2026-12-24T09:30:00.000Z") + 900,
       original: "今日は新しい機能について説明します。",
       translated: "今天我来介绍一下新功能。",
       detectedLang: "ja",
@@ -167,7 +167,7 @@ const SAMPLE_SEGMENTS: Record<number, SubtitleSegment[]> = {
     {
       id: 22,
       sessionId: 1,
-      tsMs: 5200,
+      tsMs: Date.parse("2026-12-24T09:30:00.000Z") + 5200,
       original: "まずは音声の入力を確認しましょう。",
       translated: "首先确认一下音频输入。",
       detectedLang: "ja",
@@ -259,7 +259,6 @@ let nextSubtitleId = 100;
 let settings: Settings = clone(MOCK_DEFAULT_SETTINGS);
 let running = false;
 let liveSessionId: number | null = null;
-let liveStartedAt = 0;
 let liveScriptIndex = 0;
 let levelTick = 0;
 let liveIntervals: number[] = [];
@@ -363,7 +362,7 @@ function emitLiveSubtitle(): void {
   } satisfies PipelineState);
 
   const segmentId = ++nextSubtitleId;
-  const tsMs = Date.now() - liveStartedAt;
+  const tsMs = Date.now();
 
   scheduleLive(() => {
     emitEvent("pipeline-state", {
@@ -409,7 +408,6 @@ function startLiveSession(): PipelineState {
 
   const sessionId = nextSessionId++;
   liveSessionId = sessionId;
-  liveStartedAt = Date.now();
   liveScriptIndex = 0;
   running = true;
 
@@ -471,10 +469,10 @@ function translateMock(text: string): string {
 }
 
 function formatTimestamp(tsMs: number): string {
-  const totalSeconds = Math.floor(tsMs / 1000);
-  const minutes = String(Math.floor(totalSeconds / 60)).padStart(2, "0");
-  const seconds = String(totalSeconds % 60).padStart(2, "0");
-  return `${minutes}:${seconds}`;
+  const date = new Date(tsMs);
+  if (Number.isNaN(date.getTime())) return "--:--:--";
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function buildMarkdown(sessionId: number): string {
