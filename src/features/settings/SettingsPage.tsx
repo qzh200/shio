@@ -45,7 +45,7 @@ const SECTIONS: ReadonlyArray<{
   { id: "general", label: "通用" },
 ];
 
-const PAGE_DESCRIPTION = "配置音频来源、语音识别、翻译服务商、悬浮窗外观与主题。";
+const PAGE_DESCRIPTION = "配置音频来源、语音识别、翻译服务商、悬浮窗外观、窗口尺寸与主题。";
 
 interface SectionHeadingProps {
   titleId?: string;
@@ -567,7 +567,7 @@ export function SettingsPage({ focusSection = null }: SettingsPageProps) {
             <DialogTitle>恢复默认设置</DialogTitle>
             <DialogDescription>
               确定恢复默认设置吗？所有自定义配置都会重置，包括 API
-              密钥、模型路径、悬浮窗位置与大小以及快捷键，且无法撤销。
+              密钥、模型路径、悬浮窗位置与大小、主窗口尺寸以及快捷键，且无法撤销。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

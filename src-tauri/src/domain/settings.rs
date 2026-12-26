@@ -116,6 +116,19 @@ impl Settings {
                 "术语表不能超过 {MAX_GLOSSARY_CHARS} 个字符"
             )));
         }
+        let general = &self.general;
+        if !(720..=2400).contains(&general.main_window_width) {
+            return Err(AppError::Validation(format!(
+                "主窗口宽度必须在 720 到 2400 之间，当前为 {}",
+                general.main_window_width
+            )));
+        }
+        if !(480..=1600).contains(&general.main_window_height) {
+            return Err(AppError::Validation(format!(
+                "主窗口高度必须在 480 到 1600 之间，当前为 {}",
+                general.main_window_height
+            )));
+        }
         self.general.shortcuts.validate()?;
 
         Ok(())
@@ -354,6 +367,8 @@ pub struct GeneralSettings {
     pub launch_at_login: bool,
     pub onboarded: bool,
     pub tray_hint_shown: bool,
+    pub main_window_width: u32,
+    pub main_window_height: u32,
 }
 
 impl Default for GeneralSettings {
@@ -365,6 +380,8 @@ impl Default for GeneralSettings {
             launch_at_login: false,
             onboarded: false,
             tray_hint_shown: false,
+            main_window_width: 980,
+            main_window_height: 680,
         }
     }
 }
@@ -519,6 +536,8 @@ mod tests {
         assert_eq!(s.translation.source_language, "auto");
         assert_eq!(s.translation.target_language, "zh-CN");
         assert_eq!(s.general.theme, ThemeMode::System);
+        assert_eq!(s.general.main_window_width, 980);
+        assert_eq!(s.general.main_window_height, 680);
         assert_eq!(s.overlay.max_lines, 3);
         assert!((s.overlay.opacity - 0.86).abs() < 1e-6);
         assert!(s.overlay.show_original);
@@ -569,6 +588,49 @@ mod tests {
         s.overlay.font_size = 22;
         s.overlay.max_lines = 0;
         assert!(matches!(s.validate(), Err(AppError::Validation(_))));
+        s.overlay.max_lines = 3;
+        s.overlay.width = 319;
+        assert!(matches!(s.validate(), Err(AppError::Validation(_))));
+        s.overlay.width = 2401;
+        assert!(matches!(s.validate(), Err(AppError::Validation(_))));
+        s.overlay.width = 760;
+        s.overlay.height = 119;
+        assert!(matches!(s.validate(), Err(AppError::Validation(_))));
+        s.overlay.height = 1201;
+        assert!(matches!(s.validate(), Err(AppError::Validation(_))));
+    }
+
+    #[test]
+    fn validate_rejects_out_of_range_main_window() {
+        let mut s = Settings::default();
+        for width in [719, 2401] {
+            s.general.main_window_width = width;
+            match s.validate() {
+                Err(AppError::Validation(message)) => assert_eq!(
+                    message,
+                    format!("主窗口宽度必须在 720 到 2400 之间，当前为 {width}")
+                ),
+                other => panic!("应拒绝主窗口宽度 {width}：{other:?}"),
+            }
+        }
+        s.general.main_window_width = 980;
+        for height in [479, 1601] {
+            s.general.main_window_height = height;
+            match s.validate() {
+                Err(AppError::Validation(message)) => assert_eq!(
+                    message,
+                    format!("主窗口高度必须在 480 到 1600 之间，当前为 {height}")
+                ),
+                other => panic!("应拒绝主窗口高度 {height}：{other:?}"),
+            }
+        }
+        s.general.main_window_height = 680;
+        assert!(s.validate().is_ok());
+        for (width, height) in [(720, 480), (2400, 1600)] {
+            s.general.main_window_width = width;
+            s.general.main_window_height = height;
+            assert!(s.validate().is_ok());
+        }
     }
 
     #[test]
@@ -603,6 +665,8 @@ mod tests {
         assert!(!s.general.launch_at_login);
         assert!(!s.general.onboarded);
         assert!(!s.general.tray_hint_shown);
+        assert_eq!(s.general.main_window_width, 980);
+        assert_eq!(s.general.main_window_height, 680);
         assert_eq!(s.asr.local.download_source, ModelDownloadSource::Official);
         assert_eq!(s.translation.glossary, "");
         assert_eq!(s.overlay.contrast, OverlayContrast::Normal);
@@ -613,6 +677,8 @@ mod tests {
         assert!(json.contains("\"downloadSource\":\"official\""));
         assert!(json.contains("\"contrast\":\"normal\""));
         assert!(json.contains("\"glossary\":\"\""));
+        assert!(json.contains("\"mainWindowWidth\":980"));
+        assert!(json.contains("\"mainWindowHeight\":680"));
     }
 
     #[test]
@@ -638,6 +704,8 @@ mod tests {
         assert_eq!(parsed.general.shortcuts, ShortcutSettings::default());
         assert_eq!(parsed.general.close_behavior, CloseBehavior::Tray);
         assert!(!parsed.general.onboarded);
+        assert_eq!(parsed.general.main_window_width, 980);
+        assert_eq!(parsed.general.main_window_height, 680);
     }
 
     #[test]

@@ -174,6 +174,8 @@ const DEFAULT_SETTINGS: Settings = {
     launchAtLogin: false,
     onboarded: true,
     trayHintShown: false,
+    mainWindowWidth: 980,
+    mainWindowHeight: 680,
   },
 };
 
@@ -610,6 +612,58 @@ test("external settings-changed event updates draft", async () => {
 
   expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
   expect(screen.queryByText("未保存的更改")).not.toBeInTheDocument();
+});
+
+test("external main-window resize updates draft sizes without losing other unsaved edits", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const themeGroup = screen.getByRole("group", { name: "外观主题" });
+  await user.click(within(themeGroup).getByRole("button", { name: "深色" }));
+
+  const next = cloneSettings();
+  next.general.mainWindowWidth = 1200;
+  next.general.mainWindowHeight = 760;
+
+  await act(async () => {
+    eventMocks.handlers.settingsChanged?.(next);
+  });
+
+  expect(within(themeGroup).getByRole("button", { name: "深色" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  const width = screen.getByRole("slider", { name: "主窗口宽度" });
+  const height = screen.getByRole("slider", { name: "主窗口高度" });
+  expect(width).toHaveAttribute("aria-valuenow", "1200");
+  expect(height).toHaveAttribute("aria-valuenow", "760");
+  expect(queryClient!.getQueryData<Settings>(["settings"])?.general.mainWindowWidth).toBe(1200);
+
+  await user.click(screen.getByRole("button", { name: "保存设置" }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  const saved = vi.mocked(saveSettings).mock.calls[0][0];
+  expect(saved.general.theme).toBe("dark");
+  expect(saved.general.mainWindowWidth).toBe(1200);
+  expect(saved.general.mainWindowHeight).toBe(760);
+});
+
+test("external main-window resize keeps locally edited size sliders", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const width = screen.getByRole("slider", { name: "主窗口宽度" });
+  const height = screen.getByRole("slider", { name: "主窗口高度" });
+  width.focus();
+  await user.keyboard("{ArrowRight}");
+
+  const next = cloneSettings();
+  next.general.mainWindowWidth = 1200;
+  next.general.mainWindowHeight = 760;
+
+  await act(async () => {
+    eventMocks.handlers.settingsChanged?.(next);
+  });
+
+  expect(width).toHaveAttribute("aria-valuenow", "1000");
+  expect(height).toHaveAttribute("aria-valuenow", "680");
 });
 
 test("downloads whisper model with progress, refreshes list and toasts", async () => {
@@ -1256,6 +1310,59 @@ test("overlay contrast and position presets update draft and cache", async () =>
     expect(queryClient!.getQueryData<Settings>(["settings"])?.overlay.x).toBe(580),
   );
   expect(screen.queryByText("未保存的更改")).not.toBeInTheDocument();
+});
+
+test("overlay width and height sliders update draft and save", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const width = within(screen.getByRole("region", { name: "悬浮窗" })).getByRole("slider", {
+    name: "宽度",
+  });
+  const height = within(screen.getByRole("region", { name: "悬浮窗" })).getByRole("slider", {
+    name: "高度",
+  });
+
+  expect(width).toHaveAttribute("aria-valuenow", "760");
+  expect(height).toHaveAttribute("aria-valuenow", "260");
+
+  width.focus();
+  await user.keyboard("{ArrowRight}");
+  height.focus();
+  await user.keyboard("{ArrowRight}");
+
+  expect(width).toHaveAttribute("aria-valuenow", "780");
+  expect(height).toHaveAttribute("aria-valuenow", "270");
+
+  await user.click(screen.getByRole("button", { name: "保存设置" }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  const next = vi.mocked(saveSettings).mock.calls[0][0];
+  expect(next.overlay.width).toBe(780);
+  expect(next.overlay.height).toBe(270);
+});
+
+test("main window width and height sliders update draft and save", async () => {
+  await renderReady();
+  const user = userEvent.setup();
+  const width = screen.getByRole("slider", { name: "主窗口宽度" });
+  const height = screen.getByRole("slider", { name: "主窗口高度" });
+
+  expect(width).toHaveAttribute("aria-valuenow", "980");
+  expect(height).toHaveAttribute("aria-valuenow", "680");
+  expect(screen.getByText(/保存后立即调整主窗口尺寸/)).toBeInTheDocument();
+
+  width.focus();
+  await user.keyboard("{ArrowRight}");
+  height.focus();
+  await user.keyboard("{ArrowRight}");
+
+  expect(width).toHaveAttribute("aria-valuenow", "1000");
+  expect(height).toHaveAttribute("aria-valuenow", "690");
+
+  await user.click(screen.getByRole("button", { name: "保存设置" }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  const next = vi.mocked(saveSettings).mock.calls[0][0];
+  expect(next.general.mainWindowWidth).toBe(1000);
+  expect(next.general.mainWindowHeight).toBe(690);
 });
 
 test("glossary textarea updates draft and saves", async () => {

@@ -28,7 +28,11 @@ pub struct AppState {
     pub downloading_models: Mutex<HashSet<String>>,
     /// 悬浮窗移动防抖代数：每次移动递增，落盘任务据此丢弃过期写入。
     pub overlay_move_generation: AtomicU64,
-    /// 设置写入互斥锁：串行化显式保存与悬浮窗移动防抖落盘。
+    /// 主窗口缩放防抖代数：每次缩放递增，落盘任务据此丢弃过期写入。
+    pub main_resize_generation: AtomicU64,
+    /// 主窗口最大化/最小化期间暂存的待应用尺寸，恢复后由首次 Resized 应用。
+    pub pending_main_size: Mutex<Option<(u32, u32)>>,
+    /// 设置写入互斥锁：串行化显式保存与悬浮窗/主窗口防抖落盘。
     pub settings_write: Mutex<()>,
     /// 最近一次全局快捷键注册结果。
     pub shortcut_status: Mutex<Vec<ShortcutRegistration>>,
@@ -86,6 +90,8 @@ impl AppState {
             quitting: AtomicBool::new(false),
             downloading_models: Mutex::new(HashSet::new()),
             overlay_move_generation: AtomicU64::new(0),
+            main_resize_generation: AtomicU64::new(0),
+            pending_main_size: Mutex::new(None),
             settings_write: Mutex::new(()),
             shortcut_status: Mutex::new(Vec::new()),
         })
@@ -97,7 +103,7 @@ impl AppState {
     }
 
     /// 校验、同步 API Key 到凭据库、以脱敏形式落盘并更新内存（不广播事件）。
-    /// 同时递增悬浮窗移动代数，使尚未落盘的拖动防抖任务失效，避免旧快照覆盖新设置。
+    /// 同时递增悬浮窗移动与主窗口缩放代数，使尚未落盘的防抖任务失效，避免旧快照覆盖新设置。
     pub fn persist_settings(&self, settings: Settings) -> AppResult<Settings> {
         let _write = self
             .settings_write
@@ -109,6 +115,7 @@ impl AppState {
         self.write_settings_file(&settings)?;
         *self.settings.write().unwrap() = settings.clone();
         self.overlay_move_generation.fetch_add(1, Ordering::SeqCst);
+        self.main_resize_generation.fetch_add(1, Ordering::SeqCst);
         Ok(settings)
     }
 }

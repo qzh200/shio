@@ -109,6 +109,10 @@ export interface GeneralSettings {
   shortcuts: ShortcutSettings;
   closeBehavior: CloseBehavior;
   launchAtLogin: boolean;
+  /** 主窗口逻辑宽度（720–2400）。 */
+  mainWindowWidth: number;
+  /** 主窗口逻辑高度（480–1600）。 */
+  mainWindowHeight: number;
   /** 首次使用引导是否已完成。 */
   onboarded: boolean;
   /** 是否已提示过「关闭到托盘」。 */

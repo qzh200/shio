@@ -157,6 +157,8 @@ function buildSettings(onboarded = true): Settings {
       launchAtLogin: false,
       onboarded,
       trayHintShown: false,
+      mainWindowWidth: 980,
+      mainWindowHeight: 680,
     },
   };
 }

@@ -45,6 +45,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
+import { SliderField } from "./SliderField";
 
 const THEME_OPTIONS: ReadonlyArray<{
   value: ThemeMode;
@@ -266,6 +267,35 @@ export function GeneralSection({ value, onChange, savedSettings }: GeneralSectio
         </div>
         <p className="text-[11.5px] leading-relaxed text-ink-faint">
           保存后立即切换主窗口与悬浮窗主题。
+        </p>
+      </div>
+
+      <div className="panel-inset flex flex-col gap-3 p-4">
+        <span className="text-xs font-medium text-ink-muted">主窗口尺寸</span>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <SliderField
+            label="主窗口宽度"
+            value={value.mainWindowWidth}
+            min={720}
+            max={2400}
+            step={20}
+            onChange={(mainWindowWidth) => onChange({ ...value, mainWindowWidth })}
+            formatValue={(next) => `${next} px`}
+            hint="范围 720–2400 px。"
+          />
+          <SliderField
+            label="主窗口高度"
+            value={value.mainWindowHeight}
+            min={480}
+            max={1600}
+            step={10}
+            onChange={(mainWindowHeight) => onChange({ ...value, mainWindowHeight })}
+            formatValue={(next) => `${next} px`}
+            hint="范围 480–1600 px。"
+          />
+        </div>
+        <p className="text-[11.5px] leading-relaxed text-ink-faint">
+          保存后立即调整主窗口尺寸；直接拖动窗口边缘调整的尺寸也会被记住。
         </p>
       </div>
 

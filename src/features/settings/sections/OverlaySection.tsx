@@ -111,6 +111,26 @@ export function OverlaySection({ value, onChange, dirty }: OverlaySectionProps) 
           onChange={(maxLines) => onChange({ ...value, maxLines })}
           formatValue={(next) => `${next} 行`}
         />
+        <SliderField
+          label="宽度"
+          value={value.width}
+          min={320}
+          max={2400}
+          step={20}
+          onChange={(width) => onChange({ ...value, width })}
+          formatValue={(next) => `${next} px`}
+          hint="范围 320–2400 px。"
+        />
+        <SliderField
+          label="高度"
+          value={value.height}
+          min={120}
+          max={1200}
+          step={10}
+          onChange={(height) => onChange({ ...value, height })}
+          formatValue={(next) => `${next} px`}
+          hint="范围 120–1200 px。"
+        />
       </div>
 
       <div className="panel-inset flex flex-col gap-2 p-4">

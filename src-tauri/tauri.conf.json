@@ -16,8 +16,8 @@
         "title": "Shio",
         "width": 980,
         "height": 680,
-        "minWidth": 860,
-        "minHeight": 600,
+        "minWidth": 720,
+        "minHeight": 480,
         "center": true,
         "windowEffects": { "effects": ["mica"] }
       },

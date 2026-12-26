@@ -109,6 +109,8 @@ function buildSettings(): Settings {
       launchAtLogin: false,
       onboarded: false,
       trayHintShown: false,
+      mainWindowWidth: 980,
+      mainWindowHeight: 680,
     },
   };
 }

@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use tauri::{Emitter, Manager, WindowEvent};
 
-use crate::commands::{apply_overlay_settings, handle_overlay_moved};
+use crate::commands::{adopt_main_window_size, apply_overlay_settings, handle_overlay_moved};
 use crate::domain::settings::CloseBehavior;
 use crate::frontend_events::{
     AudioLevelPayload, PipelineErrorPayload, EVENT_AUDIO_LEVEL, EVENT_PIPELINE_ERROR,
@@ -129,10 +129,11 @@ pub fn run() {
             let settings = state.settings.read().unwrap().clone();
             let launch_at_login = settings.general.launch_at_login;
             app.manage(state);
+            let managed = handle.state::<AppState>();
             tray::setup_tray(&handle)?;
             apply_overlay_settings(&handle, &settings.overlay);
+            adopt_main_window_size(&handle, &managed);
             commands::sync_autostart(&handle, launch_at_login);
-            let managed = handle.state::<AppState>();
             shortcuts::apply_shortcuts(&handle, &managed);
             log::info!("Shio 启动完成，数据目录：{}", paths::data_dir().display());
             Ok(())
@@ -153,6 +154,10 @@ pub fn run() {
                 let state = window.state::<AppState>();
                 let scale_factor = window.scale_factor().unwrap_or(1.0);
                 handle_overlay_moved(window.app_handle(), &state, *position, scale_factor);
+            }
+            WindowEvent::Resized(size) if window.label() == "main" => {
+                let scale_factor = window.scale_factor().unwrap_or(1.0);
+                commands::handle_main_resized(window, *size, scale_factor);
             }
             _ => {}
         })

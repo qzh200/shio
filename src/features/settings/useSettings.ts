@@ -8,6 +8,16 @@ import type { Settings } from "@/types";
 
 const SETTINGS_QUERY_KEY = ["settings"] as const;
 
+/** 两个设置快照除主窗口宽高外是否完全一致。 */
+function sameSettingsExceptMainWindowSize(a: Settings, b: Settings): boolean {
+  const normalize = (settings: Settings) =>
+    JSON.stringify({
+      ...settings,
+      general: { ...settings.general, mainWindowWidth: 0, mainWindowHeight: 0 },
+    });
+  return normalize(a) === normalize(b);
+}
+
 export interface UseSettingsResult {
   /** 当前表单草稿；设置加载完成前为 `null`。 */
   draft: Settings | null;
@@ -56,6 +66,30 @@ export function useSettings(): UseSettingsResult {
     let unlisten: UnlistenFn | undefined;
     let disposed = false;
     onSettingsChanged((next) => {
+      const previous = lastDataRef.current;
+      if (previous !== undefined && sameSettingsExceptMainWindowSize(previous, next)) {
+        // 查询缓存默认做结构共享，返回的是实际写入的新对象；同步后 query.data effect 不会再重置草稿。
+        const stored = queryClient.setQueryData<Settings>(SETTINGS_QUERY_KEY, next);
+        lastDataRef.current = stored ?? next;
+        const draft = draftRef.current;
+        if (
+          draft !== null &&
+          draft.general.mainWindowWidth === previous.general.mainWindowWidth &&
+          draft.general.mainWindowHeight === previous.general.mainWindowHeight &&
+          (draft.general.mainWindowWidth !== next.general.mainWindowWidth ||
+            draft.general.mainWindowHeight !== next.general.mainWindowHeight)
+        ) {
+          replaceDraft({
+            ...draft,
+            general: {
+              ...draft.general,
+              mainWindowWidth: next.general.mainWindowWidth,
+              mainWindowHeight: next.general.mainWindowHeight,
+            },
+          });
+        }
+        return;
+      }
       queryClient.setQueryData(SETTINGS_QUERY_KEY, next);
     })
       .then((fn) => {
@@ -69,7 +103,7 @@ export function useSettings(): UseSettingsResult {
       disposed = true;
       unlisten?.();
     };
-  }, [queryClient]);
+  }, [queryClient, replaceDraft]);
 
   const updateDraft = useCallback(
     (updater: (previous: Settings) => Settings) => {

@@ -5,7 +5,9 @@ use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::audio::{self, AudioDeviceInfo};
-use crate::commands::overlay::{apply_overlay_settings, merge_live_overlay_window};
+use crate::commands::overlay::{
+    apply_main_window_size, apply_overlay_settings, merge_live_overlay_window,
+};
 use crate::commands::save_text_with_dialog;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::{AudioSourceKind, Settings};
@@ -69,11 +71,16 @@ pub fn save_settings(
     state: State<'_, AppState>,
     mut settings: Settings,
 ) -> AppResult<Settings> {
-    // 合并悬浮窗实时位置/尺寸，避免前端持有的旧坐标把正在拖动的窗口拉回原位。
+    // 合并悬浮窗实时位置，避免前端持有的旧坐标把正在拖动的窗口拉回原位；尺寸以设置为准。
     merge_live_overlay_window(&app, &mut settings.overlay);
     settings.validate()?;
     let saved = persist_settings(&app, &state, settings)?;
     apply_overlay_settings(&app, &saved.overlay);
+    apply_main_window_size(
+        &app,
+        saved.general.main_window_width,
+        saved.general.main_window_height,
+    );
     sync_autostart(&app, saved.general.launch_at_login);
     shortcuts::apply_shortcuts(&app, &state);
     Ok(saved)
@@ -85,6 +92,11 @@ pub fn reset_settings(app: AppHandle, state: State<'_, AppState>) -> AppResult<S
     secrets::clear_all(state.secrets.as_ref())?;
     let saved = persist_settings(&app, &state, Settings::default())?;
     apply_overlay_settings(&app, &saved.overlay);
+    apply_main_window_size(
+        &app,
+        saved.general.main_window_width,
+        saved.general.main_window_height,
+    );
     sync_autostart(&app, false);
     shortcuts::apply_shortcuts(&app, &state);
     Ok(saved)

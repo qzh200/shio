@@ -101,6 +101,8 @@ const MOCK_DEFAULT_SETTINGS: Settings = {
     launchAtLogin: false,
     onboarded: true,
     trayHintShown: false,
+    mainWindowWidth: 980,
+    mainWindowHeight: 680,
   },
 };
 

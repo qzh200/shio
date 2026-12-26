@@ -4,27 +4,30 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State,
-    WebviewWindow,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
+    State, WebviewWindow, Window,
 };
 
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::{OverlaySettings, Settings};
+use crate::frontend_events::EVENT_SETTINGS_CHANGED;
 use crate::state::AppState;
 
 use super::settings::persist_settings;
 
 const DEFAULT_OVERLAY_X: i32 = 100;
 const DEFAULT_OVERLAY_Y: i32 = 100;
-const OVERLAY_MIN_WIDTH: u32 = 320;
-const OVERLAY_MAX_WIDTH: u32 = 2400;
-const OVERLAY_MIN_HEIGHT: u32 = 120;
-const OVERLAY_MAX_HEIGHT: u32 = 1200;
+const MAIN_MIN_WIDTH: u32 = 720;
+const MAIN_MAX_WIDTH: u32 = 2400;
+const MAIN_MIN_HEIGHT: u32 = 480;
+const MAIN_MAX_HEIGHT: u32 = 1600;
 /// 限制到显示器工作区内时至少保留的可见宽度 / 高度。
 const MIN_VISIBLE_WIDTH: f64 = 80.0;
 const MIN_VISIBLE_HEIGHT: f64 = 40.0;
 /// 悬浮窗拖动落盘防抖时长（毫秒，尾随）。
 const OVERLAY_MOVE_DEBOUNCE_MS: u64 = 300;
+/// 主窗口缩放落盘防抖时长（毫秒，尾随）。
+const MAIN_RESIZE_DEBOUNCE_MS: u64 = 300;
 /// 悬浮窗位置预设距工作区边缘的边距（逻辑像素）。
 const OVERLAY_PRESET_MARGIN: f64 = 24.0;
 
@@ -170,19 +173,34 @@ fn logical_monitor_areas(window: &WebviewWindow) -> Vec<MonitorArea> {
     monitors.iter().filter_map(monitor_area_of).collect()
 }
 
+/// 依次取当前显示器、主显示器、首个可用显示器的工作区。
+fn resolve_monitor_area(
+    current: Option<tauri::Monitor>,
+    primary: Option<tauri::Monitor>,
+    available: Vec<tauri::Monitor>,
+) -> Option<MonitorArea> {
+    current
+        .and_then(|monitor| monitor_area_of(&monitor))
+        .or_else(|| primary.and_then(|monitor| monitor_area_of(&monitor)))
+        .or_else(|| available.iter().find_map(monitor_area_of))
+}
+
 /// 悬浮窗当前所在显示器的工作区；无法获取时退回主显示器或首个可用显示器。
-fn overlay_monitor_area(window: &WebviewWindow) -> Option<MonitorArea> {
-    if let Ok(Some(monitor)) = window.current_monitor() {
-        if let Some(area) = monitor_area_of(&monitor) {
-            return Some(area);
-        }
-    }
-    if let Ok(Some(monitor)) = window.primary_monitor() {
-        if let Some(area) = monitor_area_of(&monitor) {
-            return Some(area);
-        }
-    }
-    logical_monitor_areas(window).into_iter().next()
+fn window_monitor_area(window: &WebviewWindow) -> Option<MonitorArea> {
+    resolve_monitor_area(
+        window.current_monitor().ok().flatten(),
+        window.primary_monitor().ok().flatten(),
+        window.available_monitors().unwrap_or_default(),
+    )
+}
+
+/// 主窗口当前所在显示器的工作区；无法获取时退回主显示器或首个可用显示器。
+fn main_window_monitor_area(window: &Window) -> Option<MonitorArea> {
+    resolve_monitor_area(
+        window.current_monitor().ok().flatten(),
+        window.primary_monitor().ok().flatten(),
+        window.available_monitors().unwrap_or_default(),
+    )
 }
 
 /// 把设置中的悬浮窗尺寸、位置与点击穿透应用到 `overlay` 窗口，位置按显示器工作区钳制。
@@ -205,6 +223,90 @@ pub fn apply_overlay_settings(app: &AppHandle, overlay: &OverlaySettings) {
     }
 }
 
+/// 把主窗口尺寸钳制在合法范围，并在给定显示器工作区下不超过工作区大小；
+/// 显示器比最小尺寸还小时仍保持最小边界。
+pub(crate) fn clamp_main_window_size(
+    width: u32,
+    height: u32,
+    area: Option<&MonitorArea>,
+) -> (u32, u32) {
+    let width = width.clamp(MAIN_MIN_WIDTH, MAIN_MAX_WIDTH);
+    let height = height.clamp(MAIN_MIN_HEIGHT, MAIN_MAX_HEIGHT);
+    let Some(area) = area else {
+        return (width, height);
+    };
+    let max_width = (area.width.floor() as u32).max(MAIN_MIN_WIDTH);
+    let max_height = (area.height.floor() as u32).max(MAIN_MIN_HEIGHT);
+    (width.min(max_width), height.min(max_height))
+}
+
+/// 判断窗口当前尺寸是否只是“按显示器工作区钳制后的已保存偏好”的反映。
+pub(crate) fn is_clamped_preference(
+    incoming: (u32, u32),
+    stored: (u32, u32),
+    area: Option<&MonitorArea>,
+) -> bool {
+    incoming == clamp_main_window_size(stored.0, stored.1, area)
+}
+
+/// 把设置中的主窗口尺寸应用到 `main` 窗口；最大化或最小化时暂存目标，恢复后应用。
+pub fn apply_main_window_size(app: &AppHandle, width: u32, height: u32) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let area = window_monitor_area(&window);
+    let target = clamp_main_window_size(width, height, area.as_ref());
+    let state = app.try_state::<AppState>();
+    if window.is_maximized().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        if let Some(state) = state {
+            *state.pending_main_size.lock().unwrap() = Some(target);
+        }
+        return;
+    }
+    if let Some(state) = state {
+        state.pending_main_size.lock().unwrap().take();
+    }
+    let _ = window.set_size(LogicalSize::new(target.0 as f64, target.1 as f64));
+}
+
+/// 启动时把 window-state 插件恢复后的主窗口尺寸同步到内存与设置文件，
+/// 不主动调整窗口，避免旧默认值覆盖已记住的尺寸。
+pub fn adopt_main_window_size(app: &AppHandle, state: &AppState) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if window.is_maximized().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let Ok(size) = window.inner_size() else {
+        return;
+    };
+    let scale_factor = window.scale_factor().unwrap_or(1.0);
+    let scale = if scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let width = (size.width as f64 / scale).round() as u32;
+    let height = (size.height as f64 / scale).round() as u32;
+    let (width, height) = clamp_main_window_size(width, height, None);
+    let _write = state.settings_write.lock().unwrap();
+    {
+        let mut settings = state.settings.write().unwrap();
+        if settings.general.main_window_width == width
+            && settings.general.main_window_height == height
+        {
+            return;
+        }
+        settings.general.main_window_width = width;
+        settings.general.main_window_height = height;
+    }
+    let snapshot = state.settings.read().unwrap().clone();
+    if let Err(err) = state.write_settings_file(&snapshot) {
+        log::warn!("同步主窗口尺寸失败：{err}");
+    }
+}
+
 /// 物理坐标按缩放比转为逻辑坐标。
 pub(crate) fn logical_overlay_position(
     position: PhysicalPosition<i32>,
@@ -221,11 +323,10 @@ pub(crate) fn logical_overlay_position(
     )
 }
 
-/// 把窗口的物理位置与尺寸按缩放比转成逻辑值并合并进悬浮窗设置（尺寸钳制在合法范围）。
-pub(crate) fn merge_live_overlay_geometry(
+/// 把窗口的物理位置按缩放比转成逻辑坐标并合并进悬浮窗设置，尺寸保持设置值不变。
+pub(crate) fn merge_live_overlay_position(
     overlay: &mut OverlaySettings,
     position: Option<PhysicalPosition<i32>>,
-    size: Option<PhysicalSize<u32>>,
     scale_factor: f64,
 ) {
     if let Some(position) = position {
@@ -233,28 +334,16 @@ pub(crate) fn merge_live_overlay_geometry(
         overlay.x = x;
         overlay.y = y;
     }
-    if let Some(size) = size {
-        let scale = if scale_factor > 0.0 {
-            scale_factor
-        } else {
-            1.0
-        };
-        let width = (size.width as f64 / scale).round() as u32;
-        let height = (size.height as f64 / scale).round() as u32;
-        overlay.width = width.clamp(OVERLAY_MIN_WIDTH, OVERLAY_MAX_WIDTH);
-        overlay.height = height.clamp(OVERLAY_MIN_HEIGHT, OVERLAY_MAX_HEIGHT);
-    }
 }
 
-/// 读取悬浮窗当前实时位置/尺寸并合并到设置中，避免旧的前端坐标把窗口拉回去。
+/// 读取悬浮窗当前实时位置并合并到设置中，避免旧的前端坐标把窗口拉回去。
 pub fn merge_live_overlay_window(app: &AppHandle, overlay: &mut OverlaySettings) {
     let Some(window) = app.get_webview_window("overlay") else {
         return;
     };
     let scale = window.scale_factor().unwrap_or(1.0);
     let position = window.outer_position().ok();
-    let size = window.inner_size().ok();
-    merge_live_overlay_geometry(overlay, position, size, scale);
+    merge_live_overlay_position(overlay, position, scale);
 }
 
 /// 处理悬浮窗拖动：立即更新内存位置，并做 300ms 尾随防抖落盘（按代数丢弃过期任务）。
@@ -293,6 +382,84 @@ pub(crate) fn persist_overlay_move(state: &AppState, generation: u64) {
     let snapshot = state.settings.read().unwrap().clone();
     if let Err(err) = state.write_settings_file(&snapshot) {
         log::warn!("保存悬浮窗位置失败：{err}");
+    }
+}
+
+/// 处理主窗口缩放：跳过最大化/最小化、待应用暂存尺寸与仅反映钳制偏好的事件，
+/// 其余立即更新内存尺寸并做 300ms 尾随防抖落盘。
+pub fn handle_main_resized(window: &Window, size: PhysicalSize<u32>, scale_factor: f64) {
+    if window.is_maximized().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    // 启动早期（setup 托管状态之前）的窗口事件可能先到达，此时安全跳过。
+    let Some(state) = window.try_state::<AppState>() else {
+        return;
+    };
+    // 最大化/最小化期间保存的尺寸在恢复时应用一次，忽略随之而来的旧恢复尺寸事件。
+    let pending = state.pending_main_size.lock().unwrap().take();
+    if let Some((width, height)) = pending {
+        let _ = window.set_size(LogicalSize::new(width as f64, height as f64));
+        return;
+    }
+    let area = main_window_monitor_area(window);
+    let scale = if scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let width = (size.width as f64 / scale).round() as u32;
+    let height = (size.height as f64 / scale).round() as u32;
+    let (width, height) = clamp_main_window_size(width, height, None);
+    let app = window.app_handle().clone();
+    let generation = {
+        // 与显式保存共用写入锁：内存尺寸、代数与落盘顺序保持一致。
+        let _write = state.settings_write.lock().unwrap();
+        let stored = {
+            let settings = state.settings.read().unwrap();
+            (
+                settings.general.main_window_width,
+                settings.general.main_window_height,
+            )
+        };
+        // 窗口只是在反映“按工作区钳制后的已保存偏好”时（如 1600 被钳到 1040），
+        // 不覆盖用户保存的偏好；用户拖到其他尺寸仍正常记录。
+        if (width, height) == stored
+            || is_clamped_preference((width, height), stored, area.as_ref())
+        {
+            return;
+        }
+        {
+            let mut settings = state.settings.write().unwrap();
+            settings.general.main_window_width = width;
+            settings.general.main_window_height = height;
+        }
+        state.main_resize_generation.fetch_add(1, Ordering::SeqCst) + 1
+    };
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(MAIN_RESIZE_DEBOUNCE_MS)).await;
+        let state = app.state::<AppState>();
+        if let Some(snapshot) = persist_main_resize(&state, generation) {
+            if let Err(err) = app.emit(EVENT_SETTINGS_CHANGED, &snapshot) {
+                log::warn!("发送设置变更事件失败：{err}");
+            }
+        }
+    });
+}
+
+/// 防抖落盘主窗口尺寸：在设置写入锁内复查代数后保存最新内存设置并返回快照，
+/// 确保过期缩放任务不会覆盖之后的显式保存。
+pub(crate) fn persist_main_resize(state: &AppState, generation: u64) -> Option<Settings> {
+    let _write = state.settings_write.lock().unwrap();
+    if state.main_resize_generation.load(Ordering::SeqCst) != generation {
+        return None;
+    }
+    let snapshot = state.settings.read().unwrap().clone();
+    match state.write_settings_file(&snapshot) {
+        Ok(()) => Some(snapshot),
+        Err(err) => {
+            log::warn!("保存主窗口尺寸失败：{err}");
+            None
+        }
     }
 }
 
@@ -349,7 +516,7 @@ pub fn set_overlay_preset(
     };
     let Some(area) = app
         .get_webview_window("overlay")
-        .and_then(|window| overlay_monitor_area(&window))
+        .and_then(|window| window_monitor_area(&window))
     else {
         return Ok(state.settings.read().unwrap().clone());
     };
@@ -629,30 +796,166 @@ mod tests {
     }
 
     #[test]
-    fn merge_live_geometry_clamps_size_and_keeps_bounds() {
-        let mut overlay = OverlaySettings::default();
-        merge_live_overlay_geometry(
-            &mut overlay,
-            Some(PhysicalPosition::new(400, 300)),
-            Some(PhysicalSize::new(300, 500)),
-            2.0,
+    fn clamp_main_window_size_respects_bounds_and_work_area() {
+        assert_eq!(clamp_main_window_size(980, 680, None), (980, 680));
+        assert_eq!(clamp_main_window_size(500, 300, None), (720, 480));
+        assert_eq!(clamp_main_window_size(3000, 2000, None), (2400, 1600));
+
+        let area = MonitorArea {
+            x: 0.0,
+            y: 0.0,
+            width: 1919.5,
+            height: 1039.9,
+        };
+        assert_eq!(
+            clamp_main_window_size(2400, 1600, Some(&area)),
+            (1919, 1039)
         );
+        assert_eq!(clamp_main_window_size(1500, 900, Some(&area)), (1500, 900));
+
+        let small = MonitorArea {
+            x: 0.0,
+            y: 0.0,
+            width: 600.0,
+            height: 300.0,
+        };
+        assert_eq!(clamp_main_window_size(980, 680, Some(&small)), (720, 480));
+    }
+
+    #[test]
+    fn clamped_preference_guard_detects_monitor_capped_sizes() {
+        let area = MonitorArea {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        };
+        // 已保存偏好 2400x1600 在 1920x1040 工作区上被钳制为 1920x1040，
+        // 窗口反映该钳制结果时不应覆盖偏好。
+        assert!(is_clamped_preference(
+            (1920, 1040),
+            (2400, 1600),
+            Some(&area)
+        ));
+        // 用户拖到其他尺寸仍应记录。
+        assert!(!is_clamped_preference(
+            (1500, 900),
+            (2400, 1600),
+            Some(&area)
+        ));
+        // 偏好本身在工作区内时原样比较。
+        assert!(is_clamped_preference((980, 680), (980, 680), Some(&area)));
+        assert!(!is_clamped_preference((720, 480), (980, 680), Some(&area)));
+        // 无工作区信息时相等即视为已保存偏好。
+        assert!(is_clamped_preference((980, 680), (980, 680), None));
+        assert!(!is_clamped_preference((1000, 700), (980, 680), None));
+    }
+
+    #[test]
+    fn merge_live_overlay_position_preserves_settings_size() {
+        let mut overlay = OverlaySettings {
+            width: 1000,
+            height: 500,
+            ..OverlaySettings::default()
+        };
+        merge_live_overlay_position(&mut overlay, Some(PhysicalPosition::new(400, 300)), 2.0);
         assert_eq!((overlay.x, overlay.y), (200, 150));
-        assert_eq!(overlay.width, 320);
-        assert_eq!(overlay.height, 250);
+        assert_eq!((overlay.width, overlay.height), (1000, 500));
 
-        merge_live_overlay_geometry(
-            &mut overlay,
-            Some(PhysicalPosition::new(10, 20)),
-            Some(PhysicalSize::new(5000, 100)),
-            1.0,
+        merge_live_overlay_position(&mut overlay, Some(PhysicalPosition::new(10, 20)), 0.0);
+        assert_eq!((overlay.x, overlay.y), (10, 20));
+        assert_eq!((overlay.width, overlay.height), (1000, 500));
+
+        merge_live_overlay_position(&mut overlay, None, 1.0);
+        assert_eq!((overlay.x, overlay.y), (10, 20));
+        assert_eq!((overlay.width, overlay.height), (1000, 500));
+    }
+
+    #[test]
+    fn main_resize_persist_is_generation_guarded_against_explicit_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink: crate::pipeline::EventSink = std::sync::Arc::new(|_| {});
+        let state = AppState::initialize(dir.path().to_path_buf(), sink).unwrap();
+
+        {
+            let mut settings = state.settings.write().unwrap();
+            settings.general.main_window_width = 1200;
+            settings.general.main_window_height = 800;
+        }
+        let generation = state.main_resize_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let snapshot = persist_main_resize(&state, generation).expect("成功落盘应返回快照");
+        assert_eq!(
+            (
+                snapshot.general.main_window_width,
+                snapshot.general.main_window_height
+            ),
+            (1200, 800),
+            "成功落盘应返回最新内存快照"
         );
-        assert_eq!((overlay.x, overlay.y), (10, 20));
-        assert_eq!(overlay.width, 2400);
-        assert_eq!(overlay.height, 120);
+        let persisted = state.settings_store.load();
+        assert_eq!(
+            (
+                persisted.general.main_window_width,
+                persisted.general.main_window_height
+            ),
+            (1200, 800)
+        );
 
-        merge_live_overlay_geometry(&mut overlay, None, None, 1.0);
-        assert_eq!((overlay.x, overlay.y), (10, 20));
-        assert_eq!((overlay.width, overlay.height), (2400, 120));
+        // 更新的缩放让旧代数的落盘任务失效。
+        {
+            let mut settings = state.settings.write().unwrap();
+            settings.general.main_window_width = 1320;
+            settings.general.main_window_height = 880;
+        }
+        state.main_resize_generation.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            persist_main_resize(&state, generation).is_none(),
+            "过期代数不应落盘"
+        );
+        let persisted = state.settings_store.load();
+        assert_eq!(
+            (
+                persisted.general.main_window_width,
+                persisted.general.main_window_height
+            ),
+            (1200, 800)
+        );
+
+        // 显式保存递增两个代数；旧缩放任务必须被丢弃，不能覆盖显式保存。
+        let pending_generation = state.main_resize_generation.load(Ordering::SeqCst);
+        let overlay_generation = state.overlay_move_generation.load(Ordering::SeqCst);
+        let mut next = state.settings.read().unwrap().clone();
+        next.general.theme = crate::domain::settings::ThemeMode::Dark;
+        super::super::settings::save_settings_locked(&state, next).unwrap();
+        assert_eq!(
+            state.main_resize_generation.load(Ordering::SeqCst),
+            pending_generation + 1
+        );
+        assert_eq!(
+            state.overlay_move_generation.load(Ordering::SeqCst),
+            overlay_generation + 1
+        );
+        assert!(
+            persist_main_resize(&state, pending_generation).is_none(),
+            "旧缩放任务必须被丢弃"
+        );
+        let persisted = state.settings_store.load();
+        assert_eq!(
+            persisted.general.theme,
+            crate::domain::settings::ThemeMode::Dark,
+            "旧缩放任务不能覆盖显式保存"
+        );
+        let memory = state.settings.read().unwrap().clone();
+        assert_eq!(
+            memory.general.theme,
+            crate::domain::settings::ThemeMode::Dark
+        );
+        assert_eq!(
+            (
+                memory.general.main_window_width,
+                memory.general.main_window_height
+            ),
+            (1320, 880)
+        );
     }
 }
