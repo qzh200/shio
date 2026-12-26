@@ -26,30 +26,39 @@ export function SessionStats({
   className,
 }: SessionStatsProps) {
   return (
-    <div className={cn("flex flex-col gap-3", className)}>
+    <div className={cn("flex flex-col gap-2", className)}>
       <div className="flex items-baseline justify-between gap-2">
-        <h2 className="text-[13px] font-semibold leading-tight text-foreground">会话统计</h2>
-        <span className="text-xs text-muted-foreground">
-          {running ? "会话进行中" : "等待开始新会话"}
+        <h2 className="text-xs font-medium text-muted-foreground">会话统计</h2>
+        <span className="text-[11px] text-muted-foreground/70">
+          {running ? "进行中" : "未开始"}
         </span>
       </div>
 
-      <dl className="grid grid-cols-3 divide-x divide-border rounded-lg border border-border">
-        <div data-testid="stat-segments" className="px-3 py-2.5">
+      <dl className="flex flex-col">
+        <div
+          data-testid="stat-segments"
+          className="flex items-center justify-between gap-3 border-b border-border/60 py-2"
+        >
           <dt className="text-xs text-muted-foreground">字幕段数</dt>
-          <dd className="mt-1 whitespace-nowrap text-base font-semibold leading-6 tabular-nums text-foreground">
+          <dd className="font-mono text-[13px] font-medium tabular-nums text-foreground">
             {segmentCount}
           </dd>
         </div>
-        <div data-testid="stat-latency" className="px-3 py-2.5">
+        <div
+          data-testid="stat-latency"
+          className="flex items-center justify-between gap-3 border-b border-border/60 py-2"
+        >
           <dt className="text-xs text-muted-foreground">平均延迟</dt>
-          <dd className="mt-1 whitespace-nowrap text-base font-semibold leading-6 tabular-nums text-foreground">
+          <dd className="font-mono text-[13px] font-medium tabular-nums text-foreground">
             {averageLatency === null ? "—" : `${averageLatency} ms`}
           </dd>
         </div>
-        <div data-testid="stat-duration" className="px-3 py-2.5">
+        <div
+          data-testid="stat-duration"
+          className="flex items-center justify-between gap-3 py-2"
+        >
           <dt className="text-xs text-muted-foreground">会话时长</dt>
-          <dd className="mt-1 whitespace-nowrap font-mono text-base font-semibold leading-6 tabular-nums text-foreground">
+          <dd className="font-mono text-[13px] font-medium tabular-nums text-foreground">
             {formatElapsed(elapsedSec)}
           </dd>
         </div>

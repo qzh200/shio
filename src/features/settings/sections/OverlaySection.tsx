@@ -19,10 +19,12 @@ interface SwitchRowProps {
 
 function SwitchRow({ id, label, description, checked, onCheckedChange }: SwitchRowProps) {
   return (
-    <div className="flex items-start justify-between gap-3 rounded-md border border-border px-3 py-2.5">
+    <div className="flex items-start justify-between gap-3 rounded-md border border-border bg-background px-3 py-2.5">
       <div className="min-w-0 space-y-1">
-        <Label htmlFor={id}>{label}</Label>
-        <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
+        <Label htmlFor={id} className="text-foreground">
+          {label}
+        </Label>
+        <p className="text-[11px] leading-relaxed text-muted-foreground/80">{description}</p>
       </div>
       <Switch id={id} aria-label={label} checked={checked} onCheckedChange={onCheckedChange} />
     </div>
@@ -51,7 +53,7 @@ export function OverlaySection({ value, onChange }: OverlaySectionProps) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">
         <SliderField
           label="不透明度"
           value={value.opacity}
@@ -82,7 +84,7 @@ export function OverlaySection({ value, onChange }: OverlaySectionProps) {
         />
       </div>
 
-      <div className="grid gap-3 md:grid-cols-3">
+      <div className="grid gap-2.5 md:grid-cols-3">
         <SwitchRow
           id="settings-overlay-show-original"
           label="显示原文"

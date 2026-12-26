@@ -6,21 +6,23 @@
   :root {
     color-scheme: light;
 
-    /* 中性浅色：平面表面、细边框、单一蓝色强调（对齐 cc-switch 式的桌面工具观感） */
-    --app-bg: #f5f6f8;
+    /* 浅色：中性工作面 + 发丝边框 + 单一蓝色强调 */
+    --app-bg: #f4f5f7;
+    --sidebar: #fbfbfc;
+    --chrome: #fbfbfc;
     --background: 0 0% 100%;
-    --foreground: 222 24% 12%;
+    --foreground: 222 24% 11%;
     --card: 0 0% 100%;
-    --card-foreground: 222 24% 12%;
+    --card-foreground: 222 24% 11%;
     --popover: 0 0% 100%;
-    --popover-foreground: 222 24% 12%;
+    --popover-foreground: 222 24% 11%;
     --primary: 221 83% 53%;
     --primary-foreground: 0 0% 100%;
     --secondary: 220 14% 95%;
     --secondary-foreground: 222 24% 15%;
     --muted: 220 14% 95%;
-    --muted-foreground: 220 9% 43%;
-    --accent: 220 14% 94%;
+    --muted-foreground: 220 9% 44%;
+    --accent: 220 14% 93%;
     --accent-foreground: 222 24% 15%;
     --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 100%;
@@ -32,9 +34,9 @@
     --warning-foreground: 0 0% 100%;
     --warning-text: 32 95% 36%;
     --border: 220 13% 90%;
-    --input: 220 13% 85%;
+    --input: 220 13% 84%;
     --ring: 221 83% 53%;
-    --radius: 8px;
+    --radius: 6px;
 
     --segment-track: hsl(220 14% 93%);
     --segment-active: #ffffff;
@@ -46,40 +48,42 @@
   .dark {
     color-scheme: dark;
 
-    /* 中性深色：与浅色同一套层级，避免蓝绿霓虹与发光背景 */
-    --app-bg: #0f1012;
-    --background: 225 7% 12%;
-    --foreground: 220 12% 92%;
-    --card: 225 7% 13%;
-    --card-foreground: 220 12% 92%;
-    --popover: 225 7% 15%;
-    --popover-foreground: 220 12% 92%;
-    --primary: 217 91% 66%;
-    --primary-foreground: 222 47% 11%;
-    --secondary: 225 6% 18%;
-    --secondary-foreground: 220 12% 92%;
-    --muted: 225 6% 17%;
-    --muted-foreground: 220 8% 63%;
-    --accent: 225 6% 19%;
-    --accent-foreground: 220 12% 94%;
+    /* 深色：石墨分层工作面，边框承担层级，不使用发光背景 */
+    --app-bg: #0c0e12;
+    --sidebar: #0f1116;
+    --chrome: #0b0d10;
+    --background: 222 14% 10%;
+    --foreground: 220 16% 92%;
+    --card: 222 14% 11%;
+    --card-foreground: 220 16% 92%;
+    --popover: 222 14% 13%;
+    --popover-foreground: 220 16% 92%;
+    --primary: 213 94% 68%;
+    --primary-foreground: 222 47% 8%;
+    --secondary: 222 12% 16%;
+    --secondary-foreground: 220 16% 92%;
+    --muted: 222 12% 15%;
+    --muted-foreground: 220 9% 60%;
+    --accent: 222 12% 18%;
+    --accent-foreground: 220 16% 94%;
     --destructive: 0 72% 60%;
     --destructive-foreground: 0 0% 100%;
-    --destructive-text: 0 84% 72%;
-    --success: 142 62% 48%;
+    --destructive-text: 0 84% 74%;
+    --success: 142 60% 50%;
     --success-foreground: 142 60% 8%;
-    --success-text: 142 62% 63%;
-    --warning: 38 92% 55%;
+    --success-text: 142 60% 64%;
+    --warning: 38 92% 56%;
     --warning-foreground: 38 92% 8%;
-    --warning-text: 38 92% 66%;
-    --border: 225 6% 22%;
-    --input: 225 6% 27%;
-    --ring: 217 91% 66%;
+    --warning-text: 38 92% 68%;
+    --border: 222 12% 19%;
+    --input: 222 10% 25%;
+    --ring: 213 94% 68%;
 
-    --segment-track: hsl(225 6% 16%);
-    --segment-active: hsl(225 6% 24%);
-    --overlay-bg: rgba(18, 20, 24, 0.9);
-    --overlay-border: rgba(255, 255, 255, 0.12);
-    --overlay-shadow: 0 16px 40px -12px rgba(0, 0, 0, 0.65);
+    --segment-track: hsl(222 12% 15%);
+    --segment-active: hsl(222 12% 21%);
+    --overlay-bg: rgba(13, 15, 19, 0.9);
+    --overlay-border: rgba(255, 255, 255, 0.1);
+    --overlay-shadow: 0 18px 48px -12px rgba(0, 0, 0, 0.7);
   }
 }
 
@@ -115,7 +119,7 @@
   kbd,
   samp,
   .font-mono {
-    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    font-family: ui-monospace, "Cascadia Code", "Cascadia Mono", Consolas, monospace;
   }
 
   ::selection {
@@ -133,12 +137,12 @@
   /* 细滚动条 */
   * {
     scrollbar-width: thin;
-    scrollbar-color: hsl(var(--muted-foreground) / 0.3) transparent;
+    scrollbar-color: hsl(var(--muted-foreground) / 0.28) transparent;
   }
 
   *::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: 10px;
+    height: 10px;
   }
 
   *::-webkit-scrollbar-track {
@@ -146,41 +150,41 @@
   }
 
   *::-webkit-scrollbar-thumb {
-    background-color: hsl(var(--muted-foreground) / 0.28);
+    background-color: hsl(var(--muted-foreground) / 0.26);
     background-clip: content-box;
-    border: 2px solid transparent;
+    border: 3px solid transparent;
     border-radius: 9999px;
   }
 
   *::-webkit-scrollbar-thumb:hover {
-    background-color: hsl(var(--muted-foreground) / 0.45);
+    background-color: hsl(var(--muted-foreground) / 0.44);
   }
 }
 
 @layer components {
-  /* 分段控件：与 cc-switch 顶部标签一致的跟踪槽 + 白色选中块 */
+  /* 分段控件：工作台式低对比轨道 + 轻抬起的选中块 */
   .segmented {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: 1px;
     padding: 2px;
-    border-radius: 6px;
+    border-radius: 5px;
     background: var(--segment-track);
   }
 
   .segmented-item {
     display: inline-flex;
-    height: 32px;
+    height: 28px;
     align-items: center;
     gap: 6px;
-    padding: 0 12px;
-    border-radius: 4px;
-    font-size: 13px;
+    padding: 0 10px;
+    border-radius: 3px;
+    font-size: 12.5px;
     font-weight: 500;
     color: hsl(var(--muted-foreground));
     transition:
-      background-color 0.15s ease,
-      color 0.15s ease;
+      background-color 0.14s ease,
+      color 0.14s ease;
     outline: none;
   }
 
@@ -193,7 +197,7 @@
   .segmented-item[aria-current="page"] {
     background: var(--segment-active);
     color: hsl(var(--foreground));
-    box-shadow: 0 1px 2px rgb(15 23 42 / 0.1);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.16);
   }
 
   .segmented-item:focus-visible {
@@ -202,7 +206,7 @@
 
   .segmented-item:disabled {
     cursor: not-allowed;
-    opacity: 0.55;
+    opacity: 0.5;
   }
 
   /* 悬浮窗背板：半透明可读表面，模糊只服务于视频上方的可读性 */

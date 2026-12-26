@@ -172,8 +172,8 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
           </span>
         </div>
         {result ? (
-          <div role="status" className="rounded-md border border-border bg-muted/40 px-3 py-2.5">
-            <p className="text-xs font-medium text-success-text">
+          <div role="status" className="rounded-md border border-border bg-background px-3 py-2.5">
+            <p className="text-[11px] font-medium text-success-text">
               识别结果
               {result.detectedLanguage ? ` · ${languageLabel(result.detectedLanguage)}` : ""}
             </p>

@@ -13,27 +13,10 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { PHASE_META } from "@/lib/pipeline-status";
 import { cn } from "@/lib/utils";
 import type { ResolvedTheme } from "@/lib/theme";
-import type {
-  OverlaySettings,
-  PipelinePhase,
-  PipelineState,
-  SubtitleSegment,
-} from "@/types";
-
-interface PhaseMeta {
-  label: string;
-  dot: string;
-}
-
-const PHASE_META: Record<PipelinePhase, PhaseMeta> = {
-  idle: { label: "待机", dot: "bg-muted-foreground/60" },
-  listening: { label: "监听中", dot: "bg-success" },
-  recognizing: { label: "识别中", dot: "bg-warning" },
-  translating: { label: "翻译中", dot: "bg-primary" },
-  error: { label: "错误", dot: "bg-destructive" },
-};
+import type { OverlaySettings, PipelineState, SubtitleSegment } from "@/types";
 
 const CLICK_THROUGH_HINT = "点击穿透已开启，可在主窗口或托盘关闭";
 

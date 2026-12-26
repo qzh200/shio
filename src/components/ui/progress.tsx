@@ -15,7 +15,7 @@ export function Progress({ className, value = 0, ...props }: ProgressProps) {
       aria-valuemax={100}
       aria-valuenow={Math.round(percent)}
       data-state={percent >= 100 ? "complete" : "loading"}
-      className={cn("relative h-1.5 w-full overflow-hidden rounded-full bg-foreground/10", className)}
+      className={cn("relative h-1 w-full overflow-hidden rounded-full bg-foreground/10", className)}
       {...props}
     >
       <div

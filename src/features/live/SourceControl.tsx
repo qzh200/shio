@@ -1,4 +1,4 @@
-import { Lock, Mic, MonitorSpeaker, type LucideIcon } from "lucide-react";
+import { Mic, MonitorSpeaker, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AudioDeviceInfo, AudioSettings, AudioSourceKind } from "@/types";
 import {
@@ -8,7 +8,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 const SOURCE_OPTIONS: ReadonlyArray<{
   value: AudioSourceKind;
@@ -31,6 +30,7 @@ export interface SourceControlProps {
   className?: string;
 }
 
+/** 实时页工具栏内的音频来源与输入设备选择器。 */
 export function SourceControl({
   audio,
   devices,
@@ -67,82 +67,52 @@ export function SourceControl({
           : "选择设备";
 
   const selectDisabled = disabled || !audio || devicesLoading || devices.length === 0;
-  const showHint = Boolean(disabled && disabledHint);
-
-  const controls = (
-    <div className="flex flex-wrap items-end gap-3">
-      <div className="flex flex-col gap-1.5">
-        <span className="text-xs font-medium text-muted-foreground">音频来源</span>
-        <div role="group" aria-label="音频来源" className="segmented">
-          {SOURCE_OPTIONS.map((option) => {
-            const active = audio?.source === option.value;
-            const Icon = option.icon;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                aria-pressed={active}
-                disabled={disabled || !audio}
-                onClick={() => onSourceChange(option.value)}
-                className={cn("segmented-item")}
-              >
-                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="flex min-w-[190px] flex-1 flex-col gap-1.5">
-        <span className="text-xs font-medium text-muted-foreground">输入设备</span>
-        <Select
-          value={selectedId}
-          disabled={selectDisabled}
-          onValueChange={(value) => {
-            // 选中项缺省时 selectedId 为空，任何有效选项都应写回设置以修复配置。
-            if (audio && value && value !== selectedId) onDeviceChange(value);
-          }}
-        >
-          <SelectTrigger aria-label="输入设备" className="h-9 sm:min-w-[220px]">
-            <SelectValue placeholder={placeholder}>{selectedDevice?.name}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {devices.map((device) => (
-              <SelectItem key={device.id} value={device.id}>
-                {device.name}
-                {device.isDefault ? "（默认）" : ""}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-    </div>
-  );
 
   return (
-    <div className={cn("flex flex-col gap-1.5", className)}>
-      {showHint ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <div
-              tabIndex={0}
-              aria-label={disabledHint}
-              className="w-fit rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+    <div className={cn("flex min-w-0 flex-wrap items-center gap-2", className)}>
+      <div role="group" aria-label="音频来源" className="segmented shrink-0">
+        {SOURCE_OPTIONS.map((option) => {
+          const active = audio?.source === option.value;
+          const Icon = option.icon;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={active}
+              disabled={disabled || !audio}
+              onClick={() => onSourceChange(option.value)}
+              className="segmented-item"
             >
-              {controls}
-            </div>
-          </TooltipTrigger>
-          <TooltipContent>{disabledHint}</TooltipContent>
-        </Tooltip>
-      ) : (
-        controls
-      )}
-      {showHint ? (
-        <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-          <Lock className="h-3 w-3" aria-hidden="true" />
-          {disabledHint}
-        </span>
+              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <Select
+        value={selectedId}
+        disabled={selectDisabled}
+        onValueChange={(value) => {
+          // 选中项缺省时 selectedId 为空，任何有效选项都应写回设置以修复配置。
+          if (audio && value && value !== selectedId) onDeviceChange(value);
+        }}
+      >
+        <SelectTrigger aria-label="输入设备" className="h-8 min-w-[200px] max-w-[340px] flex-1">
+          <SelectValue placeholder={placeholder}>{selectedDevice?.name}</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {devices.map((device) => (
+            <SelectItem key={device.id} value={device.id}>
+              {device.name}
+              {device.isDefault ? "（默认）" : ""}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+
+      {disabledHint ? (
+        <span className="truncate text-[11px] text-muted-foreground/80">{disabledHint}</span>
       ) : null}
     </div>
   );

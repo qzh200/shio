@@ -113,7 +113,7 @@ export function TranslationSection({ value, onChange }: TranslationSectionProps)
       </div>
 
       {value.provider === "google" ? (
-        <p className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+        <p className="flex items-start gap-2 rounded-md border border-border bg-background px-3 py-2 text-[11px] leading-relaxed text-muted-foreground/85">
           <Globe className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           Google 翻译无需额外配置，保存后即可使用。
         </p>
@@ -134,9 +134,11 @@ export function TranslationSection({ value, onChange }: TranslationSectionProps)
               }
             />
           </div>
-          <div className="flex items-center justify-between gap-4 rounded-md border border-border px-3 py-2.5">
+          <div className="flex items-center justify-between gap-4 rounded-md border border-border bg-background px-3 py-2.5">
             <div className="min-w-0 space-y-0.5">
-              <Label htmlFor="settings-translation-deepl-pro">使用 DeepL Pro</Label>
+              <Label htmlFor="settings-translation-deepl-pro" className="text-foreground">
+                使用 DeepL Pro
+              </Label>
               <p className="text-[11px] leading-relaxed text-muted-foreground">
                 开启后使用 api.deepl.com，关闭则使用免费版 api-free.deepl.com。
               </p>
@@ -288,7 +290,7 @@ export function TranslationSection({ value, onChange }: TranslationSectionProps)
         {result ? (
           <div
             role="status"
-            className="rounded-md border border-border bg-muted/40 px-3 py-2.5"
+            className="rounded-md border border-border bg-background px-3 py-2.5"
           >
             <p className="text-xs font-medium text-success-text">
               译文

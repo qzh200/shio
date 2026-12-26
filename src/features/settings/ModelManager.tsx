@@ -134,7 +134,7 @@ export function ModelManager({ className }: ModelManagerProps) {
             <li
               key={model.id}
               aria-label={model.label}
-              className="rounded-md border border-border px-3 py-2.5"
+              className="rounded-md border border-border bg-background px-3 py-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0 space-y-1">
@@ -147,7 +147,7 @@ export function ModelManager({ className }: ModelManagerProps) {
                       </Badge>
                     ) : null}
                   </div>
-                  <p className="break-all text-xs text-muted-foreground">
+                  <p className="break-all text-[11px] text-muted-foreground/80">
                     {model.downloaded ? `已保存：${model.path}` : "尚未下载"}
                   </p>
                 </div>

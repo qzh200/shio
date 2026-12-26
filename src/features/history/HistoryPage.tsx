@@ -18,7 +18,6 @@ import { usePipeline } from "@/features/live/usePipeline";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -58,16 +57,20 @@ function HistoryLoading() {
         <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
         正在加载历史记录…
       </div>
-      <div className="grid gap-4 md:grid-cols-[minmax(230px,280px)_minmax(0,1fr)]">
+      <div className="grid gap-4 md:grid-cols-[248px_minmax(0,1fr)]">
         {[0, 1].map((index) => (
-          <Card key={index} className="min-h-[220px] p-5" aria-hidden="true">
+          <div
+            key={index}
+            className="min-h-[220px] rounded-lg border border-border bg-card p-4"
+            aria-hidden="true"
+          >
             <div className="animate-pulse space-y-3">
-              <div className="h-4 w-28 rounded bg-muted" />
-              <div className="h-3 w-40 rounded bg-muted" />
-              <div className="h-16 w-full rounded-md bg-muted" />
-              <div className="h-3 w-24 rounded bg-muted" />
+              <div className="h-3.5 w-24 rounded bg-muted" />
+              <div className="h-3 w-36 rounded bg-muted" />
+              <div className="h-14 w-full rounded-md bg-muted" />
+              <div className="h-3 w-20 rounded bg-muted" />
             </div>
-          </Card>
+          </div>
         ))}
       </div>
     </div>
@@ -83,7 +86,7 @@ interface ErrorPanelProps {
 
 function ErrorPanel({ title, error, pending, onRetry }: ErrorPanelProps) {
   return (
-    <Card role="alert" className="max-w-xl p-5">
+    <div role="alert" className="w-full max-w-xl rounded-lg border border-border bg-card p-4">
       <div className="flex items-start gap-2.5">
         <TriangleAlert
           className="mt-0.5 h-4 w-4 shrink-0 text-destructive-text"
@@ -91,13 +94,13 @@ function ErrorPanel({ title, error, pending, onRetry }: ErrorPanelProps) {
         />
         <div className="min-w-0 space-y-1">
           <p className="text-[13px] font-medium text-foreground">{title}</p>
-          <p className="break-words text-[13px] leading-relaxed text-muted-foreground">
+          <p className="break-words text-xs leading-relaxed text-muted-foreground">
             {toErrorMessage(error)}
           </p>
         </div>
       </div>
       <Button
-        className="mt-4"
+        className="mt-3"
         variant="outline"
         size="sm"
         onClick={onRetry}
@@ -107,7 +110,7 @@ function ErrorPanel({ title, error, pending, onRetry }: ErrorPanelProps) {
         <RefreshCw className={pending ? "animate-spin" : undefined} aria-hidden="true" />
         重试
       </Button>
-    </Card>
+    </div>
   );
 }
 
@@ -125,11 +128,11 @@ function InlineError({
   return (
     <div
       role="alert"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/[0.06] px-3 py-2.5 text-[13px]"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/[0.06] px-3 py-2 text-xs"
     >
       <div className="flex min-w-0 items-start gap-2">
         <TriangleAlert
-          className="mt-0.5 h-4 w-4 shrink-0 text-destructive-text"
+          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive-text"
           aria-hidden="true"
         />
         <p className="break-words text-muted-foreground">
@@ -152,17 +155,15 @@ function InlineError({
 
 function EmptyHistory() {
   return (
-    <Card className="max-w-2xl">
-      <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
-        <span data-testid="history-empty-icon" className="text-muted-foreground">
-          <History className="h-5 w-5" aria-hidden="true" />
-        </span>
-        <p className="text-[13px] font-medium text-foreground">还没有历史记录</p>
-        <p className="mx-auto max-w-sm text-xs leading-relaxed text-muted-foreground">
-          完成一次翻译会话后，会话摘要、逐行字幕和 Markdown 导出会显示在这里。
-        </p>
-      </div>
-    </Card>
+    <div className="flex h-full min-h-[280px] flex-col items-center justify-center gap-2 text-center">
+      <span data-testid="history-empty-icon" className="text-muted-foreground/60">
+        <History className="h-5 w-5" aria-hidden="true" />
+      </span>
+      <p className="text-[13px] font-medium text-foreground">还没有历史记录</p>
+      <p className="mx-auto max-w-sm text-xs leading-relaxed text-muted-foreground/80">
+        完成一次翻译会话后，会话摘要、逐行字幕和 Markdown 导出会显示在这里。
+      </p>
+    </div>
   );
 }
 
@@ -180,10 +181,10 @@ function SessionList({
   onRequestDelete: (session: SessionSummary) => void;
 }) {
   return (
-    <Card className="flex max-h-[calc(100vh-220px)] min-h-[420px] min-w-0 flex-col overflow-hidden p-0">
-      <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-        <h2 className="text-[13px] font-semibold text-foreground">会话列表</h2>
-        <span className="font-mono text-xs tabular-nums text-muted-foreground">
+    <div className="flex min-h-0 min-w-0 flex-col border-r border-border bg-[var(--sidebar)]">
+      <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
+        <h2 className="text-xs font-semibold text-foreground">会话列表</h2>
+        <span className="font-mono text-[11px] tabular-nums text-muted-foreground/75">
           {sessions.length} 条
         </span>
       </header>
@@ -202,12 +203,12 @@ function SessionList({
                   onClick={() => onSelect(session.id)}
                   aria-current={selected ? "true" : undefined}
                   className={cn(
-                    "flex w-full flex-col gap-1.5 rounded-md px-3 py-2.5 pr-10 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    selected ? "bg-accent" : "hover:bg-accent/60",
+                    "flex w-full flex-col gap-1 rounded-md px-2.5 py-2 pr-9 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    selected ? "bg-accent" : "hover:bg-accent/50",
                   )}
                 >
                   <span className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                       {label}
                     </span>
                     <span className="flex shrink-0 items-center gap-1">
@@ -220,18 +221,15 @@ function SessionList({
                           进行中
                         </Badge>
                       ) : null}
-                      <Badge
-                        variant={selected ? "default" : "outline"}
-                        className="tabular-nums"
-                      >
+                      <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground/80">
                         {session.segmentCount} 段
-                      </Badge>
+                      </span>
                     </span>
                   </span>
                   <span
                     className={cn(
-                      "line-clamp-2 text-[13px] leading-relaxed",
-                      selected ? "text-foreground" : "text-foreground/85",
+                      "line-clamp-2 text-[12.5px] leading-relaxed",
+                      selected ? "text-foreground" : "text-foreground/80",
                     )}
                   >
                     {preview ? session.preview : "（无识别内容）"}
@@ -244,7 +242,7 @@ function SessionList({
                       tabIndex={active ? 0 : -1}
                       aria-label={active ? "会话进行中，请先停止后再删除" : undefined}
                       className={cn(
-                        "absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        "absolute right-1 top-1/2 -translate-y-1/2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         !active &&
                           "lg:opacity-0 lg:group-hover:opacity-100 lg:focus-within:opacity-100",
                       )}
@@ -255,9 +253,9 @@ function SessionList({
                         aria-label={`删除会话 ${label}`}
                         disabled={active}
                         onClick={() => onRequestDelete(session)}
-                        className="h-7 w-7 text-muted-foreground hover:bg-destructive/10 hover:text-destructive-text disabled:text-muted-foreground/45"
+                        className="h-6 w-6 text-muted-foreground/70 hover:bg-destructive/10 hover:text-destructive-text disabled:text-muted-foreground/35"
                       >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
                       </Button>
                     </span>
                   </TooltipTrigger>
@@ -270,49 +268,55 @@ function SessionList({
           })}
         </ul>
       </div>
-    </Card>
+    </div>
   );
 }
 
 function SegmentRow({ segment }: { segment: SubtitleSegment }) {
   const failed = segment.translated === null;
   return (
-    <li className={cn("px-5 py-3.5", failed && "bg-destructive/[0.05]")}>
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
-        <span className="font-mono tabular-nums">{formatClock(segment.tsMs)}</span>
-        {segment.detectedLang ? (
-          <span className="font-mono">{segment.detectedLang.toUpperCase()}</span>
-        ) : null}
-        <span
-          className={cn(
-            "font-mono tabular-nums",
-            segment.latencyMs > 1500 && "text-warning-text",
-          )}
-        >
+    <li
+      className={cn(
+        "grid grid-cols-[64px_minmax(0,1fr)] gap-3 px-5 py-3 transition-colors hover:bg-accent/30",
+        failed && "bg-destructive/[0.04]",
+      )}
+    >
+      <div className="flex flex-col gap-0.5 pt-0.5 font-mono text-[11px] tabular-nums leading-4 text-muted-foreground/75">
+        <span>{formatClock(segment.tsMs)}</span>
+        <span className={cn(segment.latencyMs > 1500 && "text-warning-text")}>
           {segment.latencyMs} ms
         </span>
-        {failed ? (
-          <Badge variant="destructive">
-            <TriangleAlert className="h-3 w-3" aria-hidden="true" />
-            翻译失败
-          </Badge>
-        ) : null}
       </div>
 
-      <div className="mt-1.5 space-y-1">
+      <div className="min-w-0 space-y-1">
+        {segment.detectedLang || failed ? (
+          <div className="flex items-center gap-2">
+            {segment.detectedLang ? (
+              <span className="rounded-sm border border-border px-1 font-mono text-[10px] uppercase leading-4 text-muted-foreground">
+                {segment.detectedLang.toUpperCase()}
+              </span>
+            ) : null}
+            {failed ? (
+              <Badge variant="destructive">
+                <TriangleAlert className="h-2.5 w-2.5" aria-hidden="true" />
+                翻译失败
+              </Badge>
+            ) : null}
+          </div>
+        ) : null}
         {failed ? (
           <p className="text-[13px] leading-relaxed text-destructive-text">
             翻译未完成，已保留识别原文。
           </p>
         ) : (
-          <p className="text-[15px] font-medium leading-relaxed text-foreground">
+          <p className="text-[14.5px] font-medium leading-relaxed text-foreground">
             {segment.translated}
           </p>
         )}
         <p
           className={cn(
-            "text-[13px] leading-relaxed",
-            failed ? "text-foreground/80" : "text-muted-foreground",
+            "text-[12.5px] leading-relaxed",
+            failed ? "text-foreground/75" : "text-muted-foreground",
           )}
         >
           {segment.original}
@@ -352,10 +356,16 @@ function ConfirmDialog({
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>
+          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={pending}>
             取消
           </Button>
-          <Button variant="destructive" onClick={onConfirm} disabled={pending} aria-busy={pending}>
+          <Button
+            variant="destructive"
+            size="sm"
+            onClick={onConfirm}
+            disabled={pending}
+            aria-busy={pending}
+          >
             {pending ? (
               <LoaderCircle className="animate-spin" aria-hidden="true" />
             ) : (
@@ -440,32 +450,40 @@ export function HistoryPage() {
   const exporting = selectedSession !== null && exportingId === selectedSession.id;
 
   return (
-    <div className="flex min-h-full flex-col gap-5">
+    <div className="flex h-full min-h-0 flex-col">
       {PAGE_HEADER}
 
       {isLoadingSessions ? (
-        <HistoryLoading />
+        <div className="min-h-0 flex-1 overflow-y-auto p-5">
+          <HistoryLoading />
+        </div>
       ) : sessionsError && sessions.length === 0 ? (
-        <ErrorPanel
-          title="无法加载历史记录"
-          error={sessionsError}
-          pending={isFetchingSessions}
-          onRetry={() => void retrySessions()}
-        />
+        <div className="min-h-0 flex-1 overflow-y-auto p-5">
+          <ErrorPanel
+            title="无法加载历史记录"
+            error={sessionsError}
+            pending={isFetchingSessions}
+            onRetry={() => void retrySessions()}
+          />
+        </div>
       ) : sessions.length === 0 ? (
-        <EmptyHistory />
+        <div className="min-h-0 flex-1 p-5">
+          <EmptyHistory />
+        </div>
       ) : (
         <>
           {sessionsError ? (
-            <InlineError
-              label="刷新历史记录失败"
-              error={sessionsError}
-              pending={isFetchingSessions}
-              onRetry={() => void retrySessions()}
-            />
+            <div className="shrink-0 px-5 pt-3">
+              <InlineError
+                label="刷新历史记录失败"
+                error={sessionsError}
+                pending={isFetchingSessions}
+                onRetry={() => void retrySessions()}
+              />
+            </div>
           ) : null}
 
-          <div className="grid min-h-0 gap-4 md:grid-cols-[minmax(230px,280px)_minmax(0,1fr)]">
+          <div className="grid min-h-0 flex-1 md:grid-cols-[248px_minmax(0,1fr)]">
             <SessionList
               sessions={sessions}
               selectedId={selectedId}
@@ -474,16 +492,18 @@ export function HistoryPage() {
               onRequestDelete={handleDeleteRequest}
             />
 
-            <Card className="flex max-h-[calc(100vh-220px)] min-h-[420px] min-w-0 flex-col overflow-hidden p-0">
+            <div className="flex min-h-0 min-w-0 flex-col bg-[var(--app-bg)]">
               {selectedSession ? (
                 <>
-                  <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-3.5">
+                  <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-2.5">
                     <div className="min-w-0">
-                      <h2 className="text-[13px] font-semibold text-foreground">会话详情</h2>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
-                        <span className="font-mono tabular-nums">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                        <h2 className="text-xs font-semibold text-foreground">会话详情</h2>
+                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                           {formatDateTime(selectedSession.startedAt)}
                         </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-muted-foreground">
                         <span>
                           {languageLabel(selectedSession.sourceLang)} →{" "}
                           {languageLabel(selectedSession.targetLang)}
@@ -492,7 +512,7 @@ export function HistoryPage() {
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex shrink-0 items-center gap-1.5">
                       <Button
                         variant="outline"
                         size="sm"
@@ -514,7 +534,7 @@ export function HistoryPage() {
                             aria-label={
                               sessionRunning ? "会话进行中，请先停止后再清空历史" : undefined
                             }
-                            className="w-fit rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            className="w-fit rounded outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
                             <Button
                               variant="ghost"
@@ -555,9 +575,9 @@ export function HistoryPage() {
                       </div>
                     ) : segments.length === 0 ? (
                       <div className="flex min-h-[220px] flex-col items-center justify-center gap-2 px-6 text-center">
-                        <FileText className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
+                        <FileText className="h-5 w-5 text-muted-foreground/60" aria-hidden="true" />
                         <p className="text-[13px] font-medium text-foreground">该会话没有字幕记录</p>
-                        <p className="mx-auto max-w-xs text-xs leading-relaxed text-muted-foreground">
+                        <p className="mx-auto max-w-xs text-xs leading-relaxed text-muted-foreground/80">
                           识别与翻译结果会逐条保存在这里。
                         </p>
                       </div>
@@ -573,7 +593,7 @@ export function HistoryPage() {
                             />
                           </div>
                         ) : null}
-                        <ol aria-label="字幕记录" className="flex flex-col divide-y divide-border">
+                        <ol aria-label="字幕记录" className="flex flex-col divide-y divide-border/60">
                           {segments.map((segment) => (
                             <SegmentRow key={segment.id} segment={segment} />
                           ))}
@@ -583,12 +603,12 @@ export function HistoryPage() {
                   </div>
                 </>
               ) : (
-                <div className="flex h-full min-h-[280px] items-center justify-center gap-2 p-6 text-center text-[13px] text-muted-foreground">
+                <div className="flex h-full min-h-[200px] items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
                   <Languages className="h-4 w-4" aria-hidden="true" />
                   从左侧选择一个会话查看字幕详情
                 </div>
               )}
-            </Card>
+            </div>
           </div>
         </>
       )}

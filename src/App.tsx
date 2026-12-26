@@ -12,13 +12,20 @@ import { appInfo } from "@/lib/api/session";
 import { getSettings } from "@/lib/api/settings";
 import { useTheme, type ResolvedTheme } from "@/lib/theme";
 import type { ThemeMode } from "@/types";
-import { AppHeader, type PageKey } from "@/components/layout/AppHeader";
+import { AppSidebar, type PageKey } from "@/components/layout/AppSidebar";
+import { StatusBar } from "@/components/layout/StatusBar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { HistoryPage } from "@/features/history/HistoryPage";
 import { OverlayApp } from "@/features/overlay/OverlayApp";
 import { LivePage } from "@/features/live/LivePage";
 import { PipelineProvider } from "@/features/live/usePipeline";
 import { SettingsPage } from "@/features/settings/SettingsPage";
+
+const SHORTCUT_PAGES: Record<string, PageKey> = {
+  "1": "live",
+  "2": "history",
+  "3": "settings",
+};
 
 function MainShell() {
   const [page, setPage] = useState<PageKey>("live");
@@ -28,12 +35,24 @@ function MainShell() {
     staleTime: Infinity,
   });
 
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      const next = SHORTCUT_PAGES[event.key];
+      if (!next) return;
+      event.preventDefault();
+      setPage(next);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
   return (
     <PipelineProvider>
-      <div className="flex h-full w-full flex-col bg-[var(--app-bg)]">
-        <AppHeader active={page} onNavigate={setPage} version={info?.version} />
-        <main className="min-h-0 flex-1 overflow-hidden">
-          <div className="mx-auto h-full w-full max-w-[1180px] overflow-y-auto px-6 py-6">
+      <div className="flex h-full w-full bg-[var(--app-bg)] text-foreground">
+        <AppSidebar active={page} onNavigate={setPage} version={info?.version} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <main className="min-h-0 flex-1 overflow-hidden">
             {page === "live" ? (
               <LivePage />
             ) : page === "settings" ? (
@@ -41,8 +60,9 @@ function MainShell() {
             ) : (
               <HistoryPage />
             )}
-          </div>
-        </main>
+          </main>
+          <StatusBar />
+        </div>
       </div>
     </PipelineProvider>
   );

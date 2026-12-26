@@ -144,7 +144,7 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
         </div>
       </div>
 
-      <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
+      <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
         <SliderField
           label="静音判定时长"
           value={value.silenceMs}

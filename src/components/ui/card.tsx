@@ -6,10 +6,7 @@ export const Card = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDi
     return (
       <div
         ref={ref}
-        className={cn(
-          "rounded-xl border border-border bg-card text-card-foreground shadow-panel",
-          className,
-        )}
+        className={cn("rounded-lg border border-border bg-card text-card-foreground", className)}
         {...props}
       />
     );
@@ -18,7 +15,7 @@ export const Card = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDi
 
 export const CardHeader = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   function CardHeader({ className, ...props }, ref) {
-    return <div ref={ref} className={cn("flex flex-col gap-1 p-5 pb-3", className)} {...props} />;
+    return <div ref={ref} className={cn("flex flex-col gap-1 p-4 pb-2", className)} {...props} />;
   },
 );
 
@@ -27,7 +24,7 @@ export const CardTitle = React.forwardRef<HTMLHeadingElement, React.HTMLAttribut
     return (
       <h3
         ref={ref}
-        className={cn("text-[15px] font-semibold leading-none tracking-tight", className)}
+        className={cn("text-[13px] font-semibold leading-none tracking-tight", className)}
         {...props}
       />
     );
@@ -39,20 +36,20 @@ export const CardDescription = React.forwardRef<
   React.HTMLAttributes<HTMLParagraphElement>
 >(function CardDescription({ className, ...props }, ref) {
   return (
-    <p ref={ref} className={cn("text-[13px] leading-relaxed text-muted-foreground", className)} {...props} />
+    <p ref={ref} className={cn("text-xs leading-relaxed text-muted-foreground", className)} {...props} />
   );
 });
 
 export const CardContent = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   function CardContent({ className, ...props }, ref) {
-    return <div ref={ref} className={cn("p-5 pt-0", className)} {...props} />;
+    return <div ref={ref} className={cn("p-4 pt-0", className)} {...props} />;
   },
 );
 
 export const CardFooter = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   function CardFooter({ className, ...props }, ref) {
     return (
-      <div ref={ref} className={cn("flex items-center gap-2 p-5 pt-0", className)} {...props} />
+      <div ref={ref} className={cn("flex items-center gap-2 p-4 pt-0", className)} {...props} />
     );
   },
 );

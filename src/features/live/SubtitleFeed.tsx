@@ -20,16 +20,16 @@ function formatClock(tsMs: number): string {
 
 function EmptyFeed({ running }: { running: boolean }) {
   return (
-    <div className="flex h-full min-h-[280px] flex-col items-center justify-center gap-2 px-6 text-center">
+    <div className="flex h-full min-h-[240px] flex-col items-center justify-center gap-2 px-6 text-center">
       <AudioLines
         className={cn(
-          "h-5 w-5 text-muted-foreground",
-          running && "motion-safe:animate-pulse",
+          "h-5 w-5 text-muted-foreground/60",
+          running && "text-primary motion-safe:animate-pulse",
         )}
         aria-hidden="true"
       />
       <p className="text-[13px] font-medium text-foreground">等待音频</p>
-      <p className="mx-auto max-w-xs text-xs leading-relaxed text-muted-foreground">
+      <p className="mx-auto max-w-[280px] text-xs leading-relaxed text-muted-foreground/80">
         {running
           ? "正在聆听，检测到语音后会自动生成双语字幕。"
           : "选择音频来源并点击「开始翻译」，识别与译文会实时出现在这里。"}
@@ -52,43 +52,47 @@ function SubtitleEntry({
       initial={reducedMotion ? false : { opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={reducedMotion ? { duration: 0 } : { duration: 0.18, ease: "easeOut" }}
-      className={cn("px-5 py-3.5", failed && "bg-destructive/[0.05]")}
+      className={cn(
+        "grid grid-cols-[64px_minmax(0,1fr)] gap-3 px-5 py-3 transition-colors hover:bg-accent/30",
+        failed && "bg-destructive/[0.04]",
+      )}
     >
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
-        <span className="font-mono tabular-nums">{formatClock(segment.tsMs)}</span>
-        {segment.detectedLang ? (
-          <span className="font-mono">{segment.detectedLang.toUpperCase()}</span>
-        ) : null}
-        <span
-          className={cn(
-            "font-mono tabular-nums",
-            segment.latencyMs > 1500 && "text-warning-text",
-          )}
-        >
+      <div className="flex flex-col gap-0.5 pt-0.5 font-mono text-[11px] tabular-nums leading-4 text-muted-foreground/75">
+        <span>{formatClock(segment.tsMs)}</span>
+        <span className={cn(segment.latencyMs > 1500 && "text-warning-text")}>
           {segment.latencyMs} ms
         </span>
-        {failed ? (
-          <Badge variant="destructive">
-            <TriangleAlert className="h-3 w-3" aria-hidden="true" />
-            翻译失败
-          </Badge>
-        ) : null}
       </div>
 
-      <div className="mt-1.5 space-y-1">
+      <div className="min-w-0 space-y-1">
+        {segment.detectedLang || failed ? (
+          <div className="flex items-center gap-2">
+            {segment.detectedLang ? (
+              <span className="rounded-sm border border-border px-1 font-mono text-[10px] uppercase leading-4 text-muted-foreground">
+                {segment.detectedLang.toUpperCase()}
+              </span>
+            ) : null}
+            {failed ? (
+              <Badge variant="destructive">
+                <TriangleAlert className="h-2.5 w-2.5" aria-hidden="true" />
+                翻译失败
+              </Badge>
+            ) : null}
+          </div>
+        ) : null}
         {failed ? (
           <p className="text-[13px] leading-relaxed text-destructive-text">
             翻译未完成，已保留识别原文。
           </p>
         ) : (
-          <p className="text-[15px] font-medium leading-relaxed text-foreground">
+          <p className="text-[14.5px] font-medium leading-relaxed text-foreground">
             {segment.translated}
           </p>
         )}
         <p
           className={cn(
-            "text-[13px] leading-relaxed",
-            failed ? "text-foreground/80" : "text-muted-foreground",
+            "text-[12.5px] leading-relaxed",
+            failed ? "text-foreground/75" : "text-muted-foreground",
           )}
         >
           {segment.original}
@@ -109,15 +113,15 @@ export function SubtitleFeed({ subtitles, running, className }: SubtitleFeedProp
 
   return (
     <section className={cn("flex min-h-0 min-w-0 flex-1 flex-col", className)}>
-      <header className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
-        <div className="leading-tight">
-          <h2 className="text-[13px] font-semibold text-foreground">实时字幕</h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {running ? "正在监听新语音…" : "停止后仍可回看本次字幕"}
-          </p>
+      <header className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border px-5">
+        <div className="flex items-baseline gap-2">
+          <h2 className="text-xs font-semibold text-foreground">实时字幕</h2>
+          <span className="font-mono text-[11px] tabular-nums text-muted-foreground/75">
+            {subtitles.length} 条
+          </span>
         </div>
-        <span className="font-mono text-xs tabular-nums text-muted-foreground">
-          {subtitles.length} 条
+        <span className="truncate text-[11px] text-muted-foreground/75">
+          {running ? "正在监听新语音…" : "停止后仍可回看本次字幕"}
         </span>
       </header>
 
@@ -132,7 +136,7 @@ export function SubtitleFeed({ subtitles, running, className }: SubtitleFeedProp
         {subtitles.length === 0 ? (
           <EmptyFeed running={running} />
         ) : (
-          <ul className="flex flex-col divide-y divide-border">
+          <ul className="flex flex-col divide-y divide-border/60">
             {subtitles.map((segment) => (
               <SubtitleEntry
                 key={`${segment.sessionId}-${segment.id}`}
