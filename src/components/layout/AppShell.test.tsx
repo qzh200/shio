@@ -168,14 +168,14 @@ function renderShell() {
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
   activeQueryClient = queryClient;
-  render(
+  const { unmount } = render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <AppShell />
       </TooltipProvider>
     </QueryClientProvider>,
   );
-  return { queryClient };
+  return { queryClient, unmount };
 }
 
 async function waitForSettingsLoaded() {
@@ -381,4 +381,44 @@ test("reopen onboarding palette command persists onboarded false and shows dialo
   await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
   expect(vi.mocked(saveSettings).mock.calls[0][0].general.onboarded).toBe(false);
   expect(await screen.findByRole("dialog", { name: "使用引导" })).toBeInTheDocument();
+});
+
+test("sidebar collapses, persists across remount, and keeps nav accessible names", async () => {
+  const user = userEvent.setup();
+  const first = renderShell();
+  await waitForSettingsLoaded();
+
+  let sidebar = document.getElementById("app-sidebar");
+  expect(sidebar).not.toBeNull();
+  expect(sidebar).toHaveAttribute("data-collapsed", "false");
+
+  const nav = within(sidebar!).getByRole("navigation", { name: "主导航" });
+  const settingsLabel = within(nav).getByText("设置");
+  expect(settingsLabel).not.toHaveClass("sr-only");
+
+  const collapseToggle = within(sidebar!).getByRole("button", { name: "收起侧边栏" });
+  expect(collapseToggle).toHaveAttribute("aria-expanded", "true");
+
+  await user.click(collapseToggle);
+
+  sidebar = document.getElementById("app-sidebar");
+  expect(sidebar).toHaveAttribute("data-collapsed", "true");
+  expect(window.localStorage.getItem("shio.sidebar.collapsed")).toBe("1");
+  expect(
+    within(sidebar!).getByRole("button", { name: "展开侧边栏" }),
+  ).toHaveAttribute("aria-expanded", "false");
+  for (const name of ["实时翻译", "历史记录", "设置"]) {
+    expect(within(nav).getByRole("button", { name })).toBeInTheDocument();
+  }
+  expect(within(nav).getByText("设置")).toHaveClass("sr-only");
+
+  first.unmount();
+  renderShell();
+  await waitForSettingsLoaded();
+
+  sidebar = document.getElementById("app-sidebar");
+  expect(sidebar).toHaveAttribute("data-collapsed", "true");
+  expect(
+    within(sidebar!).getByRole("button", { name: "展开侧边栏" }),
+  ).toBeInTheDocument();
 });
