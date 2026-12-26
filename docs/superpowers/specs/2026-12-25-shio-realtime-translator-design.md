@@ -1,6 +1,6 @@
 # Shio 实时音频翻译 — 设计文档
 
-日期：2026-12-25（2026-12-26 更新：前端界面重构为 Tide Console，设计细节见 `docs/design-system.md`；同日 feature wave 2：自动更新与安装包签名纳入范围、全局快捷键可配置、会话暂停/继续、API Key 迁移至系统凭据库、收紧 CSP）
+日期：2026-12-25（2026-12-26 更新：前端界面重构为 Tide Console，设计细节见 `docs/design-system.md`；同日 feature wave 2：自动更新与安装包签名纳入范围、全局快捷键可配置、会话暂停/继续、API Key 迁移至系统凭据库、收紧 CSP；wave 3：可折叠侧边栏、主窗口与悬浮窗尺寸可调、更亮的应用图标）
 状态：已实施
 
 ## 1. 意图与为什么
@@ -13,14 +13,15 @@
 
 ### 目标
 - 实时管线：采集 → 分段 → 识别 → 翻译 → 字幕事件；单段延迟约 1–4 秒。
-- 悬浮窗：无边框、透明、置顶、不占任务栏；可拖动、可调透明度/字号/行数、显示原文+译文、点击穿透开关、锁定位置；托盘可显示/隐藏/开始/停止。
-- 主窗口：实时页（开始/停止、来源切换、设备选择、电平表、字幕流、会话统计）、设置页、历史页。
-- 设置：音频来源（系统声音回环 / 麦克风）、识别后端（OpenAI 兼容云端 / 本地 whisper.cpp）、翻译后端（Google 默认、DeepL、Microsoft、LLM/OpenAI 兼容、LibreTranslate）、源/目标语言、分段参数、悬浮窗外观。
+- 悬浮窗：无边框、透明、置顶、不占任务栏；可拖动、可调透明度/字号/行数/宽度/高度（默认 760×260）、显示原文+译文、点击穿透开关、锁定位置；托盘可显示/隐藏/开始/停止。
+- 主窗口：实时页（开始/停止、来源切换、设备选择、电平表、字幕流、会话统计）、设置页、历史页；窗口可自由缩放（最小 720×480）并记住尺寸。
+- 设置：音频来源（系统声音回环 / 麦克风）、识别后端（OpenAI 兼容云端 / 本地 whisper.cpp）、翻译后端（Google 默认、DeepL、Microsoft、LLM/OpenAI 兼容、LibreTranslate）、源/目标语言、分段参数、悬浮窗外观与宽高、主窗口尺寸。
 - 历史：SQLite 存会话与字幕行，可查看、导出 Markdown、删除、清空。
-- 界面：默认跟随系统主题（浅色/深色/跟随系统三选一，默认跟随系统）；液态玻璃（半透明表面 + 背景模糊 + 高光描边 + 内阴影）与 3D 层次感（透视悬浮卡片、按压回弹、景深）；复用 shadcn/ui 风格组件（Radix + cva）、lucide 图标、sonner 提示、framer-motion 弹簧动效。
+- 界面：默认跟随系统主题（浅色/深色/跟随系统三选一，默认跟随系统）；Tide Console 视觉语言（表面层级、潮汐青单一强调色、玻璃仅用于顶栏与悬浮窗，详见 `docs/design-system.md`）；组件采用 Radix 原语 + class-variance-authority + tailwind-merge + lucide-react + sonner + framer-motion。
 - 视觉验证覆盖浅色与深色两套主题、系统主题切换、以及悬浮窗在两种主题下的可读性。
 - 可靠性与翻译质量（wave 2）：会话暂停/继续；运行中确认后切换音频来源并开启新会话；失败段重试；LLM 携带同会话上下文、术语表、本地 Whisper 幻觉过滤；本地模型可选下载源并做 SHA256 校验；悬浮窗高对比与位置预设；历史分页。
 - 体验与发布（wave 2）：首次使用引导、`?` 快捷键帮助、命令面板 MRU；可配置全局快捷键（含注册状态提示与冲突校验）；关闭行为 / 开机自启 / 主窗口几何记忆；诊断导出；检查与安装更新；API Key 存入系统凭据库；GitHub Actions 发布流水线与签名自动更新。
+- 窗口与体验（wave 3）：侧边栏可折叠（展开 208px 显示文字标签，折叠 68px 仅图标，状态记忆在本地）；主窗口与悬浮窗尺寸可在设置中调整并即时应用，手动拖动主窗口边缘的尺寸也会被记住并同步回设置，启动时保留上次记住的窗口尺寸；应用图标与站点图标换为更亮的薄荷→青绿渐变。
 
 ### 非目标
 - 非 Windows 平台的音频采集（其它平台返回明确错误；界面与后端其余部分保持跨平台可编译）。
@@ -147,7 +148,7 @@ pub trait AudioSource: Send {
 
 并发与背压（裁定）：单一消费任务串行处理分段（保证字幕顺序与语音顺序一致）；采集到处理之间用容量 4 的有界队列，队列满时丢弃最旧的未处理段（实时性优先，旧段已过时）。识别或翻译失败时：发 `pipeline-error`；若识别成功而翻译失败，仍以 `translated: None` 发出并入库该条字幕（界面显示原文 + 「翻译失败」徽标），不伪造译文。停止时：先停采集，给正在处理的分段最多 2 秒宽限完成并落库/发事件，再写 `ended_at` 并发 `pipeline-state`；退出应用同样给 2 秒宽限后结束进程。
 
-运行中修改设置（裁定）：管线在会话开始时对设置做快照；会话进行中保存设置，悬浮窗外观（透明度/字号/行数/显示原文/锁定/点击穿透/高对比）立即生效，其余影响管线的设置（音频来源/设备、识别、翻译、语言、分段参数）从下一次会话开始生效，保存时界面提示「下次开始会话生效」；全局快捷键保存后立即重新注册。
+运行中修改设置（裁定）：管线在会话开始时对设置做快照；会话进行中保存设置，悬浮窗外观（透明度/字号/行数/宽度/高度/显示原文/锁定/点击穿透/高对比）与主题立即生效，其余影响管线的设置（音频来源/设备、识别、翻译、语言、分段参数）从下一次会话开始生效，保存时界面提示「下次开始会话生效」；全局快捷键保存后立即重新注册。主窗口尺寸保存后立即应用，手动缩放会同步回设置并广播事件（见 5.9）。
 
 暂停/继续（wave 2 裁定）：`pause_session` 停止采集但保持会话打开（阶段 `paused`、`running: true`）；`resume_session` 为同一会话重启采集；暂停中停止等同正常停止；待机时暂停/继续为无操作并返回当前状态。运行中切换音频来源由前端确认后结束当前会话、保存新音频设置并重新开始会话。
 
@@ -191,8 +192,9 @@ Settings {
                  libretranslate: { base_url: "https://libretranslate.com", api_key: "" } },
   overlay: { opacity: 0.86, font_size: 22, show_original: true, max_lines: 3,
              width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false,
-             contrast: "normal" },   // "normal" | "high"
+             contrast: "normal" },   // width 320–2400、height 120–1200；contrast: "normal" | "high"
   general: { theme: "system",       // "system" | "light" | "dark"
+             main_window_width: 980, main_window_height: 680, // 720–2400 / 480–1600
              shortcuts: { toggle_session: "Ctrl+Shift+Space", toggle_overlay: "Ctrl+Shift+H",
                           toggle_click_through: "Ctrl+Shift+L", toggle_original: "Ctrl+Shift+O",
                           toggle_pause: "Ctrl+Shift+P" },
@@ -201,7 +203,7 @@ Settings {
 }
 ```
 
-缺失字段经 `#[serde(default)]` 使用默认值。保存时校验：语言码在表中；数值范围（opacity 0.2–1.0、font_size 14–48、max_lines 1–8、分段参数下限）；provider 取值合法；快捷键每条非空绑定须含修饰键 + 非修饰键且互不重复（大小写不敏感），空字符串表示未绑定/禁用。API Key 持久化到系统凭据库，`settings.json` 中始终序列化为空字符串；恢复默认时清除已存密钥。无效设置返回 `AppError::Validation`，不写入文件。
+缺失字段经 `#[serde(default)]` 使用默认值。保存时校验：语言码在表中；数值范围（opacity 0.2–1.0、font_size 14–48、max_lines 1–8、overlay.width 320–2400、overlay.height 120–1200、main_window_width 720–2400、main_window_height 480–1600、分段参数下限）；provider 取值合法；快捷键每条非空绑定须含修饰键 + 非修饰键且互不重复（大小写不敏感），空字符串表示未绑定/禁用。API Key 持久化到系统凭据库，`settings.json` 中始终序列化为空字符串；恢复默认时清除已存密钥。无效设置返回 `AppError::Validation`，不写入文件。
 
 ### 5.7 存储
 
@@ -226,8 +228,9 @@ Settings {
 
 ### 5.9 窗口与托盘
 
-- `main`（主窗口）：980×680，最小 860×600，标题「Shio」；Windows 11 启用 Mica/Acrylic 窗口效果（`windowEffects`），其余系统回退纯色背景；位置与尺寸由 `tauri-plugin-window-state` 记忆（SIZE | POSITION | MAXIMIZED，存于 `%APPDATA%/com.shio.translator/.window-state.json`）并在下次启动恢复；`overlay` 被排除在该插件之外。
-- `overlay`：初始隐藏，760×260，`decorations:false, transparent:true, alwaysOnTop:true, skipTaskbar:true, shadow:false, resizable:true`；内容 `background: transparent`，内部卡片自绘背景；顶部 `data-tauri-drag-region` 拖动（锁定时禁用）；点击穿透用 `set_ignore_cursor_events`；x/y/w/h 持久化在 `settings.json`。
+- `main`（主窗口）：默认 980×680，最小 720×480，标题「Shio」；Windows 11 启用 Mica/Acrylic 窗口效果（`windowEffects`），其余系统回退纯色背景；位置与尺寸由 `tauri-plugin-window-state` 记忆（SIZE | POSITION | MAXIMIZED，存于 `%APPDATA%/com.shio.translator/.window-state.json`）并在下次启动恢复；`overlay` 被排除在该插件之外。
+- 主窗口尺寸（wave 3）：保存于 `general.mainWindowWidth` / `mainWindowHeight`（u32，默认 980 / 680，范围 720–2400 / 480–1600）。保存设置与恢复默认时经 `apply_main_window_size` 应用到 `main`；最大化或最小化期间把按当前显示器工作区夹取后的目标暂存到 `AppState.pending_main_size`，窗口恢复后由首次 `Resized` 应用该目标并忽略系统恢复尺寸，保留保存的偏好。启动时不按设置调整窗口：window-state 插件先恢复已记住的尺寸，再由 `adopt_main_window_size` 把实际逻辑尺寸（跳过最大化/最小化、夹取到主窗口边界、只写内存与设置文件、不广播）同步进设置，升级或首次启动因此保留原有窗口尺寸。手动拖动/缩放由 `WindowEvent::Resized` 进入 `handle_main_resized`：与当前值相等或等于按当前显示器工作区夹取后的已保存偏好（`is_clamped_preference`，防止小显示器临时缩小覆盖偏好）时忽略；否则更新内存，300ms 防抖落盘（`main_resize_generation` 代数保护，`persist_settings` 同时递增该代数与 `overlay_move_generation`，过期任务被丢弃），成功落盘后广播 `settings-changed` 快照，前端据此同步查询缓存与设置草稿。
+- `overlay`：初始隐藏，窗口尺寸取自 `settings.overlay.width` / `height`（默认 760×260，范围 320–2400 / 120–1200，可在设置中调整，`apply_overlay_settings` 应用尺寸并按工作区夹取位置），`decorations:false, transparent:true, alwaysOnTop:true, skipTaskbar:true, shadow:false, resizable:true`；内容 `background: transparent`，内部卡片自绘背景；顶部 `data-tauri-drag-region` 拖动（锁定时禁用）；点击穿透用 `set_ignore_cursor_events`；位置在 `WindowEvent::Moved` 时 300ms 防抖记忆，保存设置时只合并实时位置、不覆盖草稿宽高；x/y/w/h 持久化在 `settings.json`。
 - 主窗口关闭事件：按 `general.closeBehavior` 处理——`tray`（默认）且 `!quitting` 时阻止并隐藏到托盘，`quit` 直接退出；托盘「退出」置 `quitting` 并退出。`launchAtLogin` 同步到开机自启动项。
 - 托盘菜单：显示/隐藏悬浮窗、开始/停止翻译、打开主窗口、退出。左键单击主窗口切换显示。
 - 单实例插件避免重复启动。
@@ -244,15 +247,15 @@ Settings {
   - 不使用蓝紫渐变、满屏毛玻璃、Emoji 图标；玻璃只用于顶栏与悬浮窗。
 - **层级与形状**：内容放在 16px 圆角的抬升面板（柔和投影 + 1px 内高光）中，表单与统计块使用 12px 嵌入表面；控件 10px 圆角，主操作与徽标为胶囊形。
 - **排版**：页面标题 20px 半粗，区块标题 15px，正文 13px，说明 11.5–12.5px；时间、延迟、段数等数值使用等宽字体与 `tabular-nums`。
-- **动效**：页面切换 180ms 淡入上移，字幕条目 220ms 入场，状态点呼吸环 1.9s；全部尊重 `prefers-reduced-motion`。
+- **动效**：页面切换 180ms 淡入上移，字幕条目 220ms 入场，状态点呼吸环 1.9s，侧边栏展开/收起 200ms 宽度过渡；全部尊重 `prefers-reduced-motion`。
 - **图标**：统一 lucide-react，不用 Emoji。
 
 ### 6.2 页面
-- **外壳**：68px 图标导航栏（`nav[aria-label="主导航"]`）+ 48px 玻璃顶栏（会话状态/引擎链路、搜索命令按钮）+ 命令面板（`Ctrl+K`，含「最近使用」与暂停/继续、显隐原文、悬浮窗位置预设、重新打开引导、查看快捷键等命令）+ `Ctrl+1/2/3` 切页 + `?` 快捷键帮助 + 首次使用引导三步对话框 + 页面切换动画。
+- **外壳**：可折叠侧边栏（`aside#app-sidebar`，`data-collapsed="true|false"`；展开 208px 含品牌标记、Shio 字标、文字标签与底部版本号，折叠 68px 仅图标且标签 `sr-only`，`nav[aria-label="主导航"]`，状态存于 `localStorage` 键 `shio.sidebar.collapsed`，默认展开）+ 48px 玻璃顶栏（会话状态/引擎链路、搜索命令按钮）+ 命令面板（`Ctrl+K`，含「最近使用」与暂停/继续、显隐原文、悬浮窗位置预设、重新打开引导、查看快捷键等命令）+ `Ctrl+1/2/3` 切页 + `?` 快捷键帮助 + 首次使用引导三步对话框 + 页面切换动画。
 - **实时翻译**：`PageHeader` 之下是会话控制台面板（相位环与唯一 `role="status"`、引擎链路、开始/暂停/继续/停止按钮、音频输入行、三宫格统计、32 段波形电平与 VAD 阈值线），随后是错误横幅与字幕流面板（`role="log"`，逐行时间戳/延迟胶囊、语言码、译文与原文，失败条目保留原文并标记并提供「重试翻译」）。空状态给出明确引导。
-- **设置**：左侧分区导航（音频、语音识别、翻译服务、悬浮窗、通用）带滚动高亮，右侧滚动表单；页头右侧在改动后显示「未保存的更改」，并提供「恢复默认」（二次确认）「保存设置」。通用分区含快捷键编辑器与注册状态、关闭行为、开机自启、重新打开引导、检查/安装更新、诊断导出；表单字段按 provider 动态显示，包含术语表、模型下载源、对比度与位置预设、用草稿配置的测试识别/测试翻译与带进度的模型下载列表。
+- **设置**：左侧分区导航（音频、语音识别、翻译服务、悬浮窗、通用）带滚动高亮，右侧滚动表单；页头右侧在改动后显示「未保存的更改」，并提供「恢复默认」（二次确认）「保存设置」。通用分区含主窗口尺寸（宽度 720–2400 / 高度 480–1600，保存后立即调整；手动缩放 300ms 防抖写回并广播 `settings-changed`，设置页收到仅尺寸变化的外部事件时合并新尺寸且保留其他未保存修改或本地已编辑的宽高滑块）、快捷键编辑器与注册状态、关闭行为、开机自启、重新打开引导、检查/安装更新、诊断导出；表单字段按 provider 动态显示，包含术语表、模型下载源、悬浮窗宽度/高度滑块、对比度与位置预设、用草稿配置的测试识别/测试翻译与带进度的模型下载列表。
 - **历史记录**：两栏面板布局。左栏会话列表带搜索、时间、段数、摘要、进行中徽标与悬停删除；右栏详情展示日期、语言对、字幕条数、「导出」与分页（「加载更多」）字幕时间线。「清空历史」位于会话列表标题栏，运行中禁用。删除与清空均二次确认。
-- **悬浮窗**：透明窗口上的玻璃卡片；顶栏为拖动手柄、状态点（含相位色类名）、阶段文案、迷你波形与悬停显示的圆形按钮（开始/停止、显示/隐藏原文、主窗口、隐藏），锁定时禁止拖动；字幕区按 `max_lines` 显示最近若干条，译文大字、原文小字（可关），新条目轻量上浮入场；空状态「等待音频…」；字体大小、透明度、高对比模式与位置预设实时响应设置。
+- **悬浮窗**：透明窗口上的玻璃卡片；顶栏为拖动手柄、状态点（含相位色类名）、阶段文案、迷你波形与悬停显示的圆形按钮（开始/停止、显示/隐藏原文、主窗口、隐藏），锁定时禁止拖动；字幕区按 `max_lines` 显示最近若干条，译文大字、原文小字（可关），新条目轻量上浮入场；空状态「等待音频…」；窗口宽高、字体大小、透明度、高对比模式与位置预设实时响应设置。
 
 ### 6.3 代码组织
 ```
@@ -276,14 +279,15 @@ Tauri 命令参数/返回统一 camelCase（`#[serde(rename_all = "camelCase")]`
 ## 7. 测试与验证
 
 - Rust 单元测试（`cargo test`，不依赖硬件/网络）：
-  - settings 默认值、校验拒绝越界、JSON 往返；
+  - settings 默认值、校验拒绝越界、JSON 往返（含主窗口默认 980 / 680 与 720–2400 / 480–1600 范围）；
   - `pcm`：立体声混单声道、重采样长度与幅度合理、WAV 头合法；
   - `segmenter`：静音/单句/双句/超长切分/短噪声丢弃；
   - providers：用本地 mock HTTP（`wiremock` 或 std TcpListener）验证 Google/DeepL/Microsoft/LLM/LibreTranslate/OpenAI-ASR 的请求形状、解析与错误映射；
   - `history_store`：临时目录建库、写会话与段、列表、导出、删除、清空；
-  - `pipeline`：假 `AudioSource` + 假 ASR/翻译 + 内存历史 + 收集 sink，验证事件序列、历史落库、识别失败发错误事件且不中断。
+  - `pipeline`：假 `AudioSource` + 假 ASR/翻译 + 内存历史 + 收集 sink，验证事件序列、历史落库、识别失败发错误事件且不中断；
+  - `commands::overlay`：主窗口尺寸夹取（最小/最大边界与工作区）、显示器钳制偏好守卫（`clamped_preference_guard_detects_monitor_capped_sizes`）、悬浮窗保存只合并实时位置并保留草稿宽高、主窗口缩放 300ms 防抖落盘的代数保护（成功返回快照；显式保存递增代数后过期任务返回 `None` 被丢弃）。
 - Rust 集成/烟测：本地 Ollama（已运行，`qwen3:4b-instruct`）验证 LLM 翻译真实请求；Google 端点真实请求验证；WASAPI 设备枚举与短时采集烟测（可选，取决于当前声卡）；whisper 模型下载后本地转写烟测（网络允许时）。
-- 前端：`pnpm check:versions`、`pnpm typecheck`、`pnpm test:unit`（vitest + testing-library：工具函数、快捷键、设置页、字幕流、悬浮窗、历史分页/重试、引导与命令面板）、`pnpm build:renderer`；发布流水线见 `.github/workflows/release.yml`。
+- 前端：`pnpm check:versions`、`pnpm typecheck`、`pnpm test:unit`（vitest + testing-library：工具函数、快捷键、设置页（含窗口尺寸滑块、外部主窗口尺寸同步且保留其他未保存修改与本地已编辑滑块）、字幕流、悬浮窗、历史分页/重试、引导与命令面板、侧边栏折叠与持久化）、`pnpm build:renderer`；发布流水线见 `.github/workflows/release.yml`。
 - 视觉验证：`scripts/visual-check.mjs` 用本机 Chrome / Edge（`playwright-core`）打开 Vite 预览（devMock 提供数据），在 1440×900 浅/深色下截取实时页、历史页、设置页与悬浮窗，页面或控制台错误会使脚本失败；另用 980×680（真实窗口尺寸）逐页检查布局与命令面板。
 - 整体：`cargo clippy --all-targets -- -D warnings`、`cargo test`、`cargo build`；启动构建出的 exe 确认存活后关闭。
 - 未验证项（交付时说明）：真实 GPU 悬浮窗透明/置顶/拖动、真实声卡回环长时间稳定性、真实云 API Key 调用。

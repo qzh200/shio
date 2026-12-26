@@ -8,7 +8,7 @@
 2. **单一强调色**：潮汐青只用于主操作、焦点、选中态、实时状态与关键数值；不铺渐变背景，不用蓝紫渐变。
 3. **玻璃只服务可读性**：顶栏与悬浮窗使用半透明 + 模糊；正文面板保持不透明。
 4. **数字是主角**：会话时长、延迟、段数采用 20px 左右的等宽粗体与 `tabular-nums`；标题 20px，正文 13px，说明 11.5–12.5px。
-5. **动效轻、短、可关闭**：页面切换 180ms 淡入上移，字幕条目 220ms 入场，状态点呼吸环 1.9s；全部尊重 `prefers-reduced-motion`。
+5. **动效轻、短、可关闭**：页面切换 180ms 淡入上移，字幕条目 220ms 入场，状态点呼吸环 1.9s，侧边栏展开/收起 200ms 宽度过渡；全部尊重 `prefers-reduced-motion`。
 6. **键盘优先**：`Ctrl+1/2/3` 切页，`Ctrl+K` 打开命令面板，方向键 + 回车执行命令，`Esc` 关闭，`?` 打开快捷键帮助；系统级全局快捷键在主窗口隐藏或视频全屏时同样生效，可在设置页「通用」中自定义（默认 `Ctrl+Shift+Space` 启停翻译、`Ctrl+Shift+P` 暂停/继续翻译、`Ctrl+Shift+H` 显隐悬浮窗、`Ctrl+Shift+O` 显隐原文、`Ctrl+Shift+L` 点击穿透；空绑定即禁用）。
 
 ## 2. 令牌
@@ -20,8 +20,8 @@
 | 语义 | 深色 | 浅色 | 用途 |
 |---|---|---|---|
 | `--canvas` | `#07090c` | `#f1f4f7` | 窗口底色，叠加两处低透明度径向光晕 |
-| `--rail` | `#0a0d11` | `#fbfcfd` | 左侧图标栏（不透明） |
-| `--rail-border` | `rgba(255,255,255,.06)` | `rgba(12,18,25,.1)` | 图标栏右边框 |
+| `--rail` | `#0a0d11` | `#fbfcfd` | 左侧可折叠导航栏（不透明） |
+| `--rail-border` | `rgba(255,255,255,.06)` | `rgba(12,18,25,.1)` | 导航栏右边框 |
 | `--surface-1` | `#0e1218` | `#ffffff` | `.panel` 内容面板 |
 | `--surface-2` | `#141922` | `#f6f8fa` | 嵌入卡片、输入框、统计块 |
 | `--surface-3` | `#1b222d` | `#eceff4` | 悬停、工具提示、开关轨道 |
@@ -57,13 +57,14 @@
 ### 2.5 品牌与图标
 
 - 品牌标记 `BrandMark`（`src/components/layout/BrandMark.tsx`）：内联 SVG，两道潮汐弧使用 `hsl(var(--primary))`，底部字幕基线使用 `var(--text-strong)`，`aria-hidden`；随主题令牌着色，直接作为品牌符号使用，不再套渐变磁贴。
-- 应用与站点图标：`src/assets/app-icon.svg` 为 1024 母版（石墨圆角方形 + 两道青色潮汐弧 + 浅色字幕基线），`public/favicon.svg` 为同几何的固定配色站点图标，`src-tauri/icons/` 由母版重新生成（`32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.ico` 等）；与 `BrandMark` 同构。
-- 共享图标映射 `src/lib/icons.ts`：`PAGE_ICONS`（`live` `Captions`、`history` `History`、`settings` `Settings`）、`SETTINGS_SECTION_ICONS`（`audio` `AudioLines`、`asr` `Mic`、`translation` `Languages`、`overlay` `Layers`、`general` `SlidersHorizontal`）、`AUDIO_SOURCE_ICONS`（`loopback` `MonitorSpeaker`、`microphone` `Mic`）与 `AUDIO_SOURCE_OPTIONS`（音频来源值 + 显示名「系统声音 / 麦克风」+ 图标）、`PHASE_ICONS`（`idle` / `listening` `AudioLines`、`paused` `Pause`、`recognizing` `ScanText`、`translating` `Languages`、`error` `TriangleAlert`）。图标栏、命令面板、设置页、实时页音频来源、首次引导与会话控制台相位环统一从这里取图标，不再各自维护映射。
+- 应用与站点图标：`src/assets/app-icon.svg` 为 1024 母版（薄荷→青绿渐变 `#5eead4` → `#0d9488` 圆角方形底 + 白色 0.35 内高光描边 + 深墨绿 `#052e2a` 两道潮汐弧 + 白色字幕基线），`public/favicon.svg` 镜像同一几何与配色，`src-tauri/icons/` 由母版重新生成（`32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.ico`、`icon.png` 等，未生成 android / ios 目录）；与 `BrandMark` 几何同构，`BrandMark` 保持主题令牌着色（`hsl(var(--primary))` / `var(--text-strong)`）与几何不变。
+- 共享图标映射 `src/lib/icons.ts`：`PAGE_ICONS`（`live` `Captions`、`history` `History`、`settings` `Settings`）、`SETTINGS_SECTION_ICONS`（`audio` `AudioLines`、`asr` `Mic`、`translation` `Languages`、`overlay` `Layers`、`general` `SlidersHorizontal`）、`AUDIO_SOURCE_ICONS`（`loopback` `MonitorSpeaker`、`microphone` `Mic`）与 `AUDIO_SOURCE_OPTIONS`（音频来源值 + 显示名「系统声音 / 麦克风」+ 图标）、`PHASE_ICONS`（`idle` / `listening` `AudioLines`、`paused` `Pause`、`recognizing` `ScanText`、`translating` `Languages`、`error` `TriangleAlert`）。侧边栏、命令面板、设置页、实时页音频来源、首次引导与会话控制台相位环统一从这里取图标，不再各自维护映射。
 
 ## 3. 外壳
 
-- `src/components/layout/AppShell.tsx`：`PipelineProvider` 之上组合图标栏、顶栏、页面切换、命令面板、首次使用引导 `OnboardingDialog` 与快捷键帮助 `ShortcutHelpDialog`；全局监听 `Ctrl+K`、`Ctrl+1/2/3` 与 `?`（`?` 在输入框 / textarea / contentEditable 内或带修饰键时不触发）。`["settings"]` 加载成功且 `general.onboarded === false` 时显示引导对话框，跳过或完成后写入 `onboarded = true`；设置加载失败不显示。
-- `SidebarRail`（68px，不透明 `--rail` 背景 + `--rail-border` 右边框）：品牌标记 `BrandMark`（40px 容器内 32px 图标，无渐变磁贴）、三个导航按钮（`nav[aria-label="主导航"]`，可访问名称为「实时翻译 / 历史记录 / 设置」，图标来自 `PAGE_ICONS`）、激活态青色底块（无左侧指示条）；实时会话运行中在「实时翻译」按钮右上角显示呼吸小圆点（`rail-live-indicator`）；底部仅保留版本号，命令面板入口只在顶栏。
+- `src/components/layout/AppShell.tsx`：`PipelineProvider` 之上组合可折叠侧边栏、顶栏、页面切换、命令面板、首次使用引导 `OnboardingDialog` 与快捷键帮助 `ShortcutHelpDialog`；全局监听 `Ctrl+K`、`Ctrl+1/2/3` 与 `?`（`?` 在输入框 / textarea / contentEditable 内或带修饰键时不触发）。`["settings"]` 加载成功且 `general.onboarded === false` 时显示引导对话框，跳过或完成后写入 `onboarded = true`；设置加载失败不显示。
+- `SidebarRail`（可折叠，`aside#app-sidebar`，`data-collapsed="true|false"`，不透明 `--rail` 背景 + `--rail-border` 右边框，宽度过渡 200ms 且 `motion-reduce:transition-none`）：默认展开 208px，头部为 `BrandMark`（32px）+ `Shio` 字标 + 「收起侧边栏」切换按钮（`PanelLeftClose`，`aria-expanded="true"`）；导航为全宽行（图标来自 `PAGE_ICONS` + 可见文字标签，激活态青色底块，无左侧指示条），实时会话运行中在「实时翻译」行右侧显示呼吸小圆点（`rail-live-indicator`）；底部仅保留版本号（左对齐），命令面板入口只在顶栏。
+- 折叠态 68px：头部为居中 `BrandMark`（40px 容器内 32px 图标）+ 「展开侧边栏」切换按钮（`PanelLeftOpen`，`aria-expanded="false"`）；导航为 44px 图标按钮（标签以 `sr-only` 保留可访问名称，运行圆点位于按钮右上角）；底部版本号居中。两种状态下导航均为 `nav[aria-label="主导航"]`、按钮可访问名称保持「实时翻译 / 历史记录 / 设置」，悬停 Tooltip（右侧）显示页面名 + `Ctrl <shortcut>` 键帽；折叠状态持久化在 `localStorage` 键 `shio.sidebar.collapsed`（`"1"` 折叠，缺省或其他值展开）。
 - `TopBar`（48px，`.surface-glass` + `border-b border-[var(--glass-border)]`）：左侧胶囊会话状态按钮（相位点 + 阶段 + 运行时长 + 悬停显现的 `ChevronRight`，标题「打开实时翻译」）；仅在非实时页（`page !== "live"`）显示分隔线与引擎链路；右侧「搜索命令」按钮显示 `Ctrl K` 键帽。
 - `PageHeader`：页面标题 + 说明 + 右侧操作，无底边框，由页面呼吸空间与面板隔开。
 - `CommandPalette`：Radix Dialog 承载的搜索框 + 分组列表（最近使用 / 导航 / 会话 / 音频 / 悬浮窗 / 界面 / 设置），支持方向键、回车、悬停选中、过滤与空结果提示；导航、音频来源与设置分区命令的图标来自 `src/lib/icons.ts` 的共享映射；命令覆盖页面跳转、启停会话、暂停/继续翻译（运行中）、切换音频来源、切换点击穿透（开启成功提示「已开启点击穿透，使用全局快捷键或托盘菜单关闭」，关闭提示「已关闭点击穿透」）、锁定/解锁与重置/预设悬浮窗位置（顶部居中 / 底部居中 / 右上角）、显示/隐藏原文、重新打开使用引导、查看快捷键、跳转设置分区（`onNavigate(page, section?)` 联动 `AppShell` 的 `settingsSection`）与切换主题；保存类命令直接持久化并更新 `["settings"]` 缓存。MRU 存于 `localStorage` 键 `shio.palette.mru`（最多 5 个命令 id，最近优先；损坏值按空处理），仅在搜索词为空时作为「最近使用」分组展示，执行命令时更新。
@@ -114,7 +115,7 @@ SubtitleFeed（.panel，flex-1）
 
 ### 4.3 设置 `features/settings`
 
-- `PageHeader` 右侧：未保存徽标（有改动时）、「恢复默认」、「保存设置」；「保存设置」在没有未保存改动时禁用（保存中或恢复默认中同样禁用）。「恢复默认」打开确认对话框「恢复默认设置」（说明会重置 API Key、模型路径、悬浮窗几何与快捷键），只有点击「确认恢复」才调用 `resetSettings`，「取消」仅关闭对话框。
+- `PageHeader` 右侧：未保存徽标（有改动时）、「恢复默认」、「保存设置」；「保存设置」在没有未保存改动时禁用（保存中或恢复默认中同样禁用）。页面说明为「配置音频来源、语音识别、翻译服务商、悬浮窗外观、窗口尺寸与主题。」；「恢复默认」打开确认对话框「恢复默认设置」（说明会重置 API 密钥、模型路径、悬浮窗位置与大小、主窗口尺寸以及快捷键，且无法撤销；恢复默认同时将主窗口尺寸恢复为 980×680），只有点击「确认恢复」才调用 `resetSettings`，「取消」仅关闭对话框。
 - 布局：两栏网格 `md:grid-cols-[204px_minmax(0,860px)]`，左栏固定 204px，右栏内容最大 860px 且左对齐（不居中）。
 - 左栏 `nav[aria-label="设置分区"]` 面板：音频 / 语音识别 / 翻译服务 / 悬浮窗 / 通用，图标来自 `SETTINGS_SECTION_ICONS`，带滚动高亮（scrollspy）；某分区有未保存改动时，该项右侧显示琥珀色圆点（`aria-hidden`）。
 - 右栏滚动区：运行中提示、保存错误、「引擎就绪」区块、五个 `<section aria-labelledby>` 分区；每个分区由 `SectionHeading`（图标磁贴 + 标题 + 说明）+ `.panel` 表单组成。
@@ -124,9 +125,12 @@ SubtitleFeed（.panel，flex-1）
   - 音频：来源分段（`系统声音` / `麦克风`）+ 设备下拉（缺失设备时显示「原设备不可用，请重新选择」并允许修复）+ 四个滑块。
   - 语音识别：本地 Whisper / OpenAI 兼容分段；本地模式展示模型路径、模型下载源分段（官方 HuggingFace / 国内镜像 hf-mirror，绑定草稿 `asr.local.downloadSource`）与 `ModelManager`（模型列表 `li[aria-label=模型名称]`、下载进度条、错误重试、下载后校验文件大小与 SHA256、「当前使用」徽标、「设为当前」写入草稿路径、「删除」确认对话框）；OpenAI 模式展示 Base URL / API Key / 模型；底部「测试识别」用当前草稿 `Settings` 调 `testAsr(draft)` 并显示结果/失败提示。
   - 翻译服务：服务商下拉 + 源/目标语言 + 术语表 textarea（`translation.glossary`，占位 `原文 = 译文`，说明用于 LLM 翻译与语音识别提示）+ 按服务商动态字段（DeepL Pro 开关、Microsoft 区域、LLM Base URL/模型等）；「测试翻译」用固定英文句子与当前草稿 `Settings` 调 `testTranslation`。
-  - 悬浮窗：不透明度 / 字号 / 最大行数滑块 + 显示原文 / 点击穿透 / 锁定位置开关 + 对比度分段（「标准」/「高对比」，绑定草稿 `overlay.contrast`）+ 位置预设按钮「顶部居中」「底部居中」「右上角」（调用 `setOverlayPreset`，草稿有改动时禁用并提示「保存或撤销修改后调整位置」，成功后更新 `["settings"]` 缓存）+ 「显示/隐藏悬浮窗」。
+  - 悬浮窗：不透明度 / 字号 / 最大行数 / 宽度（320–2400，步进 20）/ 高度（120–1200，步进 10）滑块（宽高绑定草稿 `overlay.width` / `overlay.height`，提示「范围 320–2400 px。」/「范围 120–1200 px。」）+ 显示原文 / 点击穿透 / 锁定位置开关 + 对比度分段（「标准」/「高对比」，绑定草稿 `overlay.contrast`）+ 位置预设按钮「顶部居中」「底部居中」「右上角」（调用 `setOverlayPreset`，草稿有改动时禁用并提示「保存或撤销修改后调整位置」，成功后更新 `["settings"]` 缓存）+ 「显示/隐藏悬浮窗」。
   - 通用：
     - 外观主题分段（`role="group" aria-label="外观主题"`：跟随系统 / 浅色 / 深色）。
+    - 主窗口尺寸面板（标题「主窗口尺寸」）：`主窗口宽度`（720–2400，步进 20）与 `主窗口高度`（480–1600，步进 10）滑块，绑定草稿 `general.mainWindowWidth` / `general.mainWindowHeight`，提示「范围 720–2400 px。」/「范围 480–1600 px。」，面板底部说明「保存后立即调整主窗口尺寸；直接拖动窗口边缘调整的尺寸也会被记住。」。
+    - 主窗口尺寸同步：保存设置或恢复默认时经 `apply_main_window_size` 应用（最大化/最小化期间把按当前显示器工作区夹取后的目标暂存到 `AppState.pending_main_size`，窗口恢复后首次缩放事件应用该目标并忽略系统恢复尺寸，保留保存的尺寸偏好）；启动时不按设置调整窗口，由 `adopt_main_window_size` 把 window-state 插件恢复后的实际逻辑尺寸同步进 `general.mainWindowWidth/Height`（跳过最大化/最小化、夹取到主窗口边界、只写内存与设置文件、不广播），升级或首次启动保留已记住的窗口尺寸。
+    - 手动缩放与外部同步：手动缩放由 `WindowEvent::Resized` 进入 `handle_main_resized`，300ms 防抖落盘后广播 `settings-changed`；与当前已保存值相等、或等于按当前显示器工作区夹取后的已保存偏好（`is_clamped_preference`）的尺寸会被忽略，避免小显示器临时缩小窗口覆盖偏好；`useSettings` 收到仅主窗口宽高变化的外部事件时，把新宽高合入草稿（若用户已在本地编辑宽高滑块则保留本地值，其他未保存修改始终保留），其他外部变更仍整体替换草稿。
     - 全局快捷键编辑器：按 `GLOBAL_SHORTCUT_ACTIONS` 列出 5 个动作（开始/停止翻译、暂停/继续翻译、显示/隐藏悬浮字幕窗、显示/隐藏原文、切换点击穿透）；每个动作以 `<Kbd>` 键帽显示当前绑定（空绑定显示「未绑定」），支持录制下一组按键（`acceleratorFromEvent`，`Esc` 取消录制）与 Backspace/Delete 或「清除」解绑（写入空字符串）；`validateShortcuts` 错误内联展示；通过 `shortcutStatus()` 查询系统注册结果，`registered === false && error !== null` 的条目汇总到 `role="alert"` 警告块「部分全局快捷键未生效」，逐条显示 `<accelerator> — <error>（可能被其他程序占用）`，保存或恢复默认后刷新该查询。
     - 关闭行为分段（`tray` 最小化到托盘 / `quit` 退出程序）与「开机自动启动」开关（`launchAtLogin`）。
     - 「重新打开使用引导」按钮：用已保存设置立即写入 `general.onboarded = false` 并更新 `["settings"]` 缓存，触发 `OnboardingDialog`。
@@ -142,7 +146,7 @@ SubtitleFeed（.panel，flex-1）
 - 字幕区按 `maxLines` 显示最近若干条，译文 1em 半粗、原文 0.78em 弱化；当前句加粗保持不透明，较早句子弱化（`opacity-60`）；识别完成等待译文期间显示中间态行（`overlay-interim`：原文 + 「翻译中…」）；空状态显示「等待音频…」与说明，未运行时在空状态内提供主色胶囊「开始监听」（`aria-label="开始监听"`，顶栏「开始」按钮保留）；字体、对比度与主题实时响应 `settings-changed`。
 - 位置预设：`set_overlay_preset("top-center" | "bottom-center" | "top-right")` 将悬浮窗在当前显示器的可用工作区内定位（距边缘 24px），持久化并应用，随后广播 `settings-changed`。
 - 运行中 15 秒没有新的字幕活动时，`overlay-frame` 标记 `data-idle="true"` 并淡化（`opacity-60 hover:opacity-100`），有新活动或停止后恢复；`overlay-card` 的内联 `fontSize` / `opacity` 契约不变。
-- 后端在 `WindowEvent::Moved` 时记忆悬浮窗位置（300ms 防抖写入，不广播 `settings-changed`），保存设置时合并窗口实时位置与尺寸，并按显示器可用区域夹取位置。
+- 悬浮窗窗口尺寸来自 `settings.overlay.width` / `height`（默认 760×260，范围 320–2400 / 120–1200），保存后经 `apply_overlay_settings` 应用；后端在 `WindowEvent::Moved` 时记忆悬浮窗位置（300ms 防抖写入，不广播 `settings-changed`），保存设置时只合并窗口实时位置、不覆盖草稿中的宽高（`merge_live_overlay_window`），并按显示器可用区域夹取位置。
 
 ## 5. 组件约定
 
@@ -156,17 +160,21 @@ SubtitleFeed（.panel，flex-1）
 ## 6. 测试与视觉契约
 
 - 智能组件测试不得依赖内部类名（除下方明确列出的契约）；页面可访问名称与文案是稳定契约。
+- `SidebarRail` / `AppShell`：侧边栏初始展开（`aside#app-sidebar` 的 `data-collapsed="false"`，导航行内「设置」可见，切换按钮「收起侧边栏」`aria-expanded="true"`）；点击后 `data-collapsed="true"`、切换按钮变为「展开侧边栏」（`aria-expanded="false"`）、`localStorage["shio.sidebar.collapsed"] === "1"`，导航按钮可访问名称仍为「实时翻译 / 历史记录 / 设置」（标签 `sr-only`）；卸载并重新挂载后保持折叠。
 - `LivePage`：整页仅一个 `role="status"`（SubtitleFeed 头部不重复阶段/运行指示）；按钮名「开始翻译 / 停止翻译」，运行中显示「暂停」、暂停中显示「继续翻译」，待机无暂停按钮；仅待机「开始翻译」为实心主色，运行中「暂停 / 继续翻译 / 停止翻译」为描边按钮；运行中切换来源或设备弹出「切换音频来源」确认对话框（「取消」/「确认切换」），确认后结束当前会话、保存设置并开始新会话，DOM 不再出现「停止后可切换」；`stat-segments` / `stat-latency` / `stat-duration` 存在且数值格式正确；`LevelMeter` 顶部显示 `语音检测阈值 NN%` 与 `当前 NN%`，`vad-threshold-line` 带可访问名称「语音检测阈值」；字幕流为 `role="log" aria-label="字幕流"`，条目含 `HH:mm:ss`、`NNN ms`、翻译失败徽标与「重试翻译」按钮，检测语言码（如 `EN`）仅在首行与语言变化行显示；用户滚动离开底部时自动滚动暂停并出现「回到最新」按钮，点击后恢复跟随并隐藏按钮；中间态字幕 `interim-line-<interimId>` 位于字幕流内并在最终字幕到达后移除；就绪预检 `readiness-issues` 不带 `role="status"` / `role="alert"`，仅在待机且有问题时出现。
 - `HistoryPage`：空状态 `history-empty-icon` 内含 svg，无「导出」，且不渲染「清空历史」；有会话时「清空历史」位于左侧「会话列表」标题栏内，仍打开「清空历史记录」确认对话框；会话按钮以标题或时间为可访问名称（未命名时日期，默认压缩）——测试按 `会话按钮` 的可访问名称约定；删除按钮 `删除会话 <日期>`；语言对文本精确为 `English → 简体中文` 这类扁平字符串；确认对话框保留「删除会话」「清空历史记录」「确认删除」「确认清空」「取消」；导出对话框「导出会话」/ 格式选项 /「导出」，重命名「重命名会话」/「会话标题」，复制「复制全部」「复制字幕」，失败筛选「全部」「仅看失败 (n)」；分页「加载更多」仅在满页时出现并追加下一页；失败行提供「重试翻译」并原位替换译文；详情字幕行带 `virtual-row` 类并只在不同语言的行显示语言码。
 - `SettingsPage`：区块用 `role="region"` 名称「翻译服务」「语音识别」；提示原文「会话进行中：悬浮窗外观立即生效，其余设置下次开始会话时生效」；按钮「保存设置」「恢复默认」「测试识别」「测试翻译」「重试」「重新检测」「设为当前 <label>」「删除 <label>」「打开数据目录」「重新打开使用引导」「检查更新」「立即更新」「导出诊断信息」「确认恢复」「清除」；「保存设置」在无未保存改动时禁用，修改后启用；有改动的分区在左侧导航项内显示未保存圆点；「引擎就绪」标题与「重新检测」按钮位于 `readiness-card` 面板外；模型行 `listitem[name=<label>]`；主题组「外观主题」；「引擎就绪」卡不是 region；「恢复默认」先打开「恢复默认设置」确认对话框，取消不调用重置；快捷键编辑显示「未绑定」/ 键帽，注册失败时 `role="alert"` 块含「部分全局快捷键未生效」与逐条 `<accelerator> — <error>`；关闭行为分段（最小化到托盘 / 退出程序）、「开机自动启动」开关、悬浮窗对比度分段（标准 / 高对比）与位置预设按钮（「顶部居中」「底部居中」「右上角」）、术语表 textarea 与模型下载源分段（官方 HuggingFace / 国内镜像 hf-mirror）；滑块数值以纯等宽文本呈现；「测试识别」「测试翻译」传递当前草稿设置。
 - `Overlay`：testid `overlay-frame`、`overlay-card`、`overlay-content`、`overlay-top-bar`、`overlay-status-dot`、`overlay-line-<id>`、`overlay-interim`；状态点类名包含 `bg-muted-foreground/60`、`bg-success` 与运行时的 `motion-safe:animate-pulse`；按钮可访问名称「开始 / 停止 / 主窗口 / 隐藏 / 隐藏原文（或显示原文）」，原文开关为胶囊按钮并带 `aria-pressed`；高对比设置下 `overlay-card` 带 `overlay-contrast-high`，字幕文本元素带 `overlay-text`；当前句保持不透明、较早句 `opacity-60`；顶栏默认 `opacity-0`，悬浮窗悬停/聚焦后显示；空闲 15 秒后 `overlay-frame` 带 `data-idle="true"`；暂停阶段显示来自 `PHASE_META` 的「已暂停」；`clickThrough` 为真时 `overlay-click-through-badge` 始终存在（无需悬停，可访问名称为 `CLICK_THROUGH_HINT`），为假时不存在；空状态且未运行时显示「开始监听」按钮，运行中不显示。
 - 引导、快捷键帮助与命令面板：`["settings"]` 已加载且 `general.onboarded === false` 时显示 `OnboardingDialog`（步骤按钮「上一步」「下一步」，提供「跳过引导」「开始使用」「重新检测」「前往设置」且可访问名称为「前往设置：语音识别 / 翻译服务」）；`?` 打开 `ShortcutHelpDialog`（「窗口内」列出 `Ctrl+K` 与 `Ctrl+1/2/3`，「全局（任意窗口生效）」列出当前全局快捷键，空绑定显示「未绑定」，含「在设置中修改」）；命令面板含「暂停翻译 / 继续翻译」「显示原文 / 隐藏原文」「悬浮窗位置：顶部居中 / 底部居中 / 右上角」「重新打开使用引导」「查看快捷键」，`shio.palette.mru` 保存最多 5 条最近命令并在空搜索时显示「最近使用」；切换点击穿透成功提示「已开启点击穿透，使用全局快捷键或托盘菜单关闭」/「已关闭点击穿透」。
 
+- `SettingsPage`（窗口尺寸）：悬浮窗「宽度」「高度」滑块（默认 760 / 260）与主窗口「主窗口宽度」「主窗口高度」滑块（默认 980 / 680）更新草稿并在保存时提交 `overlay.width` / `overlay.height` 与 `general.mainWindowWidth` / `general.mainWindowHeight`；主窗口尺寸块显示「保存后立即调整主窗口尺寸；直接拖动窗口边缘调整的尺寸也会被记住。」；外部 `settings-changed` 仅改变主窗口宽高时，未在本地编辑宽高滑块则合并新尺寸并保留其他未保存改动（保存时一并提交），任一宽高滑块已在本地编辑则保留草稿本地值；非尺寸变化的外部事件整体替换草稿。
+- 后端契约（Rust 单元测试）：`GeneralSettings` 默认 `mainWindowWidth` / `mainWindowHeight` 为 980 / 680（camelCase 键），校验拒绝 720–2400 / 480–1600 之外的值；`clamp_main_window_size` 遵守最小/最大边界与当前显示器工作区；`is_clamped_preference` 识别被工作区钳制的已保存尺寸、不覆盖偏好（`clamped_preference_guard_detects_monitor_capped_sizes`）；`merge_live_overlay_position` 只合并实时位置、保留设置中的宽高；主窗口缩放经 300ms 防抖落盘并广播 `settings-changed`，受 `main_resize_generation` 代数保护（成功返回快照，显式保存同时递增 `main_resize_generation` 与 `overlay_move_generation`，过期任务返回 `None` 被丢弃）；启动通过 `adopt_main_window_size` 同步恢复后的窗口尺寸而不主动调整窗口，最大化/最小化期间暂存目标到 `pending_main_size`。
+
 ## 7. 验证流程
 
 1. `pnpm -s check:versions && pnpm -s typecheck && pnpm -s test:unit`。
 2. 启动 `pnpm dev:renderer` 作为受管服务，然后运行 `node scripts/visual-check.mjs --no-server --out scripts/.shots`（1440×900，浅/深色，失败即非零退出）；结束后停止服务。
-3. 用 Playwright 在本机 Chrome / Edge 下以 980×680（Tauri 真实窗口尺寸，最小 860）检查浅/深色的实时页（待机与运行）、历史页、设置页、命令面板与悬浮窗；读取截图确认没有溢出、裁切与对比度不足。
+3. 用 Playwright 在本机 Chrome / Edge 下以 980×680（Tauri 真实窗口默认尺寸，最小 720×480，主窗口尺寸可在设置中调整）检查浅/深色的实时页（待机与运行）、历史页、设置页、命令面板与悬浮窗；读取截图确认没有溢出、裁切与对比度不足。
 4. 最终 `pnpm -s build`。
 5. 后端：`cargo test`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`（在 `src-tauri` 下）。
 6. `scripts/.shots/` 是临时截图目录，不提交。
