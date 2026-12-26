@@ -57,15 +57,15 @@
 ### 2.5 品牌与图标
 
 - 品牌标记 `BrandMark`（`src/components/layout/BrandMark.tsx`）：内联 SVG，一道墨色单波浪使用 `var(--text-strong)`，下方青色字幕短条使用 `hsl(var(--primary))`，`aria-hidden`；随主题令牌着色，直接作为品牌符号使用，不套底板磁贴。
-- 应用与站点图标：`src/assets/app-icon.svg` 为 1024 母版（瓷白→雾灰渐变 `#ffffff` → `#e9eff6` 圆角方形底 + 墨蓝 0.14 细描边 + 墨蓝 `#0f2942` 单波浪 + 青色 `#0f9e8a` 字幕短条），`public/favicon.svg` 镜像同一几何与配色，`src-tauri/icons/` 由母版重新生成（`32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.ico`、`icon.png` 等，未生成 android / ios 目录）；与 `BrandMark` 几何同构，`BrandMark` 采用主题令牌着色（`var(--text-strong)` 波浪 / `hsl(var(--primary))` 字幕条）。
+- 应用与站点图标：`src/assets/app-icon.svg` 为 1024 母版（瓷白→雾灰渐变 `#ffffff` → `#e9eff6` 圆角方形底 + 墨蓝 0.14 细描边 + 墨蓝 `#0f2942` 单波浪 + 青色 `#0f9e8a` 字幕短条），`public/favicon.svg` 镜像同一几何与配色，`src-tauri/icons/` 由母版重新生成（`32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.ico`、`icon.png` 等，未生成 android / ios 目录），NSIS 安装包与卸载程序图标经 `tauri.conf.json` 的 `bundle.windows.nsis.installerIcon` / `uninstallerIcon` 同样指向 `icons/icon.ico`；与 `BrandMark` 几何同构，`BrandMark` 采用主题令牌着色（`var(--text-strong)` 波浪 / `hsl(var(--primary))` 字幕条）。
 - 共享图标映射 `src/lib/icons.ts`：`PAGE_ICONS`（`live` `Captions`、`history` `History`、`settings` `Settings`）、`SETTINGS_SECTION_ICONS`（`audio` `AudioLines`、`asr` `Mic`、`translation` `Languages`、`overlay` `Layers`、`general` `SlidersHorizontal`）、`AUDIO_SOURCE_ICONS`（`loopback` `MonitorSpeaker`、`microphone` `Mic`）与 `AUDIO_SOURCE_OPTIONS`（音频来源值 + 显示名「系统声音 / 麦克风」+ 图标）、`PHASE_ICONS`（`idle` / `listening` `AudioLines`、`paused` `Pause`、`recognizing` `ScanText`、`translating` `Languages`、`error` `TriangleAlert`）。侧边栏、命令面板、设置页、实时页音频来源、首次引导与会话控制台相位环统一从这里取图标，不再各自维护映射。
 
 ## 3. 外壳
 
 - `src/components/layout/AppShell.tsx`：`PipelineProvider` 之上组合可折叠侧边栏、顶栏、页面切换、命令面板、首次使用引导 `OnboardingDialog` 与快捷键帮助 `ShortcutHelpDialog`；全局监听 `Ctrl+K`、`Ctrl+1/2/3` 与 `?`（`?` 在输入框 / textarea / contentEditable 内或带修饰键时不触发）。`["settings"]` 加载成功且 `general.onboarded === false` 时显示引导对话框，跳过或完成后写入 `onboarded = true`；设置加载失败不显示。
-- `SidebarRail`（可折叠，`aside#app-sidebar`，`data-collapsed="true|false"`，不透明 `--rail` 背景 + `--rail-border` 右边框，宽度过渡 200ms 且 `motion-reduce:transition-none`）：默认展开 208px，头部为 `BrandMark`（32px）+ `Shio` 字标 + 「收起侧边栏」切换按钮（`PanelLeftClose`，`aria-expanded="true"`）；导航为全宽行（图标来自 `PAGE_ICONS` + 可见文字标签，激活态青色底块，无左侧指示条），实时会话运行中在「实时翻译」行右侧显示呼吸小圆点（`rail-live-indicator`）；底部仅保留版本号（左对齐），命令面板入口只在顶栏。
-- 折叠态 68px：头部为居中 `BrandMark`（40px 容器内 32px 图标）+ 「展开侧边栏」切换按钮（`PanelLeftOpen`，`aria-expanded="false"`）；导航为 44px 图标按钮（标签以 `sr-only` 保留可访问名称，运行圆点位于按钮右上角）；底部版本号居中。两种状态下导航均为 `nav[aria-label="主导航"]`、按钮可访问名称保持「实时翻译 / 历史记录 / 设置」，悬停 Tooltip（右侧）显示页面名 + `Ctrl <shortcut>` 键帽；折叠状态持久化在 `localStorage` 键 `shio.sidebar.collapsed`（`"1"` 折叠，缺省或其他值展开）。
-- `TopBar`（48px，`.surface-glass` + `border-b border-[var(--glass-border)]`）：左侧胶囊会话状态按钮（相位点 + 阶段 + 运行时长 + 悬停显现的 `ChevronRight`，标题「打开实时翻译」）；仅在非实时页（`page !== "live"`）显示分隔线与引擎链路；右侧「搜索命令」按钮显示 `Ctrl K` 键帽。
+- `SidebarRail`（可折叠，`aside#app-sidebar`，`data-collapsed="true|false"`，不透明 `--rail` 背景 + `--rail-border` 右边框，宽度过渡 200ms 且 `motion-reduce:transition-none`）：默认展开 208px，头部为 `BrandMark`（32px）+ `Shio` 字标 + 「收起侧边栏」切换按钮（`PanelLeftClose`，`aria-expanded="true"`；默认透明隐藏，悬停侧栏或键盘聚焦时淡入，避免常驻突兀）；导航为全宽行（图标来自 `PAGE_ICONS` + 可见文字标签，激活态青色底块，无左侧指示条），实时会话运行中在「实时翻译」行右侧显示呼吸小圆点（`rail-live-indicator`）；底部仅保留版本号（左对齐），命令面板入口只在顶栏。
+- 折叠态 68px：头部为居中 `BrandMark`（40px 容器内 32px 图标；悬停或聚焦时淡出，同时显现覆盖其上的「展开侧边栏」切换按钮 `PanelLeftOpen`，`aria-expanded="false"`）；导航为 44px 图标按钮（标签以 `sr-only` 保留可访问名称，运行圆点位于按钮右上角）；底部版本号居中。两种状态下导航均为 `nav[aria-label="主导航"]`、按钮可访问名称保持「实时翻译 / 历史记录 / 设置」，悬停 Tooltip（右侧）显示页面名 + `Ctrl <shortcut>` 键帽；折叠状态持久化在 `localStorage` 键 `shio.sidebar.collapsed`（`"1"` 折叠，缺省或其他值展开）。
+- `TopBar`（48px，`.surface-glass` + `border-b border-[var(--glass-border)]`）：不展示状态胶囊、引擎链路或面包屑，仅右侧保留「搜索命令」按钮（显示 `Ctrl K` 键帽）。
 - `PageHeader`：页面标题 + 说明 + 右侧操作，无底边框，由页面呼吸空间与面板隔开。
 - `CommandPalette`：Radix Dialog 承载的搜索框 + 分组列表（最近使用 / 导航 / 会话 / 音频 / 悬浮窗 / 界面 / 设置），支持方向键、回车、悬停选中、过滤与空结果提示；导航、音频来源与设置分区命令的图标来自 `src/lib/icons.ts` 的共享映射；命令覆盖页面跳转、启停会话、暂停/继续翻译（运行中）、切换音频来源、切换点击穿透（开启成功提示「已开启点击穿透，使用全局快捷键或托盘菜单关闭」，关闭提示「已关闭点击穿透」）、锁定/解锁与重置/预设悬浮窗位置（顶部居中 / 底部居中 / 右上角）、显示/隐藏原文、重新打开使用引导、查看快捷键、跳转设置分区（`onNavigate(page, section?)` 联动 `AppShell` 的 `settingsSection`）与切换主题；保存类命令直接持久化并更新 `["settings"]` 缓存。MRU 存于 `localStorage` 键 `shio.palette.mru`（最多 5 个命令 id，最近优先；损坏值按空处理），仅在搜索词为空时作为「最近使用」分组展示，执行命令时更新。
 - `OnboardingDialog`：三步首次引导（① 音频来源：来源分段 + 设备选择，修改经 `saveSettings` 保存；② 引擎就绪：`engineReadiness` 状态、「重新检测」与「前往设置」（`aria-label` 为「前往设置：语音识别」/「前往设置：翻译服务」）→ `onNavigate("settings", "asr" | "translation")`；③ 完成：展示当前全局快捷键提示 + 「开始使用」）；提供「上一步」「下一步」「跳过引导」，完成、跳过或关闭均持久化 `general.onboarded = true`。
@@ -116,10 +116,10 @@ SubtitleFeed（.panel，flex-1）
 ### 4.3 设置 `features/settings`
 
 - `PageHeader` 右侧：未保存徽标（有改动时）、「恢复默认」、「保存设置」；「保存设置」在没有未保存改动时禁用（保存中或恢复默认中同样禁用）。页面说明为「配置音频来源、语音识别、翻译服务商、悬浮窗外观、窗口尺寸与主题。」；「恢复默认」打开确认对话框「恢复默认设置」（说明会重置 API 密钥、模型路径、悬浮窗位置与大小、主窗口尺寸以及快捷键，且无法撤销；恢复默认同时将主窗口尺寸恢复为 980×680），只有点击「确认恢复」才调用 `resetSettings`，「取消」仅关闭对话框。
-- 布局：两栏网格 `md:grid-cols-[204px_minmax(0,860px)]`，左栏固定 204px，右栏内容最大 860px 且左对齐（不居中）。
-- 左栏 `nav[aria-label="设置分区"]` 面板：音频 / 语音识别 / 翻译服务 / 悬浮窗 / 通用，图标来自 `SETTINGS_SECTION_ICONS`，带滚动高亮（scrollspy）；某分区有未保存改动时，该项右侧显示琥珀色圆点（`aria-hidden`）。
-- 右栏滚动区：运行中提示、保存错误、「引擎就绪」区块、五个 `<section aria-labelledby>` 分区；每个分区由 `SectionHeading`（图标磁贴 + 标题 + 说明）+ `.panel` 表单组成。
-- 「引擎就绪」区块（非 region，避免与分区重名）：`SectionHeading`（`ShieldCheck` 图标 + 标题「引擎就绪」+ 说明）与「重新检测」按钮位于面板**外**，按钮紧邻标题右侧；面板（`data-testid="readiness-card"`）内展示语音识别与翻译服务的状态点 + 详情，`issues` 非空时逐条列出；保存/恢复默认后刷新就绪与模型列表。`focusSection` 属性用于从命令面板直接滚动到指定分区。
+- 布局：两栏网格 `md:grid-cols-[196px_minmax(0,1fr)]`；窄屏（`< md`）下左栏折叠为顶部自动换行的分区按钮；右栏滚动内容最大宽度 960px 且左对齐（不居中）。
+- 左栏 `nav[aria-label="设置分区"]`：无面板底板的扁平导航，按「识别与翻译」（音频 / 语音识别 / 翻译服务）与「外观与系统」（悬浮窗 / 通用）分组，图标来自 `SETTINGS_SECTION_ICONS`，激活项为青色底块；带滚动高亮（scrollspy）；某分区有未保存改动时，该项右侧显示琥珀色圆点（`aria-hidden`）。
+- 右栏滚动区：运行中提示、保存错误、「引擎就绪」区块、五个 `<section aria-labelledby>` 分区；每个分区为单层 `.panel` 卡片：卡片头部（`SectionHeading` 图标磁贴 + 标题 + 说明）与内容区以分割线隔开，内部表单用留白与顶部分隔线分组，不嵌套 `panel-inset` 卡片。
+- 「引擎就绪」区块（非 region，避免与分区重名）：`SectionHeading`（`ShieldCheck` 图标 + 标题「引擎就绪」+ 说明）与「重新检测」按钮位于面板**外**并与分区标题左对齐，按钮紧邻标题右侧；面板（`data-testid="readiness-card"`）内为双列状态条（语音识别 / 翻译服务的状态点 + 详情，以分隔线分开），`issues` 非空时在下方逐条列出；保存/恢复默认后刷新就绪与模型列表。`focusSection` 属性用于从命令面板直接滚动到指定分区。
 - 滑块（`SliderField`）：标签右侧的数值直接显示为等宽文本（`font-mono text-[11px] tabular-nums`），不使用边框或底色胶囊，`formatValue` 输出文本不变。
 - 子节：
   - 音频：来源分段（`系统声音` / `麦克风`）+ 设备下拉（缺失设备时显示「原设备不可用，请重新选择」并允许修复）+ 四个滑块。
