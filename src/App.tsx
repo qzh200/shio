@@ -6,7 +6,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
-import { History, Settings, type LucideIcon } from "lucide-react";
+import { History, type LucideIcon } from "lucide-react";
 import { Toaster } from "sonner";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { onSettingsChanged, type UnlistenFn } from "@/lib/api/events";
@@ -21,6 +21,7 @@ import { Card } from "@/components/ui/card";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { LivePage } from "@/features/live/LivePage";
 import { PipelineProvider } from "@/features/live/usePipeline";
+import { SettingsPage } from "@/features/settings/SettingsPage";
 
 interface PageMeta {
   title: string;
@@ -30,7 +31,7 @@ interface PageMeta {
   emptyHint: string;
 }
 
-const PAGE_META: Record<Exclude<PageKey, "live">, PageMeta> = {
+const PAGE_META: Record<"history", PageMeta> = {
   history: {
     title: "历史记录",
     description: "回看已保存的会话并导出 Markdown。",
@@ -38,16 +39,9 @@ const PAGE_META: Record<Exclude<PageKey, "live">, PageMeta> = {
     emptyTitle: "历史记录",
     emptyHint: "完成一次翻译会话后，这里会列出会话摘要、逐行字幕与导出操作。",
   },
-  settings: {
-    title: "设置",
-    description: "配置音频来源、识别与翻译服务商、悬浮窗外观与主题。",
-    icon: Settings,
-    emptyTitle: "设置中心",
-    emptyHint: "音频、语音识别、翻译、悬浮窗与通用设置会按分组呈现在这里。",
-  },
 };
 
-function PlaceholderPage({ page }: { page: Exclude<PageKey, "live"> }) {
+function PlaceholderPage({ page }: { page: "history" }) {
   const meta = PAGE_META[page];
   const Icon = meta.icon;
   return (
@@ -98,7 +92,13 @@ function MainShell({ themeMode }: { themeMode: ThemeMode }) {
                 exit={{ opacity: 0, scale: 0.99 }}
                 transition={{ duration: 0.18, ease: "easeOut" }}
               >
-                {page === "live" ? <LivePage /> : <PlaceholderPage page={page} />}
+                {page === "live" ? (
+                  <LivePage />
+                ) : page === "settings" ? (
+                  <SettingsPage />
+                ) : (
+                  <PlaceholderPage page="history" />
+                )}
               </motion.section>
             </AnimatePresence>
           </div>
