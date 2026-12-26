@@ -25,6 +25,54 @@ const MIN_VISIBLE_WIDTH: f64 = 80.0;
 const MIN_VISIBLE_HEIGHT: f64 = 40.0;
 /// 悬浮窗拖动落盘防抖时长（毫秒，尾随）。
 const OVERLAY_MOVE_DEBOUNCE_MS: u64 = 300;
+/// 悬浮窗位置预设距工作区边缘的边距（逻辑像素）。
+const OVERLAY_PRESET_MARGIN: f64 = 24.0;
+
+/// 悬浮窗位置预设。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OverlayPreset {
+    TopCenter,
+    BottomCenter,
+    TopRight,
+}
+
+impl OverlayPreset {
+    pub(crate) fn parse(value: &str) -> AppResult<Self> {
+        match value {
+            "top-center" => Ok(Self::TopCenter),
+            "bottom-center" => Ok(Self::BottomCenter),
+            "top-right" => Ok(Self::TopRight),
+            other => Err(AppError::Validation(format!(
+                "不支持的悬浮窗位置预设：{other}"
+            ))),
+        }
+    }
+}
+
+/// 在当前显示器工作区内按预设位置计算悬浮窗左上角（逻辑坐标，24px 边距）。
+pub(crate) fn preset_overlay_position(
+    preset: OverlayPreset,
+    width: f64,
+    height: f64,
+    area: MonitorArea,
+) -> (i32, i32) {
+    let margin = OVERLAY_PRESET_MARGIN;
+    let max_x = (area.x + area.width - width - margin).max(area.x + margin);
+    let max_y = (area.y + area.height - height - margin).max(area.y + margin);
+    let x = match preset {
+        OverlayPreset::TopCenter | OverlayPreset::BottomCenter => {
+            area.x + (area.width - width) / 2.0
+        }
+        OverlayPreset::TopRight => max_x,
+    };
+    let y = match preset {
+        OverlayPreset::TopCenter | OverlayPreset::TopRight => area.y + margin,
+        OverlayPreset::BottomCenter => max_y,
+    };
+    let x = x.clamp(area.x + margin, max_x);
+    let y = y.clamp(area.y + margin, max_y);
+    (x.round() as i32, y.round() as i32)
+}
 
 /// 显示器工作区的逻辑坐标矩形。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,26 +149,40 @@ fn distance_sq(x: f64, y: f64, area: &MonitorArea) -> f64 {
     dx * dx + dy * dy
 }
 
+fn monitor_area_of(monitor: &tauri::Monitor) -> Option<MonitorArea> {
+    let scale = monitor.scale_factor();
+    if scale <= 0.0 {
+        return None;
+    }
+    let area = monitor.work_area();
+    Some(MonitorArea {
+        x: area.position.x as f64 / scale,
+        y: area.position.y as f64 / scale,
+        width: area.size.width as f64 / scale,
+        height: area.size.height as f64 / scale,
+    })
+}
+
 fn logical_monitor_areas(window: &WebviewWindow) -> Vec<MonitorArea> {
     let Ok(monitors) = window.available_monitors() else {
         return Vec::new();
     };
-    monitors
-        .iter()
-        .filter_map(|monitor| {
-            let scale = monitor.scale_factor();
-            if scale <= 0.0 {
-                return None;
-            }
-            let area = monitor.work_area();
-            Some(MonitorArea {
-                x: area.position.x as f64 / scale,
-                y: area.position.y as f64 / scale,
-                width: area.size.width as f64 / scale,
-                height: area.size.height as f64 / scale,
-            })
-        })
-        .collect()
+    monitors.iter().filter_map(monitor_area_of).collect()
+}
+
+/// 悬浮窗当前所在显示器的工作区；无法获取时退回主显示器或首个可用显示器。
+fn overlay_monitor_area(window: &WebviewWindow) -> Option<MonitorArea> {
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        if let Some(area) = monitor_area_of(&monitor) {
+            return Some(area);
+        }
+    }
+    if let Ok(Some(monitor)) = window.primary_monitor() {
+        if let Some(area) = monitor_area_of(&monitor) {
+            return Some(area);
+        }
+    }
+    logical_monitor_areas(window).into_iter().next()
 }
 
 /// 把设置中的悬浮窗尺寸、位置与点击穿透应用到 `overlay` 窗口，位置按显示器工作区钳制。
@@ -229,8 +291,8 @@ pub(crate) fn persist_overlay_move(state: &AppState, generation: u64) {
         return;
     }
     let snapshot = state.settings.read().unwrap().clone();
-    if let Err(err) = state.settings_store.save(&snapshot) {
-        eprintln!("保存悬浮窗位置失败：{err}");
+    if let Err(err) = state.write_settings_file(&snapshot) {
+        log::warn!("保存悬浮窗位置失败：{err}");
     }
 }
 
@@ -258,6 +320,44 @@ pub fn toggle_overlay_locked(app: &AppHandle) -> AppResult<Settings> {
     let state = app.state::<AppState>();
     let locked = !state.settings.read().unwrap().overlay.locked;
     update_overlay_settings(app, &state, |overlay| overlay.locked = locked)
+}
+
+/// 切换悬浮窗原文显示并持久化（命令、托盘与全局快捷键共用）。
+#[tauri::command]
+pub fn toggle_overlay_show_original(app: AppHandle) -> AppResult<Settings> {
+    let state = app.state::<AppState>();
+    let show_original = !state.settings.read().unwrap().overlay.show_original;
+    update_overlay_settings(&app, &state, |overlay| {
+        overlay.show_original = show_original
+    })
+}
+
+/// 把悬浮窗移动到当前显示器工作区的预设位置并保存。
+#[tauri::command]
+pub fn set_overlay_preset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    preset: String,
+) -> AppResult<Settings> {
+    let preset = OverlayPreset::parse(&preset)?;
+    let (width, height) = {
+        let settings = state.settings.read().unwrap();
+        (
+            settings.overlay.width as f64,
+            settings.overlay.height as f64,
+        )
+    };
+    let Some(area) = app
+        .get_webview_window("overlay")
+        .and_then(|window| overlay_monitor_area(&window))
+    else {
+        return Ok(state.settings.read().unwrap().clone());
+    };
+    let (x, y) = preset_overlay_position(preset, width, height, area);
+    update_overlay_settings(&app, &state, |overlay| {
+        overlay.x = x;
+        overlay.y = y;
+    })
 }
 
 #[tauri::command]
@@ -452,6 +552,80 @@ mod tests {
         let memory = state.settings.read().unwrap().clone();
         assert!(memory.overlay.click_through);
         assert_eq!((memory.overlay.x, memory.overlay.y), (333, 444));
+    }
+
+    #[test]
+    fn preset_positions_use_work_area_with_24px_margin() {
+        let area = MonitorArea {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        };
+        assert_eq!(
+            preset_overlay_position(OverlayPreset::TopCenter, 760.0, 260.0, area),
+            (580, 24)
+        );
+        assert_eq!(
+            preset_overlay_position(OverlayPreset::BottomCenter, 760.0, 260.0, area),
+            (580, 756)
+        );
+        assert_eq!(
+            preset_overlay_position(OverlayPreset::TopRight, 760.0, 260.0, area),
+            (1136, 24)
+        );
+
+        // 副屏负坐标工作区按同一规则计算。
+        let left = MonitorArea {
+            x: -1920.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        };
+        assert_eq!(
+            preset_overlay_position(OverlayPreset::BottomCenter, 760.0, 260.0, left),
+            (-1340, 756)
+        );
+        assert_eq!(
+            preset_overlay_position(OverlayPreset::TopRight, 760.0, 260.0, left),
+            (-784, 24)
+        );
+
+        // 工作区比窗口小时仍保持 24px 左上边距，不产生越界负值。
+        let tiny = MonitorArea {
+            x: 0.0,
+            y: 0.0,
+            width: 500.0,
+            height: 200.0,
+        };
+        assert_eq!(
+            preset_overlay_position(OverlayPreset::TopCenter, 760.0, 260.0, tiny),
+            (24, 24)
+        );
+        assert_eq!(
+            preset_overlay_position(OverlayPreset::BottomCenter, 760.0, 260.0, tiny),
+            (24, 24)
+        );
+    }
+
+    #[test]
+    fn overlay_preset_parses_supported_names() {
+        assert_eq!(
+            OverlayPreset::parse("top-center").unwrap(),
+            OverlayPreset::TopCenter
+        );
+        assert_eq!(
+            OverlayPreset::parse("bottom-center").unwrap(),
+            OverlayPreset::BottomCenter
+        );
+        assert_eq!(
+            OverlayPreset::parse("top-right").unwrap(),
+            OverlayPreset::TopRight
+        );
+        assert!(matches!(
+            OverlayPreset::parse("middle"),
+            Err(AppError::Validation(_))
+        ));
     }
 
     #[test]

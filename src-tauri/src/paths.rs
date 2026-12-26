@@ -29,6 +29,16 @@ pub fn models_dir() -> PathBuf {
     data_dir().join("models")
 }
 
+/// 应用日志目录。
+pub fn log_dir() -> PathBuf {
+    data_dir().join("logs")
+}
+
+/// 应用日志文件路径（`data_dir/logs/shio.log`）。
+pub fn log_path() -> PathBuf {
+    log_dir().join("shio.log")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,6 +51,8 @@ mod tests {
         assert_eq!(settings_path(), dir.path().join("settings.json"));
         assert_eq!(db_path(), dir.path().join("shio.db"));
         assert_eq!(models_dir(), dir.path().join("models"));
+        assert_eq!(log_dir(), dir.path().join("logs"));
+        assert_eq!(log_path(), dir.path().join("logs").join("shio.log"));
         std::env::remove_var("SHIO_DATA_DIR");
     }
 }

@@ -1,15 +1,19 @@
 //! Whisper 模型、引擎就绪度与数据目录命令。
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, State};
 use tokio::io::AsyncWriteExt;
 
 use crate::domain::error::{AppError, AppResult};
-use crate::domain::settings::{AsrProviderKind, Settings, TranslationProviderKind};
+use crate::domain::settings::{
+    AsrProviderKind, ModelDownloadSource, Settings, TranslationProviderKind,
+};
 use crate::frontend_events::{ModelDownloadPayload, EVENT_MODEL_DOWNLOAD};
 use crate::paths;
 use crate::providers::expand_tilde;
@@ -55,7 +59,7 @@ fn emit_progress(app: &AppHandle, name: &str, downloaded: u64, total: u64, done:
             done,
         },
     ) {
-        eprintln!("发送模型下载进度事件失败：{err}");
+        log::warn!("发送模型下载进度事件失败：{err}");
     }
 }
 
@@ -111,6 +115,35 @@ pub(crate) fn size_within_tolerance(actual_bytes: u64, expected_mb: u32) -> bool
     actual_bytes >= lower && actual_bytes <= upper
 }
 
+/// 流式计算文件 SHA-256（十六进制小写），避免把大模型整体读入内存。
+pub(crate) fn sha256_file(path: &Path) -> AppResult<String> {
+    let mut file = std::fs::File::open(path)
+        .map_err(|err| download_error(format!("读取模型文件失败：{err}")))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|err| download_error(format!("读取模型文件失败：{err}")))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// 校验文件 SHA-256 是否与模型清单一致；不一致返回带 `whisper_download` 的 Provider 错误。
+pub(crate) fn verify_model_file(path: &Path, expected_sha256: &str) -> AppResult<()> {
+    let actual = sha256_file(path)?;
+    if !actual.eq_ignore_ascii_case(expected_sha256) {
+        return Err(download_error(format!(
+            "模型文件校验失败（SHA-256 不匹配）：期望 {expected_sha256}，实际 {actual}"
+        )));
+    }
+    Ok(())
+}
+
 /// 下载中的模型记录；离开作用域时自动从 AppState 的并发集合移除。
 struct DownloadGuard<'a> {
     state: &'a AppState,
@@ -152,17 +185,22 @@ pub async fn download_whisper_model(
     let spec = whisper_models::find_spec(&name)
         .ok_or_else(|| AppError::Validation(format!("未知的 Whisper 模型：{name}")))?;
     let _guard = try_acquire_download(state.inner(), &name)?;
+    let download_source = state.settings.read().unwrap().asr.local.download_source;
 
     let dir = paths::models_dir();
     tokio::fs::create_dir_all(&dir).await?;
     let final_path = dir.join(spec.file);
     let part_path = dir.join(format!("{}.part", spec.file));
 
-    match fetch_model(&app, &name, spec.file, &part_path).await {
+    match fetch_model(&app, &name, spec.file, &part_path, download_source).await {
         Ok((downloaded, total)) => {
             if !size_within_tolerance(downloaded, spec.size_mb) {
                 let _ = tokio::fs::remove_file(&part_path).await;
                 return Err(download_error("下载的模型大小与预期不符"));
+            }
+            if let Err(err) = verify_model_file(&part_path, spec.sha256) {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return Err(err);
             }
             if let Err(err) = tokio::fs::rename(&part_path, &final_path).await {
                 let _ = tokio::fs::remove_file(&part_path).await;
@@ -185,6 +223,7 @@ async fn fetch_model(
     name: &str,
     file_name: &str,
     part_path: &Path,
+    download_source: ModelDownloadSource,
 ) -> AppResult<(u64, u64)> {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
@@ -192,7 +231,7 @@ async fn fetch_model(
         .build()
         .map_err(|err| download_error(format!("初始化下载客户端失败：{err}")))?;
     let response = client
-        .get(whisper_models::model_url(file_name))
+        .get(whisper_models::model_url(file_name, download_source))
         .send()
         .await
         .map_err(|err| download_error(format!("请求下载地址失败：{err}")))?;
@@ -489,6 +528,34 @@ mod tests {
 
         delete_model_file("tiny", &base, models_dir).unwrap();
         assert!(!tiny.exists());
+    }
+
+    #[test]
+    fn verify_model_file_streams_hash_and_reports_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ggml-tiny.bin.part");
+        std::fs::write(&path, b"hello world").unwrap();
+        let expected = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
+        assert_eq!(sha256_file(&path).unwrap(), expected);
+        verify_model_file(&path, expected).unwrap();
+        verify_model_file(&path, &expected.to_uppercase()).unwrap();
+
+        let err = verify_model_file(&path, &"0".repeat(64)).unwrap_err();
+        assert!(matches!(
+            &err,
+            AppError::Provider { provider, message }
+                if provider == DOWNLOAD_PROVIDER && message.contains("SHA-256")
+        ));
+
+        // 分块流式读取：超过单次 64KB 缓冲区的文件也能正确计算。
+        let large = dir.path().join("large.part");
+        std::fs::write(&large, vec![0xabu8; 150 * 1024]).unwrap();
+        let expected_large = {
+            let mut hasher = Sha256::new();
+            hasher.update(vec![0xabu8; 150 * 1024]);
+            format!("{:x}", hasher.finalize())
+        };
+        assert_eq!(sha256_file(&large).unwrap(), expected_large);
     }
 
     #[test]

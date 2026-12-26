@@ -6,6 +6,7 @@ mod overlay;
 mod providers;
 mod session;
 mod settings;
+mod updater;
 
 pub use audio::*;
 pub use history::*;
@@ -13,3 +14,4 @@ pub use overlay::*;
 pub use providers::*;
 pub use session::*;
 pub use settings::*;
+pub use updater::*;

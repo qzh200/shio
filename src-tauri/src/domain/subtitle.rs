@@ -74,6 +74,7 @@ impl PipelineState {
 pub enum PipelinePhase {
     Idle,
     Listening,
+    Paused,
     Recognizing,
     Translating,
     Error,

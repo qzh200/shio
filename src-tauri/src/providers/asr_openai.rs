@@ -41,7 +41,11 @@ impl AsrProvider for OpenAiAsr {
     }
 
     async fn transcribe(&self, input: AsrInput) -> AppResult<AsrOutput> {
-        let AsrInput { wav, language } = input;
+        let AsrInput {
+            wav,
+            language,
+            prompt,
+        } = input;
         let file = Part::bytes(wav)
             .file_name("audio.wav")
             .mime_str("audio/wav")
@@ -52,6 +56,9 @@ impl AsrProvider for OpenAiAsr {
             .text("response_format", "json");
         if let Some(lang) = language.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
             form = form.text("language", lang.to_string());
+        }
+        if let Some(prompt) = prompt.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            form = form.text("prompt", prompt.to_string());
         }
 
         let url = format!("{}/audio/transcriptions", self.base_url);
@@ -110,6 +117,7 @@ mod tests {
             .transcribe(AsrInput {
                 wav: b"RIFF....".to_vec(),
                 language: Some("en".into()),
+                prompt: None,
             })
             .await
             .unwrap();
@@ -127,6 +135,37 @@ mod tests {
         assert!(body.contains("name=\"model\"") && body.contains("whisper-1"));
         assert!(body.contains("name=\"file\"") && body.contains("filename=\"audio.wav\""));
         assert!(body.contains("name=\"language\"") && body.contains("en"));
+        assert!(!body.contains("name=\"prompt\""));
+    }
+
+    #[tokio::test]
+    async fn openai_asr_sends_prompt_field_when_glossary_configured() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/audio/transcriptions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "text": "hello" })))
+            .mount(&server)
+            .await;
+        let p = OpenAiAsr::new(
+            http_client(),
+            server.uri(),
+            "sk-test".into(),
+            "whisper-1".into(),
+        );
+        let out = p
+            .transcribe(AsrInput {
+                wav: b"RIFF....".to_vec(),
+                language: Some("en".into()),
+                prompt: Some("Shio = 汐\nLLM = 大语言模型".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(out.text, "hello");
+        let reqs = server.received_requests().await.unwrap();
+        let body = String::from_utf8_lossy(&reqs[0].body);
+        assert!(body.contains("name=\"prompt\""));
+        assert!(body.contains("Shio = 汐"));
+        assert!(body.contains("LLM = 大语言模型"));
     }
 
     #[tokio::test]
@@ -147,6 +186,7 @@ mod tests {
             .transcribe(AsrInput {
                 wav: b"RIFF....".to_vec(),
                 language: None,
+                prompt: None,
             })
             .await
             .unwrap();
@@ -175,6 +215,7 @@ mod tests {
             .transcribe(AsrInput {
                 wav: b"RIFF....".to_vec(),
                 language: Some("en".into()),
+                prompt: None,
             })
             .await
             .unwrap_err();
@@ -201,6 +242,7 @@ mod tests {
             .transcribe(AsrInput {
                 wav: b"RIFF....".to_vec(),
                 language: None,
+                prompt: None,
             })
             .await
             .unwrap_err();

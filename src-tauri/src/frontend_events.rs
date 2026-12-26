@@ -16,6 +16,8 @@ pub const EVENT_AUDIO_LEVEL: &str = "audio-level";
 pub const EVENT_SETTINGS_CHANGED: &str = "settings-changed";
 /// Whisper 模型下载进度。
 pub const EVENT_MODEL_DOWNLOAD: &str = "model-download";
+/// 应用更新下载进度。
+pub const EVENT_UPDATE_PROGRESS: &str = "update-progress";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +39,13 @@ pub struct ModelDownloadPayload {
     pub downloaded: u64,
     pub total: u64,
     pub done: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressPayload {
+    pub downloaded: u64,
+    pub total: u64,
 }
 
 #[cfg(test)]
@@ -73,7 +82,15 @@ mod tests {
         assert_eq!(EVENT_AUDIO_LEVEL, "audio-level");
         assert_eq!(EVENT_SETTINGS_CHANGED, "settings-changed");
         assert_eq!(EVENT_MODEL_DOWNLOAD, "model-download");
+        assert_eq!(EVENT_UPDATE_PROGRESS, "update-progress");
         let level = serde_json::to_value(AudioLevelPayload { rms: 0.25 }).unwrap();
         assert_eq!(level["rms"], 0.25);
+        let progress = serde_json::to_value(UpdateProgressPayload {
+            downloaded: 42,
+            total: 0,
+        })
+        .unwrap();
+        assert_eq!(progress["downloaded"], 42);
+        assert_eq!(progress["total"], 0);
     }
 }

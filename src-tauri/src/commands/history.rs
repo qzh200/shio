@@ -17,8 +17,28 @@ pub fn list_sessions(state: State<'_, AppState>) -> AppResult<Vec<SessionSummary
 pub fn session_segments(
     state: State<'_, AppState>,
     session_id: i64,
+    limit: Option<u32>,
+    offset: Option<u32>,
 ) -> AppResult<Vec<SubtitleSegment>> {
-    state.history.session_segments(session_id)
+    match limit {
+        Some(limit) => state
+            .history
+            .session_segments_page(session_id, limit, offset.unwrap_or(0)),
+        None => state.history.session_segments(session_id),
+    }
+}
+
+/// 用当前保存的翻译设置（含术语表与同会话前文）重译单条字幕段。
+#[tauri::command]
+pub async fn retranslate_segment(
+    state: State<'_, AppState>,
+    segment_id: i64,
+) -> AppResult<SubtitleSegment> {
+    let translation = state.settings.read().unwrap().translation.clone();
+    state
+        .pipeline
+        .retranslate_segment(segment_id, &translation)
+        .await
 }
 
 #[tauri::command]
@@ -104,8 +124,8 @@ pub async fn export_session(
     .map_err(|err| AppError::Io(format!("导出任务异常终止：{err}")))?
 }
 
-/// 在阻塞线程池中打开系统保存对话框并写入导出文本。
-fn save_text_with_dialog(
+/// 在阻塞线程池中打开系统保存对话框并写入导出文本（会话导出与诊断信息共用）。
+pub(crate) fn save_text_with_dialog(
     app: &AppHandle,
     file_name: &str,
     content: &str,

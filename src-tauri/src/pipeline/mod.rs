@@ -1,5 +1,6 @@
 //! 采集 → 分段 → 识别 → 翻译 → 落库/发事件的管线与门面服务。
 
+pub mod filter;
 pub mod worker;
 
 use std::collections::VecDeque;
@@ -25,7 +26,7 @@ use crate::providers::{
 };
 use crate::storage::history_store::HistoryStore;
 
-use self::worker::WorkerContext;
+use self::worker::{WorkerContext, WorkerSessionState};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PipelineEvent {
@@ -37,6 +38,14 @@ pub enum PipelineEvent {
 }
 
 pub type EventSink = Arc<dyn Fn(PipelineEvent) + Send + Sync>;
+
+/// 可重复创建音频源的工厂：首次启动与从暂停恢复时都会调用。
+pub type SourceProvider = Arc<dyn Fn() -> AppResult<Box<dyn AudioSource + Send>> + Send + Sync>;
+
+/// 上下文行格式：`原文 => 译文`，供 LLM 翻译与单段重译共享。
+pub(crate) fn context_line(original: &str, translated: &str) -> String {
+    format!("{original} => {translated}")
+}
 
 /// 待处理语音段队列；满时丢弃最旧的一段。
 pub struct SegmentQueue {
@@ -83,12 +92,14 @@ struct RunningHandle {
     finalized: Arc<AtomicBool>,
     /// 提交门：串行化 worker 的提交阶段与 `stop` 的取消置位，避免停止时泄漏分段/事件。
     commit_gate: Arc<Mutex<()>>,
-    capture_thread: ThreadJoinHandle<()>,
+    capture_thread: Option<ThreadJoinHandle<()>>,
     consumer: TaskJoinHandle<()>,
     stop_flag: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     queue: Arc<SegmentQueue>,
     notify: Arc<Notify>,
     closed: Arc<AtomicBool>,
+    source_factory: SourceProvider,
 }
 
 pub struct Pipeline {
@@ -99,11 +110,13 @@ pub struct Pipeline {
     segmenter_config: SegmenterConfig,
     source_lang: String,
     target_lang: String,
+    asr_prompt: Option<String>,
     state: Arc<Mutex<PipelineState>>,
     running: Mutex<Option<RunningHandle>>,
 }
 
 impl Pipeline {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         asr: Arc<dyn AsrProvider>,
         translator: Arc<dyn TranslateProvider>,
@@ -112,6 +125,7 @@ impl Pipeline {
         segmenter_config: SegmenterConfig,
         source_lang: String,
         target_lang: String,
+        asr_prompt: Option<String>,
     ) -> Self {
         let state = Arc::new(Mutex::new(PipelineState::idle()));
         let wrapped: EventSink = {
@@ -132,12 +146,18 @@ impl Pipeline {
             segmenter_config,
             source_lang,
             target_lang,
+            asr_prompt,
             state,
             running: Mutex::new(None),
         }
     }
 
-    pub fn start(&self, session_id: i64, source: Box<dyn AudioSource + Send>) -> AppResult<()> {
+    pub fn start(
+        &self,
+        session_id: i64,
+        source: Box<dyn AudioSource + Send>,
+        source_factory: SourceProvider,
+    ) -> AppResult<()> {
         if self.state.lock().unwrap().running {
             return Err(AppError::Validation("已有翻译会话正在运行".into()));
         }
@@ -146,28 +166,26 @@ impl Pipeline {
         (self.sink)(PipelineEvent::State(listening));
 
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
         let queue = Arc::new(SegmentQueue::new(4));
         let notify = Arc::new(Notify::new());
         let closed = Arc::new(AtomicBool::new(false));
         let commit_gate = Arc::new(Mutex::new(()));
 
-        let capture_thread = {
-            let stop_flag = stop_flag.clone();
-            let queue = queue.clone();
-            let notify = notify.clone();
-            let closed = closed.clone();
-            let sink = self.sink.clone();
-            let config = self.segmenter_config.clone();
-            std::thread::Builder::new()
-                .name("shio-capture".into())
-                .spawn(move || capture_loop(source, config, stop_flag, queue, notify, closed, sink))
-                .map_err(|err| {
-                    let idle = PipelineState::idle();
-                    *self.state.lock().unwrap() = idle.clone();
-                    (self.sink)(PipelineEvent::State(idle));
-                    AppError::Io(format!("无法启动采集线程：{err}"))
-                })?
-        };
+        let capture_thread = self
+            .spawn_capture(
+                source,
+                stop_flag.clone(),
+                paused.clone(),
+                queue.clone(),
+                notify.clone(),
+                closed.clone(),
+            )
+            .inspect_err(|_| {
+                let idle = PipelineState::idle();
+                *self.state.lock().unwrap() = idle.clone();
+                (self.sink)(PipelineEvent::State(idle));
+            })?;
 
         let finalized = Arc::new(AtomicBool::new(false));
         let ctx = WorkerContext {
@@ -177,10 +195,12 @@ impl Pipeline {
             sink: self.sink.clone(),
             state: self.state.clone(),
             cancel: stop_flag.clone(),
+            paused: paused.clone(),
             commit_gate: commit_gate.clone(),
             session_id,
             source_lang: self.source_lang.clone(),
             target_lang: self.target_lang.clone(),
+            asr_prompt: self.asr_prompt.clone(),
         };
         let consumer = tokio::spawn(consume_segments(
             queue.clone(),
@@ -194,14 +214,117 @@ impl Pipeline {
             session_id,
             finalized,
             commit_gate,
-            capture_thread,
+            capture_thread: Some(capture_thread),
             consumer,
             stop_flag,
+            paused,
             queue,
             notify,
             closed,
+            source_factory,
         });
         Ok(())
+    }
+
+    fn spawn_capture(
+        &self,
+        source: Box<dyn AudioSource + Send>,
+        stop_flag: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
+        queue: Arc<SegmentQueue>,
+        notify: Arc<Notify>,
+        closed: Arc<AtomicBool>,
+    ) -> AppResult<ThreadJoinHandle<()>> {
+        let sink = self.sink.clone();
+        let config = self.segmenter_config.clone();
+        std::thread::Builder::new()
+            .name("shio-capture".into())
+            .spawn(move || {
+                capture_loop(
+                    source, config, stop_flag, paused, queue, notify, closed, sink,
+                )
+            })
+            .map_err(|err| AppError::Io(format!("无法启动采集线程：{err}")))
+    }
+
+    /// 暂停：停止并回收采集线程、清空待处理队列，但保持会话与消费任务存活。
+    pub async fn pause(&self) -> AppResult<PipelineState> {
+        let (session_id, capture_thread) = {
+            let mut running = self.running.lock().unwrap();
+            let Some(handle) = running.as_mut() else {
+                return Ok(self.state());
+            };
+            if handle.paused.load(Ordering::SeqCst) {
+                return Ok(self.state());
+            }
+            handle.paused.store(true, Ordering::SeqCst);
+            (handle.session_id, handle.capture_thread.take())
+        };
+        if let Some(thread) = capture_thread {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = thread.join();
+            })
+            .await;
+        }
+        {
+            let running = self.running.lock().unwrap();
+            if let Some(handle) = running.as_ref() {
+                handle.queue.clear();
+            }
+        }
+        let next = {
+            let mut current = self.state.lock().unwrap();
+            if current.running && current.session_id == Some(session_id) {
+                let paused = session_state(session_id, PipelinePhase::Paused);
+                *current = paused.clone();
+                Some(paused)
+            } else {
+                None
+            }
+        };
+        match next {
+            Some(state) => {
+                (self.sink)(PipelineEvent::State(state.clone()));
+                Ok(state)
+            }
+            None => Ok(self.state()),
+        }
+    }
+
+    /// 继续：用启动时保存的音源工厂新建采集线程，恢复同一会话的监听。
+    pub async fn resume(&self) -> AppResult<PipelineState> {
+        let mut running = self.running.lock().unwrap();
+        let Some(handle) = running.as_mut() else {
+            return Ok(self.state());
+        };
+        if !handle.paused.load(Ordering::SeqCst) || !self.state.lock().unwrap().running {
+            return Ok(self.state());
+        }
+        let source = match (handle.source_factory)() {
+            Ok(source) => source,
+            Err(err) => return Err(err),
+        };
+        handle.paused.store(false, Ordering::SeqCst);
+        let capture_thread = match self.spawn_capture(
+            source,
+            handle.stop_flag.clone(),
+            handle.paused.clone(),
+            handle.queue.clone(),
+            handle.notify.clone(),
+            handle.closed.clone(),
+        ) {
+            Ok(thread) => thread,
+            Err(err) => {
+                handle.paused.store(true, Ordering::SeqCst);
+                return Err(err);
+            }
+        };
+        handle.capture_thread = Some(capture_thread);
+        let listening = session_state(handle.session_id, PipelinePhase::Listening);
+        *self.state.lock().unwrap() = listening.clone();
+        drop(running);
+        (self.sink)(PipelineEvent::State(listening.clone()));
+        Ok(listening)
     }
 
     pub async fn stop(&self) -> AppResult<PipelineState> {
@@ -216,9 +339,11 @@ impl Pipeline {
             capture_thread,
             mut consumer,
             stop_flag,
+            paused: _,
             queue,
             notify,
             closed,
+            source_factory: _,
         } = handle;
         // 在与 worker 提交阶段相同的互斥门下置位取消标记：
         // 正在提交的分段要么完整落库并发出字幕，要么在看到取消后完全不提交。
@@ -226,10 +351,12 @@ impl Pipeline {
             let _gate = commit_gate.lock().unwrap();
             stop_flag.store(true, Ordering::SeqCst);
         }
-        let _ = tokio::task::spawn_blocking(move || {
-            let _ = capture_thread.join();
-        })
-        .await;
+        if let Some(capture_thread) = capture_thread {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = capture_thread.join();
+            })
+            .await;
+        }
         queue.clear();
         closed.store(true, Ordering::SeqCst);
         notify.notify_one();
@@ -270,10 +397,12 @@ fn session_state(session_id: i64, phase: PipelinePhase) -> PipelineState {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn capture_loop(
     mut source: Box<dyn AudioSource + Send>,
     config: SegmenterConfig,
     stop_flag: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     queue: Arc<SegmentQueue>,
     notify: Arc<Notify>,
     closed: Arc<AtomicBool>,
@@ -282,7 +411,7 @@ fn capture_loop(
     let mut segmenter = Segmenter::new(config);
     let mut last_level: Option<Instant> = None;
     loop {
-        if stop_flag.load(Ordering::SeqCst) {
+        if stop_flag.load(Ordering::SeqCst) || paused.load(Ordering::SeqCst) {
             source.stop();
             break;
         }
@@ -303,16 +432,21 @@ fn capture_loop(
             }
             Ok(None) => break,
             Err(err) => {
-                (sink)(PipelineEvent::Error {
-                    phase: "音频".into(),
-                    message: err.to_string(),
-                });
+                if !paused.load(Ordering::SeqCst) && !stop_flag.load(Ordering::SeqCst) {
+                    (sink)(PipelineEvent::Error {
+                        phase: "音频".into(),
+                        message: err.to_string(),
+                    });
+                }
                 break;
             }
         }
     }
-    closed.store(true, Ordering::SeqCst);
-    notify.notify_one();
+    // 暂停不结束会话：不置 closed，让消费任务保持等待；停止由 stop() 自行收尾。
+    if !paused.load(Ordering::SeqCst) {
+        closed.store(true, Ordering::SeqCst);
+        notify.notify_one();
+    }
 }
 
 async fn consume_segments(
@@ -323,13 +457,14 @@ async fn consume_segments(
     ctx: WorkerContext,
 ) {
     let mut interim_id: u64 = 0;
+    let mut session_state = WorkerSessionState::new();
     loop {
         if ctx.cancel.load(Ordering::SeqCst) {
             break;
         }
         if let Some(segment) = queue.pop() {
             interim_id += 1;
-            worker::process_segment(segment, &ctx, interim_id).await;
+            worker::process_segment(segment, &ctx, interim_id, &mut session_state).await;
             continue;
         }
         if closed.load(Ordering::SeqCst) {
@@ -463,13 +598,36 @@ impl PipelineService {
             segmenter_config,
             settings.translation.source_language.clone(),
             settings.translation.target_language.clone(),
+            providers::asr_glossary_prompt(&settings.translation.glossary),
         ));
-        if let Err(err) = pipeline.start(session_id, source) {
+        let source_factory: SourceProvider = {
+            let sources = self.sources.clone();
+            let kind = settings.audio.source;
+            let device = settings.audio.device_id.clone();
+            Arc::new(move || (sources)(kind, device.as_deref()))
+        };
+        if let Err(err) = pipeline.start(session_id, source, source_factory) {
             let _ = self.history.end_session(session_id);
             return Err(err);
         }
         *self.pipeline.lock().unwrap() = Some(pipeline.clone());
         Ok(pipeline.state())
+    }
+
+    pub async fn pause(&self) -> AppResult<PipelineState> {
+        let pipeline = self.pipeline.lock().unwrap().clone();
+        if let Some(pipeline) = pipeline {
+            pipeline.pause().await?;
+        }
+        Ok(self.state())
+    }
+
+    pub async fn resume(&self) -> AppResult<PipelineState> {
+        let pipeline = self.pipeline.lock().unwrap().clone();
+        if let Some(pipeline) = pipeline {
+            pipeline.resume().await?;
+        }
+        Ok(self.state())
     }
 
     pub async fn stop(&self) -> AppResult<PipelineState> {
@@ -478,6 +636,40 @@ impl PipelineService {
             pipeline.stop().await?;
         }
         Ok(self.state())
+    }
+
+    /// 用当前保存的翻译设置（含术语表）与同会话前文上下文重新翻译一条已存字幕段。
+    /// 服务商失败时不修改数据库；字幕段不存在返回 `NotFound`。
+    pub async fn retranslate_segment(
+        &self,
+        segment_id: i64,
+        settings: &TranslationSettings,
+    ) -> AppResult<SubtitleSegment> {
+        let mut segment = self.history.segment(segment_id)?;
+        let prior = self
+            .history
+            .previous_segments(segment.session_id, segment_id, 2)?;
+        let context: Vec<String> = prior
+            .iter()
+            .filter_map(|item| {
+                item.translated
+                    .as_deref()
+                    .map(|translated| context_line(&item.original, translated))
+            })
+            .collect();
+        let translator = (self.providers.translate)(settings);
+        let output = translator
+            .translate(TranslateRequest {
+                text: segment.original.clone(),
+                source: settings.source_language.clone(),
+                target: settings.target_language.clone(),
+                context,
+            })
+            .await?;
+        self.history
+            .update_segment_translation(segment_id, Some(&output.text))?;
+        segment.translated = Some(output.text);
+        Ok(segment)
     }
 
     pub async fn test_asr(&self, settings: &Settings) -> AppResult<AsrOutput> {
@@ -494,7 +686,13 @@ impl PipelineService {
         } else {
             iso639_1(&settings.translation.source_language).map(str::to_string)
         };
-        asr.transcribe(AsrInput { wav, language }).await
+        let prompt = providers::asr_glossary_prompt(&settings.translation.glossary);
+        asr.transcribe(AsrInput {
+            wav,
+            language,
+            prompt,
+        })
+        .await
     }
 
     pub async fn test_translation(
@@ -508,6 +706,7 @@ impl PipelineService {
                 text: text.to_string(),
                 source: settings.translation.source_language.clone(),
                 target: settings.translation.target_language.clone(),
+                context: Vec::new(),
             })
             .await
     }
@@ -613,6 +812,115 @@ mod tests {
         }
     }
 
+    /// 按顺序返回预设识别文本的 ASR（耗尽后返回空串）。
+    struct SequenceAsr {
+        texts: Mutex<VecDeque<String>>,
+    }
+
+    impl SequenceAsr {
+        fn new(texts: &[&str]) -> Self {
+            Self {
+                texts: Mutex::new(texts.iter().map(|t| t.to_string()).collect()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl AsrProvider for SequenceAsr {
+        fn name(&self) -> &'static str {
+            "sequence_asr"
+        }
+        async fn transcribe(&self, _input: AsrInput) -> AppResult<AsrOutput> {
+            let text = self.texts.lock().unwrap().pop_front().unwrap_or_default();
+            Ok(AsrOutput {
+                text,
+                detected_language: Some("en".into()),
+            })
+        }
+    }
+
+    /// 记录收到的翻译请求并返回固定前缀译文；可配置失败。
+    #[derive(Default)]
+    struct RecordingTranslator {
+        requests: Mutex<Vec<TranslateRequest>>,
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl TranslateProvider for RecordingTranslator {
+        fn name(&self) -> &'static str {
+            "recording_translate"
+        }
+        async fn translate(&self, req: TranslateRequest) -> AppResult<TranslateOutput> {
+            self.requests.lock().unwrap().push(req.clone());
+            if self.fail {
+                return Err(AppError::Provider {
+                    provider: "recording_translate".into(),
+                    message: "translate failed".into(),
+                });
+            }
+            Ok(TranslateOutput {
+                text: format!("译:{}", req.text),
+                detected_source: Some("en".into()),
+            })
+        }
+    }
+
+    /// 记录每次识别输入并返回固定文本的 ASR。
+    struct CapturingAsr {
+        inputs: Arc<Mutex<Vec<AsrInput>>>,
+        reply: &'static str,
+    }
+
+    #[async_trait]
+    impl AsrProvider for CapturingAsr {
+        fn name(&self) -> &'static str {
+            "capturing_asr"
+        }
+        async fn transcribe(&self, input: AsrInput) -> AppResult<AsrOutput> {
+            self.inputs.lock().unwrap().push(input);
+            Ok(AsrOutput {
+                text: self.reply.into(),
+                detected_language: Some("en".into()),
+            })
+        }
+    }
+
+    /// 先产出「语音 + 静音」一个分段，之后持续输出静音直到停止。
+    struct OneSegmentSource {
+        step: usize,
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl AudioSource for OneSegmentSource {
+        fn next_chunk(&mut self) -> AppResult<Option<Vec<f32>>> {
+            if self.stopped.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            self.step += 1;
+            match self.step {
+                1 => Ok(Some(speech_chunk(600))),
+                2 => Ok(Some(silence_chunk(600))),
+                _ => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    Ok(Some(vec![0.0; 320]))
+                }
+            }
+        }
+        fn stop(&mut self) {
+            self.stopped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn multi_segment_chunks(count: usize) -> VecDeque<Vec<f32>> {
+        let mut chunks = VecDeque::new();
+        for _ in 0..count {
+            chunks.push_back(speech_chunk(600));
+            chunks.push_back(silence_chunk(600));
+        }
+        chunks
+    }
+
     #[derive(Default)]
     struct MemoryHistory {
         inner: Mutex<Mem>,
@@ -674,6 +982,55 @@ mod tests {
         }
         fn session_segments(&self, _session_id: i64) -> AppResult<Vec<SubtitleSegment>> {
             unimplemented!()
+        }
+        fn session_segments_page(
+            &self,
+            _session_id: i64,
+            _limit: u32,
+            _offset: u32,
+        ) -> AppResult<Vec<SubtitleSegment>> {
+            unimplemented!()
+        }
+        fn segment(&self, segment_id: i64) -> AppResult<SubtitleSegment> {
+            let mem = self.inner.lock().unwrap();
+            mem.segments
+                .iter()
+                .find(|segment| segment.id == segment_id)
+                .cloned()
+                .ok_or_else(|| AppError::NotFound(format!("字幕段不存在：{segment_id}")))
+        }
+        fn previous_segments(
+            &self,
+            session_id: i64,
+            before_segment_id: i64,
+            limit: u32,
+        ) -> AppResult<Vec<SubtitleSegment>> {
+            let mem = self.inner.lock().unwrap();
+            let mut prior: Vec<SubtitleSegment> = mem
+                .segments
+                .iter()
+                .filter(|segment| {
+                    segment.session_id == session_id && segment.id < before_segment_id
+                })
+                .cloned()
+                .collect();
+            prior.sort_by_key(|segment| segment.id);
+            let skip = prior.len().saturating_sub(limit as usize);
+            Ok(prior.split_off(skip))
+        }
+        fn update_segment_translation(
+            &self,
+            segment_id: i64,
+            translated: Option<&str>,
+        ) -> AppResult<()> {
+            let mut mem = self.inner.lock().unwrap();
+            let segment = mem
+                .segments
+                .iter_mut()
+                .find(|segment| segment.id == segment_id)
+                .ok_or_else(|| AppError::NotFound(format!("字幕段不存在：{segment_id}")))?;
+            segment.translated = translated.map(str::to_string);
+            Ok(())
         }
         fn delete_session(&self, _session_id: i64) -> AppResult<()> {
             unimplemented!()
@@ -780,6 +1137,26 @@ mod tests {
         })
     }
 
+    fn source_pair(chunks: VecDeque<Vec<f32>>) -> (Box<dyn AudioSource + Send>, SourceProvider) {
+        let factory_chunks = chunks.clone();
+        let factory: SourceProvider = Arc::new(move || {
+            Ok(Box::new(FakeSource {
+                chunks: factory_chunks.clone(),
+            }) as Box<dyn AudioSource + Send>)
+        });
+        (Box::new(FakeSource { chunks }), factory)
+    }
+
+    fn endless_pair() -> (Box<dyn AudioSource + Send>, SourceProvider) {
+        let factory: SourceProvider = Arc::new(|| {
+            Ok(Box::new(EndlessSource {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }) as Box<dyn AudioSource + Send>)
+        });
+        let source = (factory)().expect("create endless source");
+        (source, factory)
+    }
+
     fn has_subtitle(events: &[PipelineEvent], original: &str, translated: Option<&str>) -> bool {
         events.iter().any(|event| {
             matches!(
@@ -812,15 +1189,10 @@ mod tests {
             default_segmenter_config(),
             "auto".into(),
             "zh-CN".into(),
+            None,
         );
-        pipeline
-            .start(
-                1,
-                Box::new(FakeSource {
-                    chunks: speech_then_silence(),
-                }),
-            )
-            .unwrap();
+        let (source, factory) = source_pair(speech_then_silence());
+        pipeline.start(1, source, factory).unwrap();
         wait_idle(&pipeline.shared_state()).await;
 
         let events = events.lock().unwrap();
@@ -852,15 +1224,10 @@ mod tests {
             default_segmenter_config(),
             "auto".into(),
             "zh-CN".into(),
+            None,
         );
-        pipeline
-            .start(
-                1,
-                Box::new(FakeSource {
-                    chunks: speech_then_silence(),
-                }),
-            )
-            .unwrap();
+        let (source, factory) = source_pair(speech_then_silence());
+        pipeline.start(1, source, factory).unwrap();
         wait_idle(&pipeline.shared_state()).await;
 
         let events = events.lock().unwrap();
@@ -884,15 +1251,10 @@ mod tests {
             default_segmenter_config(),
             "auto".into(),
             "zh-CN".into(),
+            None,
         );
-        pipeline
-            .start(
-                1,
-                Box::new(FakeSource {
-                    chunks: speech_then_silence(),
-                }),
-            )
-            .unwrap();
+        let (source, factory) = source_pair(speech_then_silence());
+        pipeline.start(1, source, factory).unwrap();
         wait_idle(&pipeline.shared_state()).await;
 
         let events = events.lock().unwrap();
@@ -918,15 +1280,10 @@ mod tests {
             default_segmenter_config(),
             "auto".into(),
             "zh-CN".into(),
+            None,
         );
-        pipeline
-            .start(
-                1,
-                Box::new(EndlessSource {
-                    stopped: Arc::new(AtomicBool::new(false)),
-                }),
-            )
-            .unwrap();
+        let (source, factory) = endless_pair();
+        pipeline.start(1, source, factory).unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         let state = pipeline.stop().await.unwrap();
         assert_eq!(state.phase, PipelinePhase::Idle);
@@ -1035,15 +1392,10 @@ mod tests {
             default_segmenter_config(),
             "auto".into(),
             "zh-CN".into(),
+            None,
         );
-        pipeline
-            .start(
-                1,
-                Box::new(FakeSource {
-                    chunks: speech_then_silence(),
-                }),
-            )
-            .unwrap();
+        let (source, factory) = source_pair(speech_then_silence());
+        pipeline.start(1, source, factory).unwrap();
         wait_idle(&pipeline.shared_state()).await;
 
         let events = events.lock().unwrap();
@@ -1261,7 +1613,34 @@ mod tests {
         fn session_segments(&self, session_id: i64) -> AppResult<Vec<SubtitleSegment>> {
             self.inner.session_segments(session_id)
         }
-
+        fn session_segments_page(
+            &self,
+            session_id: i64,
+            limit: u32,
+            offset: u32,
+        ) -> AppResult<Vec<SubtitleSegment>> {
+            self.inner.session_segments_page(session_id, limit, offset)
+        }
+        fn segment(&self, segment_id: i64) -> AppResult<SubtitleSegment> {
+            self.inner.segment(segment_id)
+        }
+        fn previous_segments(
+            &self,
+            session_id: i64,
+            before_segment_id: i64,
+            limit: u32,
+        ) -> AppResult<Vec<SubtitleSegment>> {
+            self.inner
+                .previous_segments(session_id, before_segment_id, limit)
+        }
+        fn update_segment_translation(
+            &self,
+            segment_id: i64,
+            translated: Option<&str>,
+        ) -> AppResult<()> {
+            self.inner
+                .update_segment_translation(segment_id, translated)
+        }
         fn delete_session(&self, session_id: i64) -> AppResult<()> {
             self.inner.delete_session(session_id)
         }
@@ -1316,15 +1695,10 @@ mod tests {
             default_segmenter_config(),
             "auto".into(),
             "zh-CN".into(),
+            None,
         ));
-        pipeline
-            .start(
-                1,
-                Box::new(FakeSource {
-                    chunks: speech_then_silence(),
-                }),
-            )
-            .unwrap();
+        let (source, factory) = source_pair(speech_then_silence());
+        pipeline.start(1, source, factory).unwrap();
 
         // 进入 add_segment 时 worker 正持有提交门。
         entered.notified().await;
@@ -1354,5 +1728,384 @@ mod tests {
                 "落库后必须同步发出对应字幕事件"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn service_pause_resume_keeps_session_alive_and_stop_finalizes_once() {
+        let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let factory_opens = opens.clone();
+        let sources: SourceFactory = Arc::new(move |_, _| {
+            factory_opens.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(EndlessSource {
+                stopped: Arc::new(AtomicBool::new(false)),
+            }) as Box<dyn AudioSource + Send>)
+        });
+        let history = Arc::new(MemoryHistory::default());
+        let (sink, events) = collecting_sink();
+        let service = PipelineService::new(history.clone(), sink, fake_providers(), sources);
+
+        let started = service.start(&Settings::default()).await.unwrap();
+        assert_eq!(started.phase, PipelinePhase::Listening);
+        assert_eq!(started.session_id, Some(1));
+        assert_eq!(opens.load(Ordering::SeqCst), 1);
+
+        let paused = service.pause().await.unwrap();
+        assert_eq!(paused.phase, PipelinePhase::Paused);
+        assert!(paused.running);
+        assert_eq!(paused.session_id, Some(1));
+        assert_eq!(
+            service.pause().await.unwrap().phase,
+            PipelinePhase::Paused,
+            "重复暂停应保持暂停态"
+        );
+        assert_eq!(opens.load(Ordering::SeqCst), 1, "暂停不应重新打开音源");
+        {
+            let mem = history.inner.lock().unwrap();
+            assert_eq!(mem.end_calls, 0, "暂停不能结束会话");
+            assert!(!mem.sessions[0].1);
+        }
+
+        let resumed = service.resume().await.unwrap();
+        assert_eq!(resumed.phase, PipelinePhase::Listening);
+        assert!(resumed.running);
+        assert_eq!(resumed.session_id, Some(1));
+        assert_eq!(opens.load(Ordering::SeqCst), 2, "继续应为同一会话新建采集");
+        assert_eq!(
+            service.resume().await.unwrap().phase,
+            PipelinePhase::Listening,
+            "运行中重复继续应无副作用"
+        );
+
+        let stopped = service.stop().await.unwrap();
+        assert_eq!(stopped.phase, PipelinePhase::Idle);
+        assert!(!stopped.running);
+        {
+            let mem = history.inner.lock().unwrap();
+            assert_eq!(mem.end_calls, 1);
+            assert!(mem.sessions[0].1);
+        }
+        let events = events.lock().unwrap();
+        assert!(events.iter().any(
+            |event| matches!(event, PipelineEvent::State(s) if s.phase == PipelinePhase::Paused)
+        ));
+    }
+
+    #[tokio::test]
+    async fn pause_and_resume_when_idle_are_noops() {
+        let history = Arc::new(MemoryHistory::default());
+        let (sink, _events) = collecting_sink();
+        let service =
+            PipelineService::new(history, sink, fake_providers(), endless_source_factory());
+        assert_eq!(service.state(), PipelineState::idle());
+        assert_eq!(service.pause().await.unwrap(), PipelineState::idle());
+        assert_eq!(service.resume().await.unwrap(), PipelineState::idle());
+    }
+
+    #[tokio::test]
+    async fn stop_while_paused_finalizes_session_once() {
+        let history = Arc::new(MemoryHistory::default());
+        let (sink, _events) = collecting_sink();
+        let service = PipelineService::new(
+            history.clone(),
+            sink,
+            fake_providers(),
+            endless_source_factory(),
+        );
+        service.start(&Settings::default()).await.unwrap();
+        let paused = service.pause().await.unwrap();
+        assert_eq!(paused.phase, PipelinePhase::Paused);
+
+        let stopped = service.stop().await.unwrap();
+        assert_eq!(stopped.phase, PipelinePhase::Idle);
+        assert!(!stopped.running);
+        {
+            let mem = history.inner.lock().unwrap();
+            assert_eq!(mem.end_calls, 1);
+            assert!(mem.sessions[0].1);
+        }
+        let stopped_again = service.stop().await.unwrap();
+        assert_eq!(stopped_again.phase, PipelinePhase::Idle);
+        assert_eq!(history.inner.lock().unwrap().end_calls, 1);
+    }
+
+    #[tokio::test]
+    async fn worker_does_not_overwrite_paused_state_while_segment_in_flight() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let asr_entered = entered.clone();
+        let providers = ProviderFactory {
+            asr: Arc::new(move |_| {
+                Arc::new(SlowAsr {
+                    entered: asr_entered.clone(),
+                    delay: Duration::from_millis(120),
+                }) as Arc<dyn AsrProvider>
+            }),
+            translate: Arc::new(|_| {
+                Arc::new(FakeTranslator { fail: false }) as Arc<dyn TranslateProvider>
+            }),
+        };
+        let sources: SourceFactory = Arc::new(|_, _| {
+            Ok(Box::new(OneSegmentSource {
+                step: 0,
+                stopped: Arc::new(AtomicBool::new(false)),
+            }) as Box<dyn AudioSource + Send>)
+        });
+        let history = Arc::new(MemoryHistory::default());
+        let (sink, _events) = collecting_sink();
+        let service = PipelineService::new(history.clone(), sink, providers, sources);
+
+        service.start(&Settings::default()).await.unwrap();
+        entered.notified().await;
+        let paused = service.pause().await.unwrap();
+        assert_eq!(paused.phase, PipelinePhase::Paused);
+
+        // 等待在途识别与翻译完成：状态必须保持暂停，不被 worker 改回 listening。
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let state = service.state();
+        assert_eq!(state.phase, PipelinePhase::Paused);
+        assert!(state.running);
+        assert_eq!(state.session_id, Some(1));
+        {
+            let mem = history.inner.lock().unwrap();
+            assert_eq!(mem.end_calls, 0);
+            assert_eq!(mem.segments.len(), 1, "在途分段应完整落库");
+        }
+
+        let stopped = service.stop().await.unwrap();
+        assert_eq!(stopped.phase, PipelinePhase::Idle);
+        assert_eq!(history.inner.lock().unwrap().end_calls, 1);
+    }
+
+    #[tokio::test]
+    async fn worker_passes_last_two_completed_pairs_as_context() {
+        let recorder = Arc::new(RecordingTranslator::default());
+        let translate_recorder = recorder.clone();
+        let providers = ProviderFactory {
+            asr: Arc::new({
+                let asr = Arc::new(SequenceAsr::new(&[
+                    "first line",
+                    "second line",
+                    "third line",
+                ]));
+                move |_| asr.clone() as Arc<dyn AsrProvider>
+            }),
+            translate: Arc::new(move |_| translate_recorder.clone() as Arc<dyn TranslateProvider>),
+        };
+        let history = Arc::new(MemoryHistory::default());
+        let (sink, _events) = collecting_sink();
+        let service = PipelineService::new(
+            history.clone(),
+            sink,
+            providers,
+            source_factory(|| multi_segment_chunks(3)),
+        );
+        service.start(&Settings::default()).await.unwrap();
+        wait_idle(&service.shared_state()).await;
+
+        let requests = recorder.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].context.is_empty());
+        assert_eq!(requests[1].context, vec!["first line => 译:first line"]);
+        assert_eq!(
+            requests[2].context,
+            vec![
+                "first line => 译:first line",
+                "second line => 译:second line"
+            ]
+        );
+        drop(requests);
+        let mem = history.inner.lock().unwrap();
+        assert_eq!(mem.segments.len(), 3);
+        assert_eq!(mem.segments[2].translated.as_deref(), Some("译:third line"));
+    }
+
+    #[tokio::test]
+    async fn worker_filters_boilerplate_and_duplicate_lines_before_translation() {
+        let recorder = Arc::new(RecordingTranslator::default());
+        let translate_recorder = recorder.clone();
+        let providers = ProviderFactory {
+            asr: Arc::new({
+                let asr = Arc::new(SequenceAsr::new(&[
+                    "Thank you.",
+                    "hello world",
+                    "HELLO WORLD",
+                    "哈哈哈哈",
+                ]));
+                move |_| asr.clone() as Arc<dyn AsrProvider>
+            }),
+            translate: Arc::new(move |_| translate_recorder.clone() as Arc<dyn TranslateProvider>),
+        };
+        let history = Arc::new(MemoryHistory::default());
+        let (sink, events) = collecting_sink();
+        let service = PipelineService::new(
+            history.clone(),
+            sink,
+            providers,
+            source_factory(|| multi_segment_chunks(4)),
+        );
+        service.start(&Settings::default()).await.unwrap();
+        wait_idle(&service.shared_state()).await;
+
+        let requests = recorder.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1, "过滤后的文本才进入翻译");
+        assert_eq!(requests[0].text, "hello world");
+        drop(requests);
+        let mem = history.inner.lock().unwrap();
+        assert_eq!(mem.segments.len(), 1);
+        assert_eq!(mem.segments[0].original, "hello world");
+        drop(mem);
+        let events = events.lock().unwrap();
+        assert_eq!(interim_events(&events).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn retranslate_segment_uses_prior_context_updates_db_and_maps_errors() {
+        let recorder = Arc::new(RecordingTranslator::default());
+        let translate_recorder = recorder.clone();
+        let providers = ProviderFactory {
+            asr: Arc::new(|_| Arc::new(FakeAsr { fail: false }) as Arc<dyn AsrProvider>),
+            translate: Arc::new(move |_| translate_recorder.clone() as Arc<dyn TranslateProvider>),
+        };
+        let history = Arc::new(MemoryHistory::default());
+        let session = history.create_session("auto", "zh-CN").unwrap();
+        let first = history
+            .add_segment(session, 1_000, "first", Some("一"), Some("en"), 500, 10)
+            .unwrap();
+        let second = history
+            .add_segment(session, 2_000, "second", Some("二"), Some("en"), 500, 10)
+            .unwrap();
+        let third = history
+            .add_segment(session, 3_000, "third", None, Some("en"), 500, 10)
+            .unwrap();
+        assert!(first < second && second < third);
+        let (sink, _events) = collecting_sink();
+        let service = PipelineService::new(
+            history.clone(),
+            sink,
+            providers,
+            source_factory(speech_then_silence),
+        );
+
+        let updated = service
+            .retranslate_segment(third, &TranslationSettings::default())
+            .await
+            .unwrap();
+        assert_eq!(updated.id, third);
+        assert_eq!(updated.translated.as_deref(), Some("译:third"));
+        assert_eq!(
+            history.segment(third).unwrap().translated.as_deref(),
+            Some("译:third")
+        );
+        {
+            let requests = recorder.requests.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].text, "third");
+            assert_eq!(requests[0].context, vec!["first => 一", "second => 二"]);
+        }
+
+        // 缺失的字幕段返回 NotFound。
+        let missing = service
+            .retranslate_segment(9999, &TranslationSettings::default())
+            .await;
+        assert!(matches!(missing, Err(AppError::NotFound(_))));
+
+        // 服务商失败时数据库保持不变。
+        let fourth = history
+            .add_segment(session, 4_000, "fourth", None, Some("en"), 500, 10)
+            .unwrap();
+        let failing = {
+            let translate: TranslateFactory = Arc::new(|_| {
+                Arc::new(RecordingTranslator {
+                    fail: true,
+                    ..Default::default()
+                }) as Arc<dyn TranslateProvider>
+            });
+            ProviderFactory {
+                asr: Arc::new(|_| Arc::new(FakeAsr { fail: false }) as Arc<dyn AsrProvider>),
+                translate,
+            }
+        };
+        let (sink, _events) = collecting_sink();
+        let failing_service = PipelineService::new(
+            history.clone(),
+            sink,
+            failing,
+            source_factory(speech_then_silence),
+        );
+        let err = failing_service
+            .retranslate_segment(fourth, &TranslationSettings::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Provider { .. }));
+        assert_eq!(history.segment(fourth).unwrap().translated, None);
+    }
+
+    #[tokio::test]
+    async fn worker_sends_glossary_prompt_to_asr() {
+        let inputs = Arc::new(Mutex::new(Vec::new()));
+        let asr_inputs = inputs.clone();
+        let providers = ProviderFactory {
+            asr: Arc::new(move |_| {
+                Arc::new(CapturingAsr {
+                    inputs: asr_inputs.clone(),
+                    reply: "bonjour",
+                }) as Arc<dyn AsrProvider>
+            }),
+            translate: Arc::new(|_| {
+                Arc::new(FakeTranslator { fail: false }) as Arc<dyn TranslateProvider>
+            }),
+        };
+        let history = Arc::new(MemoryHistory::default());
+        let (sink, _events) = collecting_sink();
+        let service = PipelineService::new(
+            history.clone(),
+            sink,
+            providers,
+            source_factory(speech_then_silence),
+        );
+        let mut settings = Settings::default();
+        settings.translation.glossary = "bonjour = 你好".into();
+        service.start(&settings).await.unwrap();
+        wait_idle(&service.shared_state()).await;
+
+        let captured = inputs.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].prompt.as_deref(), Some("bonjour = 你好"));
+        drop(captured);
+        assert_eq!(history.inner.lock().unwrap().segments.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_asr_receives_glossary_prompt_and_does_not_filter_result() {
+        let inputs = Arc::new(Mutex::new(Vec::new()));
+        let asr_inputs = inputs.clone();
+        let providers = ProviderFactory {
+            asr: Arc::new(move |_| {
+                Arc::new(CapturingAsr {
+                    inputs: asr_inputs.clone(),
+                    reply: " Thank you. ",
+                }) as Arc<dyn AsrProvider>
+            }),
+            translate: Arc::new(|_| {
+                Arc::new(FakeTranslator { fail: false }) as Arc<dyn TranslateProvider>
+            }),
+        };
+        let history = Arc::new(MemoryHistory::default());
+        let (sink, _events) = collecting_sink();
+        let service = PipelineService::new(
+            history,
+            sink,
+            providers,
+            source_factory(speech_then_silence),
+        );
+        let mut settings = Settings::default();
+        settings.translation.glossary = "  Shio = 汐 \n\n OpenAI = OpenAI ".into();
+        let output = service.test_asr(&settings).await.unwrap();
+        assert_eq!(output.text, " Thank you. ", "test_asr 不应经过幻觉过滤");
+        let captured = inputs.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(
+            captured[0].prompt.as_deref(),
+            Some("Shio = 汐\nOpenAI = OpenAI")
+        );
     }
 }

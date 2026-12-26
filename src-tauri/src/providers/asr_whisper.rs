@@ -70,13 +70,17 @@ impl AsrProvider for WhisperLocalAsr {
 
     async fn transcribe(&self, input: AsrInput) -> AppResult<AsrOutput> {
         let ctx = self.context()?;
-        let (samples, rate) = pcm::decode_wav_mono(&input.wav)?;
+        let AsrInput {
+            wav,
+            language,
+            prompt,
+        } = input;
+        let (samples, rate) = pcm::decode_wav_mono(&wav)?;
         let samples = if rate == pcm::TARGET_SAMPLE_RATE {
             samples
         } else {
             pcm::resample_linear(&samples, rate, pcm::TARGET_SAMPLE_RATE)
         };
-        let language = input.language;
         let detected_language = language.clone();
 
         let text = tokio::task::spawn_blocking(move || -> AppResult<String> {
@@ -88,6 +92,9 @@ impl AsrProvider for WhisperLocalAsr {
             params.set_language(language.as_deref());
             params.set_translate(false);
             params.set_no_context(true);
+            if let Some(prompt) = prompt.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+                params.set_initial_prompt(prompt);
+            }
             params.set_suppress_blank(true);
             params.set_print_special(false);
             params.set_print_progress(false);
@@ -133,6 +140,7 @@ mod tests {
             .block_on(p.transcribe(AsrInput {
                 wav: TEST_SPEECH_WAV.to_vec(),
                 language: None,
+                prompt: None,
             }))
             .unwrap_err();
         assert!(
@@ -149,6 +157,7 @@ mod tests {
             .transcribe(AsrInput {
                 wav: TEST_SPEECH_WAV.to_vec(),
                 language: Some("en".into()),
+                prompt: None,
             })
             .await
             .unwrap();

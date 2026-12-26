@@ -27,6 +27,24 @@ pub trait HistoryStore: Send + Sync {
     ) -> AppResult<i64>;
     fn list_sessions(&self) -> AppResult<Vec<SessionSummary>>;
     fn session_segments(&self, session_id: i64) -> AppResult<Vec<SubtitleSegment>>;
+    fn session_segments_page(
+        &self,
+        session_id: i64,
+        limit: u32,
+        offset: u32,
+    ) -> AppResult<Vec<SubtitleSegment>>;
+    fn segment(&self, segment_id: i64) -> AppResult<SubtitleSegment>;
+    fn previous_segments(
+        &self,
+        session_id: i64,
+        before_segment_id: i64,
+        limit: u32,
+    ) -> AppResult<Vec<SubtitleSegment>>;
+    fn update_segment_translation(
+        &self,
+        segment_id: i64,
+        translated: Option<&str>,
+    ) -> AppResult<()>;
     fn delete_session(&self, session_id: i64) -> AppResult<()>;
     fn clear_all(&self) -> AppResult<()>;
     fn session_markdown(&self, session_id: i64) -> AppResult<String>;
@@ -68,8 +86,36 @@ impl SqliteHistoryStore {
                  duration_ms INTEGER NOT NULL,
                  latency_ms INTEGER NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS idx_segments_session ON segments(session_id);",
+             CREATE INDEX IF NOT EXISTS idx_segments_session ON segments(session_id);
+             CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
+                 original,
+                 translated,
+                 tokenize = 'trigram'
+             );
+             CREATE TRIGGER IF NOT EXISTS segments_fts_ai AFTER INSERT ON segments BEGIN
+                 INSERT INTO segments_fts(rowid, original, translated)
+                 VALUES (new.id, new.original, COALESCE(new.translated, ''));
+             END;
+             CREATE TRIGGER IF NOT EXISTS segments_fts_ad AFTER DELETE ON segments BEGIN
+                 DELETE FROM segments_fts WHERE rowid = old.id;
+             END;
+             CREATE TRIGGER IF NOT EXISTS segments_fts_au
+             AFTER UPDATE OF original, translated ON segments BEGIN
+                 DELETE FROM segments_fts WHERE rowid = old.id;
+                 INSERT INTO segments_fts(rowid, original, translated)
+                 VALUES (new.id, new.original, COALESCE(new.translated, ''));
+             END;",
         )?;
+        // 旧库迁移：FTS 表首次创建后从现有 segments 重建索引，之后由触发器保持同步。
+        let user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if user_version < SCHEMA_VERSION {
+            conn.execute_batch(
+                "DELETE FROM segments_fts;
+                 INSERT INTO segments_fts(rowid, original, translated)
+                     SELECT id, original, COALESCE(translated, '') FROM segments;
+                 PRAGMA user_version = 1;",
+            )?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -177,6 +223,87 @@ impl HistoryStore for SqliteHistoryStore {
     fn session_segments(&self, session_id: i64) -> AppResult<Vec<SubtitleSegment>> {
         let conn = self.lock()?;
         query_segments(&conn, session_id)
+    }
+
+    fn session_segments_page(
+        &self,
+        session_id: i64,
+        limit: u32,
+        offset: u32,
+    ) -> AppResult<Vec<SubtitleSegment>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, ts_ms, original, translated, detected_lang, duration_ms, latency_ms
+             FROM segments
+             WHERE session_id = ?1
+             ORDER BY id ASC
+             LIMIT ?2 OFFSET ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![session_id, i64::from(limit), i64::from(offset)],
+            segment_from_row,
+        )?;
+        let mut segments = Vec::new();
+        for row in rows {
+            segments.push(row?);
+        }
+        Ok(segments)
+    }
+
+    fn segment(&self, segment_id: i64) -> AppResult<SubtitleSegment> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, session_id, ts_ms, original, translated, detected_lang, duration_ms, latency_ms
+             FROM segments WHERE id = ?1",
+            params![segment_id],
+            segment_from_row,
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("字幕段不存在：{segment_id}")))
+    }
+
+    fn previous_segments(
+        &self,
+        session_id: i64,
+        before_segment_id: i64,
+        limit: u32,
+    ) -> AppResult<Vec<SubtitleSegment>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, ts_ms, original, translated, detected_lang, duration_ms, latency_ms
+             FROM segments
+             WHERE session_id = ?1 AND id < ?2
+             ORDER BY id DESC
+             LIMIT ?3",
+        )?;
+        let mut segments = stmt
+            .query_map(
+                params![session_id, before_segment_id, i64::from(limit)],
+                segment_from_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // 查询按 id 倒序取最近 N 条，翻回时间正序作为上下文。
+        segments.reverse();
+        Ok(segments)
+    }
+
+    fn update_segment_translation(
+        &self,
+        segment_id: i64,
+        translated: Option<&str>,
+    ) -> AppResult<()> {
+        let conn = self.lock()?;
+        let updated = conn.execute(
+            "UPDATE segments SET translated = ?1 WHERE id = ?2",
+            params![translated, segment_id],
+        )?;
+        if updated == 0 {
+            return Err(AppError::NotFound(format!("字幕段不存在：{segment_id}")));
+        }
+        Ok(())
     }
 
     fn delete_session(&self, session_id: i64) -> AppResult<()> {
@@ -312,6 +439,11 @@ impl HistoryStore for SqliteHistoryStore {
         }
         let pattern = format!("%{}%", escape_like(trimmed));
         let conn = self.lock()?;
+        // 少于 3 个字符时 trigram 无法生成 token，退回 LIKE。
+        if trimmed.chars().count() < FTS_MIN_QUERY_CHARS {
+            return search_sessions_like(&conn, &pattern);
+        }
+        let fts_query = fts_phrase(trimmed);
         let mut stmt = conn.prepare(
             "SELECT s.id, s.started_at, s.ended_at, s.source_lang, s.target_lang, s.title,
                     (SELECT COUNT(*) FROM segments WHERE session_id = s.id),
@@ -324,14 +456,14 @@ impl HistoryStore for SqliteHistoryStore {
                 OR s.source_lang LIKE ?1 ESCAPE '\\'
                 OR s.target_lang LIKE ?1 ESCAPE '\\'
                 OR EXISTS (
-                    SELECT 1 FROM segments seg
+                    SELECT 1 FROM segments_fts
+                    JOIN segments seg ON seg.id = segments_fts.rowid
                     WHERE seg.session_id = s.id
-                      AND (seg.original LIKE ?1 ESCAPE '\\'
-                           OR seg.translated LIKE ?1 ESCAPE '\\')
+                      AND segments_fts MATCH ?2
                 )
              ORDER BY s.id DESC",
         )?;
-        let rows = stmt.query_map(params![pattern], session_summary_from_row)?;
+        let rows = stmt.query_map(params![pattern, fts_query], session_summary_from_row)?;
         let mut results = Vec::new();
         for row in rows {
             let session = row?;
@@ -339,11 +471,13 @@ impl HistoryStore for SqliteHistoryStore {
                 "SELECT id, session_id, ts_ms, original, translated, detected_lang, duration_ms, latency_ms
                  FROM segments
                  WHERE session_id = ?1
-                   AND (original LIKE ?2 ESCAPE '\\' OR translated LIKE ?2 ESCAPE '\\')
+                   AND id IN (
+                       SELECT rowid FROM segments_fts WHERE segments_fts MATCH ?2
+                   )
                  ORDER BY id ASC",
             )?;
             let matches = match_stmt
-                .query_map(params![session.id, pattern], segment_from_row)?
+                .query_map(params![session.id, fts_query], segment_from_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             results.push(SessionSearchResult {
                 match_count: u32::try_from(matches.len()).unwrap_or(u32::MAX),
@@ -362,6 +496,60 @@ impl HistoryStore for SqliteHistoryStore {
         )?;
         Ok(())
     }
+}
+
+/// trigram tokenizer 至少需要 3 个字符才能生成 token。
+const FTS_MIN_QUERY_CHARS: usize = 3;
+/// 当前数据库 schema 版本；从 0 升级到 1 时建立并回填 FTS 索引。
+const SCHEMA_VERSION: i64 = 1;
+
+/// 把用户输入转成 FTS5 引号短语，转义内部双引号，避免 MATCH 语法注入。
+fn fts_phrase(query: &str) -> String {
+    format!("\"{}\"", query.replace('"', "\"\""))
+}
+
+/// 短查询（<3 字符）的 LIKE 兜底搜索，保持与 trigram 之前一致的行为。
+fn search_sessions_like(conn: &Connection, pattern: &str) -> AppResult<Vec<SessionSearchResult>> {
+    let mut stmt = conn.prepare(
+        "SELECT s.id, s.started_at, s.ended_at, s.source_lang, s.target_lang, s.title,
+                (SELECT COUNT(*) FROM segments WHERE session_id = s.id),
+                (SELECT first_seg.original FROM segments first_seg
+                  WHERE first_seg.session_id = s.id
+                  ORDER BY first_seg.id ASC LIMIT 1) AS preview
+         FROM sessions s
+         WHERE s.title LIKE ?1 ESCAPE '\\'
+            OR s.started_at LIKE ?1 ESCAPE '\\'
+            OR s.source_lang LIKE ?1 ESCAPE '\\'
+            OR s.target_lang LIKE ?1 ESCAPE '\\'
+            OR EXISTS (
+                SELECT 1 FROM segments seg
+                WHERE seg.session_id = s.id
+                  AND (seg.original LIKE ?1 ESCAPE '\\'
+                       OR seg.translated LIKE ?1 ESCAPE '\\')
+            )
+         ORDER BY s.id DESC",
+    )?;
+    let rows = stmt.query_map(params![pattern], session_summary_from_row)?;
+    let mut results = Vec::new();
+    for row in rows {
+        let session = row?;
+        let mut match_stmt = conn.prepare(
+            "SELECT id, session_id, ts_ms, original, translated, detected_lang, duration_ms, latency_ms
+             FROM segments
+             WHERE session_id = ?1
+               AND (original LIKE ?2 ESCAPE '\\' OR translated LIKE ?2 ESCAPE '\\')
+             ORDER BY id ASC",
+        )?;
+        let matches = match_stmt
+            .query_map(params![session.id, pattern], segment_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        results.push(SessionSearchResult {
+            match_count: u32::try_from(matches.len()).unwrap_or(u32::MAX),
+            session,
+            matches,
+        });
+    }
+    Ok(results)
 }
 
 fn escape_like(query: &str) -> String {
@@ -908,5 +1096,222 @@ mod tests {
         assert_eq!(now_ended.ended_at, ended_before);
         let now_closed = sessions.iter().find(|s| s.id == open).unwrap();
         assert!(now_closed.ended_at.is_some());
+    }
+
+    #[test]
+    fn fts5_trigram_tokenizer_is_available() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE t USING fts5(x, tokenize = 'trigram');
+             INSERT INTO t(rowid, x) VALUES (1, 'Hello world');",
+        )
+        .unwrap();
+        let hits: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM t WHERE t MATCH '\"hello\"'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hits, 1);
+    }
+
+    #[test]
+    fn session_segments_page_slices_without_changing_all_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let id = store.create_session("auto", "zh-CN").unwrap();
+        for i in 0..5 {
+            store
+                .add_segment(id, 1_000 + i, &format!("line {i}"), None, None, 500, 10)
+                .unwrap();
+        }
+        let all = store.session_segments(id).unwrap();
+        assert_eq!(all.len(), 5);
+        let page = store.session_segments_page(id, 2, 1).unwrap();
+        assert_eq!(
+            page.iter().map(|s| s.original.as_str()).collect::<Vec<_>>(),
+            vec!["line 1", "line 2"]
+        );
+        let tail = store.session_segments_page(id, 2, 4).unwrap();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].original, "line 4");
+        assert!(store.session_segments_page(id, 2, 99).unwrap().is_empty());
+        assert!(store.session_segments_page(999, 10, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn segment_lookup_previous_and_translation_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let session = store.create_session("auto", "zh-CN").unwrap();
+        let other = store.create_session("auto", "zh-CN").unwrap();
+        let mut ids = Vec::new();
+        for (i, (original, translated)) in
+            [("one", Some("一")), ("two", Some("二")), ("three", None)]
+                .into_iter()
+                .enumerate()
+        {
+            ids.push(
+                store
+                    .add_segment(
+                        session,
+                        1_000 + i as i64,
+                        original,
+                        translated,
+                        None,
+                        500,
+                        10,
+                    )
+                    .unwrap(),
+            );
+        }
+        let other_id = store
+            .add_segment(other, 1_000, "other session", Some("其它"), None, 500, 10)
+            .unwrap();
+
+        let third = store.segment(ids[2]).unwrap();
+        assert_eq!(third.original, "three");
+        assert_eq!(third.translated, None);
+        let err = store.segment(9999).unwrap_err();
+        assert!(matches!(err, AppError::NotFound(_)));
+
+        let previous = store.previous_segments(session, ids[2], 2).unwrap();
+        assert_eq!(
+            previous.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![ids[0], ids[1]]
+        );
+        let previous_one = store.previous_segments(session, ids[1], 5).unwrap();
+        assert_eq!(previous_one.len(), 1);
+        assert_eq!(previous_one[0].id, ids[0]);
+        assert!(store
+            .previous_segments(session, ids[0], 2)
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .previous_segments(session, ids[2], 0)
+            .unwrap()
+            .is_empty());
+        assert_ne!(other_id, ids[2]);
+
+        store
+            .update_segment_translation(ids[2], Some("三"))
+            .unwrap();
+        assert_eq!(
+            store.segment(ids[2]).unwrap().translated.as_deref(),
+            Some("三")
+        );
+        let err = store
+            .update_segment_translation(9999, Some("x"))
+            .unwrap_err();
+        assert!(matches!(err, AppError::NotFound(_)));
+    }
+
+    #[test]
+    fn search_fts_matches_long_queries_and_triggers_keep_index_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let session = store.create_session("en", "zh-CN").unwrap();
+        let first = store
+            .add_segment(
+                session,
+                1_000,
+                "old phrase here",
+                Some("旧短语"),
+                Some("en"),
+                500,
+                10,
+            )
+            .unwrap();
+        let second = store
+            .add_segment(session, 2_000, "100% done", None, Some("en"), 500, 10)
+            .unwrap();
+
+        // trigram 短语匹配：不区分大小写，中文 ≥3 字符同样由 FTS 命中。
+        let by_old = store.search_sessions("OLD PHRASE").unwrap();
+        assert_eq!(by_old.len(), 1);
+        assert_eq!(by_old[0].match_count, 1);
+        assert_eq!(by_old[0].matches[0].id, first);
+        assert_eq!(store.search_sessions("旧短语").unwrap().len(), 1);
+        // 中文 2 字符走 LIKE 兜底。
+        assert_eq!(store.search_sessions("短语").unwrap().len(), 1);
+        // 含 % 的长查询按字面匹配，而不是通配符。
+        let percent = store.search_sessions("100%").unwrap();
+        assert_eq!(percent.len(), 1);
+        assert_eq!(percent[0].matches[0].id, second);
+        assert!(store.search_sessions("no-such-text").unwrap().is_empty());
+
+        // 更新译文后触发器同步 FTS：旧译文不再命中，新译文可命中。
+        store
+            .update_segment_translation(first, Some("全新译文"))
+            .unwrap();
+        assert!(store.search_sessions("旧短语").unwrap().is_empty());
+        let by_new = store.search_sessions("全新译文").unwrap();
+        assert_eq!(by_new.len(), 1);
+        assert_eq!(by_new[0].matches[0].id, first);
+
+        // 删除会话后级联删除同步清理 FTS 索引。
+        store.delete_session(session).unwrap();
+        let fts_count: i64 = store
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM segments_fts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fts_count, 0);
+        assert!(store.search_sessions("全新译文").unwrap().is_empty());
+    }
+
+    #[test]
+    fn search_rebuilds_fts_index_when_migrating_legacy_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("shio.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE sessions (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     started_at TEXT NOT NULL,
+                     ended_at TEXT,
+                     source_lang TEXT NOT NULL,
+                     target_lang TEXT NOT NULL,
+                     title TEXT
+                 );
+                 CREATE TABLE segments (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                     ts_ms INTEGER NOT NULL,
+                     original TEXT NOT NULL,
+                     translated TEXT,
+                     detected_lang TEXT,
+                     duration_ms INTEGER NOT NULL,
+                     latency_ms INTEGER NOT NULL
+                 );
+                 INSERT INTO sessions (id, started_at, source_lang, target_lang)
+                     VALUES (1, '2026-01-01T00:00:00+00:00', 'auto', 'zh-CN');
+                 INSERT INTO segments (id, session_id, ts_ms, original, translated, duration_ms, latency_ms)
+                     VALUES (7, 1, 1000, 'legacy transcript line', '遗留记录', 500, 10);",
+            )
+            .unwrap();
+        }
+
+        let store = open_store(&dir);
+        let version: i64 = store
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 1);
+
+        let results = store.search_sessions("transcript").unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].match_count, 1);
+        assert_eq!(results[0].matches[0].id, 7);
+
+        // 再次打开同一数据库不会重复索引。
+        drop(store);
+        let reopened = open_store(&dir);
+        let results = reopened.search_sessions("transcript").unwrap();
+        assert_eq!(results[0].matches.len(), 1);
+        assert_eq!(results[0].match_count, 1);
     }
 }

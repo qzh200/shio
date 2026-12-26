@@ -4,12 +4,15 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::settings::ModelDownloadSource;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WhisperModelSpec {
     pub id: &'static str,
     pub label: &'static str,
     pub file: &'static str,
     pub size_mb: u32,
+    pub sha256: &'static str,
 }
 
 pub const WHISPER_MODELS: &[WhisperModelSpec] = &[
@@ -18,22 +21,26 @@ pub const WHISPER_MODELS: &[WhisperModelSpec] = &[
         label: "Tiny · 75 MB",
         file: "ggml-tiny.bin",
         size_mb: 75,
+        sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
     },
     WhisperModelSpec {
         id: "base",
         label: "Base · 142 MB",
         file: "ggml-base.bin",
         size_mb: 142,
+        sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
     },
     WhisperModelSpec {
         id: "small",
         label: "Small · 466 MB",
         file: "ggml-small.bin",
         size_mb: 466,
+        sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
     },
 ];
 
-const MODEL_BASE_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
+const OFFICIAL_MODEL_BASE_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
+const MIRROR_MODEL_BASE_URL: &str = "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,9 +59,13 @@ pub fn find_spec(id: &str) -> Option<&'static WhisperModelSpec> {
     WHISPER_MODELS.iter().find(|spec| spec.id == id)
 }
 
-/// 模型文件的 HuggingFace 下载地址。
-pub fn model_url(file: &str) -> String {
-    format!("{MODEL_BASE_URL}/{file}")
+/// 模型下载地址；`source` 选择官方 HuggingFace 或国内镜像 hf-mirror。
+pub fn model_url(file: &str, source: ModelDownloadSource) -> String {
+    let base = match source {
+        ModelDownloadSource::Official => OFFICIAL_MODEL_BASE_URL,
+        ModelDownloadSource::Mirror => MIRROR_MODEL_BASE_URL,
+    };
+    format!("{base}/{file}")
 }
 
 /// 列出全部模型及其在 `dir` 下的下载状态；`active_path` 为当前设置指向的模型文件路径。
@@ -109,12 +120,37 @@ mod tests {
         assert_eq!(find_spec("base").unwrap().file, "ggml-base.bin");
         assert!(find_spec("huge").is_none());
         assert_eq!(
-            model_url("ggml-base.bin"),
+            model_url("ggml-base.bin", ModelDownloadSource::Official),
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"
+        );
+        assert_eq!(
+            model_url("ggml-tiny.bin", ModelDownloadSource::Mirror),
+            "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin"
         );
         assert_eq!(
             default_model_path(dir.path()),
             dir.path().join("ggml-base.bin")
         );
+    }
+
+    #[test]
+    fn specs_carry_expected_sha256_constants() {
+        let sha = |id: &str| find_spec(id).unwrap().sha256;
+        assert_eq!(
+            sha("tiny"),
+            "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21"
+        );
+        assert_eq!(
+            sha("base"),
+            "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
+        );
+        assert_eq!(
+            sha("small"),
+            "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
+        );
+        for spec in WHISPER_MODELS {
+            assert_eq!(spec.sha256.len(), 64);
+            assert!(spec.sha256.chars().all(|c| c.is_ascii_hexdigit()));
+        }
     }
 }

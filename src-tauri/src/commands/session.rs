@@ -4,7 +4,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::domain::error::AppResult;
-use crate::domain::subtitle::PipelineState;
+use crate::domain::settings::Settings;
+use crate::domain::subtitle::{PipelinePhase, PipelineState};
 use crate::paths;
 use crate::providers::{AsrOutput, TranslateOutput};
 use crate::state::AppState;
@@ -73,6 +74,24 @@ pub async fn toggle_pipeline_session(
     }
 }
 
+/// 暂停/继续切换：暂停中则继续，运行中则暂停，空闲时忽略并返回当前状态。
+pub async fn toggle_pause_pipeline(state: &AppState) -> AppResult<PipelineState> {
+    let current = state.pipeline.state();
+    if !current.running {
+        return Ok(current);
+    }
+    if current.phase == PipelinePhase::Paused {
+        state.pipeline.resume().await
+    } else {
+        state.pipeline.pause().await
+    }
+}
+
+/// 测试类命令使用的设置：传入草稿则不落盘，直接使用草稿；否则使用已保存设置。
+fn resolve_test_settings(state: &AppState, draft: Option<Settings>) -> Settings {
+    draft.unwrap_or_else(|| state.settings.read().unwrap().clone())
+}
+
 #[tauri::command]
 pub async fn start_session(app: AppHandle, state: State<'_, AppState>) -> AppResult<PipelineState> {
     start_pipeline(&app, &state).await
@@ -84,13 +103,26 @@ pub async fn stop_session(state: State<'_, AppState>) -> AppResult<PipelineState
 }
 
 #[tauri::command]
+pub async fn pause_session(state: State<'_, AppState>) -> AppResult<PipelineState> {
+    state.pipeline.pause().await
+}
+
+#[tauri::command]
+pub async fn resume_session(state: State<'_, AppState>) -> AppResult<PipelineState> {
+    state.pipeline.resume().await
+}
+
+#[tauri::command]
 pub fn pipeline_state(state: State<'_, AppState>) -> AppResult<PipelineState> {
     Ok(state.pipeline.state())
 }
 
 #[tauri::command]
-pub async fn test_asr(state: State<'_, AppState>) -> AppResult<AsrTestOutput> {
-    let settings = state.settings.read().unwrap().clone();
+pub async fn test_asr(
+    state: State<'_, AppState>,
+    settings: Option<Settings>,
+) -> AppResult<AsrTestOutput> {
+    let settings = resolve_test_settings(&state, settings);
     let output = state.pipeline.test_asr(&settings).await?;
     Ok(output.into())
 }
@@ -99,8 +131,9 @@ pub async fn test_asr(state: State<'_, AppState>) -> AppResult<AsrTestOutput> {
 pub async fn test_translation(
     state: State<'_, AppState>,
     text: String,
+    settings: Option<Settings>,
 ) -> AppResult<TranslationTestOutput> {
-    let settings = state.settings.read().unwrap().clone();
+    let settings = resolve_test_settings(&state, settings);
     let output = state.pipeline.test_translation(&settings, &text).await?;
     Ok(output.into())
 }
@@ -111,4 +144,39 @@ pub fn app_info() -> AppResult<AppInfo> {
         version: env!("CARGO_PKG_VERSION").to_string(),
         data_dir: paths::data_dir().display().to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[test]
+    fn test_commands_prefer_draft_without_persisting() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink: crate::pipeline::EventSink = Arc::new(|_| {});
+        let state = AppState::initialize(dir.path().to_path_buf(), sink).unwrap();
+
+        let saved = resolve_test_settings(&state, None);
+        assert_eq!(saved.translation.target_language, "zh-CN");
+
+        let mut draft = Settings::default();
+        draft.translation.target_language = "ja".into();
+        draft.translation.glossary = "Shio = 汐".into();
+        let resolved = resolve_test_settings(&state, Some(draft));
+        assert_eq!(resolved.translation.target_language, "ja");
+        assert_eq!(resolved.translation.glossary, "Shio = 汐");
+
+        // 草稿不落盘，也不修改内存中的已保存设置。
+        assert_eq!(
+            state.settings.read().unwrap().translation.target_language,
+            "zh-CN"
+        );
+        assert_eq!(
+            state.settings_store.load().translation.target_language,
+            "zh-CN"
+        );
+        assert_eq!(state.settings_store.load().translation.glossary, "");
+    }
 }

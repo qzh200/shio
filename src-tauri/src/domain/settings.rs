@@ -111,10 +111,19 @@ impl Settings {
                 "LibreTranslate 服务的 base_url 不能为空".into(),
             ));
         }
+        if translation.glossary.chars().count() > MAX_GLOSSARY_CHARS {
+            return Err(AppError::Validation(format!(
+                "术语表不能超过 {MAX_GLOSSARY_CHARS} 个字符"
+            )));
+        }
+        self.general.shortcuts.validate()?;
 
         Ok(())
     }
 }
+
+/// 术语表最大字符数。
+pub const MAX_GLOSSARY_CHARS: usize = 4000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -183,16 +192,26 @@ impl Default for OpenAiAsrConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelDownloadSource {
+    #[default]
+    Official,
+    Mirror,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LocalWhisperConfig {
     pub model_path: String,
+    pub download_source: ModelDownloadSource,
 }
 
 impl Default for LocalWhisperConfig {
     fn default() -> Self {
         Self {
             model_path: "~/.shio/models/ggml-base.bin".into(),
+            download_source: ModelDownloadSource::Official,
         }
     }
 }
@@ -203,6 +222,7 @@ pub struct TranslationSettings {
     pub provider: TranslationProviderKind,
     pub source_language: String,
     pub target_language: String,
+    pub glossary: String,
     pub deepl: DeepLConfig,
     pub microsoft: MicrosoftConfig,
     pub llm: LlmConfig,
@@ -215,6 +235,7 @@ impl Default for TranslationSettings {
             provider: TranslationProviderKind::Google,
             source_language: "auto".into(),
             target_language: "zh-CN".into(),
+            glossary: String::new(),
             deepl: DeepLConfig::default(),
             microsoft: MicrosoftConfig::default(),
             llm: LlmConfig::default(),
@@ -295,6 +316,7 @@ pub struct OverlaySettings {
     pub y: i32,
     pub click_through: bool,
     pub locked: bool,
+    pub contrast: OverlayContrast,
 }
 
 impl Default for OverlaySettings {
@@ -310,14 +332,49 @@ impl Default for OverlaySettings {
             y: 100,
             click_through: false,
             locked: false,
+            contrast: OverlayContrast::Normal,
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum OverlayContrast {
+    #[default]
+    Normal,
+    High,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneralSettings {
     pub theme: ThemeMode,
+    pub shortcuts: ShortcutSettings,
+    pub close_behavior: CloseBehavior,
+    pub launch_at_login: bool,
+    pub onboarded: bool,
+    pub tray_hint_shown: bool,
+}
+
+impl Default for GeneralSettings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::System,
+            shortcuts: ShortcutSettings::default(),
+            close_behavior: CloseBehavior::Tray,
+            launch_at_login: false,
+            onboarded: false,
+            tray_hint_shown: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseBehavior {
+    #[default]
+    Tray,
+    Quit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -327,6 +384,121 @@ pub enum ThemeMode {
     System,
     Light,
     Dark,
+}
+
+/// 全局快捷键绑定；空字符串表示未绑定。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShortcutSettings {
+    pub toggle_session: String,
+    pub toggle_overlay: String,
+    pub toggle_click_through: String,
+    pub toggle_original: String,
+    pub toggle_pause: String,
+}
+
+impl Default for ShortcutSettings {
+    fn default() -> Self {
+        Self {
+            toggle_session: "Ctrl+Shift+Space".into(),
+            toggle_overlay: "Ctrl+Shift+H".into(),
+            toggle_click_through: "Ctrl+Shift+L".into(),
+            toggle_original: "Ctrl+Shift+O".into(),
+            toggle_pause: "Ctrl+Shift+P".into(),
+        }
+    }
+}
+
+impl ShortcutSettings {
+    /// 五个动作的 `(action, 中文名称, accelerator)` 列表，顺序与前端动作清单一致。
+    pub fn bindings(&self) -> [(&'static str, &'static str, &str); 5] {
+        [
+            ("toggleSession", "开始/停止翻译", &self.toggle_session),
+            ("togglePause", "暂停/继续翻译", &self.toggle_pause),
+            ("toggleOverlay", "显示/隐藏悬浮字幕窗", &self.toggle_overlay),
+            ("toggleOriginal", "显示/隐藏原文", &self.toggle_original),
+            (
+                "toggleClickThrough",
+                "切换点击穿透",
+                &self.toggle_click_through,
+            ),
+        ]
+    }
+
+    /// 校验所有非空快捷键：需含至少一个受支持的修饰键与非修饰键，且不能重复（不区分大小写/别名）。
+    pub fn validate(&self) -> AppResult<()> {
+        let mut seen: Vec<(String, &'static str)> = Vec::new();
+        for (_, label, accelerator) in self.bindings() {
+            let raw = accelerator.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            let canonical = canonical_accelerator(raw)
+                .map_err(|reason| AppError::Validation(format!("「{label}」{reason}")))?;
+            if let Some((_, existing)) = seen.iter().find(|(value, _)| *value == canonical) {
+                return Err(AppError::Validation(format!(
+                    "「{label}」与「{existing}」的快捷键冲突"
+                )));
+            }
+            seen.push((canonical, label));
+        }
+        Ok(())
+    }
+}
+
+fn is_modifier(token: &str) -> bool {
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "ctrl"
+            | "control"
+            | "alt"
+            | "shift"
+            | "super"
+            | "cmd"
+            | "command"
+            | "cmdorctrl"
+            | "commandorcontrol"
+    )
+}
+
+fn normalize_modifier(token: &str) -> &'static str {
+    match token.to_ascii_lowercase().as_str() {
+        "ctrl" | "control" => "ctrl",
+        "alt" => "alt",
+        "shift" => "shift",
+        "super" => "super",
+        "cmd" | "command" => "cmd",
+        _ => "cmdorctrl",
+    }
+}
+
+/// 校验并规范化 accelerator，供重复检测使用（修饰键别名归一、顺序无关、键名小写）。
+pub fn canonical_accelerator(raw: &str) -> Result<String, &'static str> {
+    let tokens: Vec<&str> = raw.split('+').map(str::trim).collect();
+    if tokens.iter().any(|token| token.is_empty()) {
+        return Err("格式无效，需要包含修饰键（如 Ctrl+Shift+Space）");
+    }
+    if tokens.len() < 2 {
+        return Err("需要包含修饰键（如 Ctrl+Shift+Space）");
+    }
+    let key = tokens[tokens.len() - 1];
+    if is_modifier(key) {
+        return Err("需要指定非修饰键");
+    }
+    let mut modifiers: Vec<&'static str> = Vec::with_capacity(tokens.len() - 1);
+    for token in &tokens[..tokens.len() - 1] {
+        if !is_modifier(token) {
+            return Err("包含不支持的修饰键");
+        }
+        modifiers.push(normalize_modifier(token));
+    }
+    modifiers.sort_unstable();
+    modifiers.dedup();
+    Ok(format!(
+        "{}+{}",
+        modifiers.join("+"),
+        key.to_ascii_lowercase()
+    ))
 }
 
 #[cfg(test)]
@@ -416,6 +588,111 @@ mod tests {
         let mut s = Settings::default();
         s.audio.max_segment_ms = 500;
         s.audio.min_speech_ms = 600;
+        assert!(matches!(s.validate(), Err(AppError::Validation(_))));
+    }
+
+    #[test]
+    fn wave2_defaults_match_contract() {
+        let s = Settings::default();
+        assert_eq!(s.general.shortcuts.toggle_session, "Ctrl+Shift+Space");
+        assert_eq!(s.general.shortcuts.toggle_overlay, "Ctrl+Shift+H");
+        assert_eq!(s.general.shortcuts.toggle_click_through, "Ctrl+Shift+L");
+        assert_eq!(s.general.shortcuts.toggle_original, "Ctrl+Shift+O");
+        assert_eq!(s.general.shortcuts.toggle_pause, "Ctrl+Shift+P");
+        assert_eq!(s.general.close_behavior, CloseBehavior::Tray);
+        assert!(!s.general.launch_at_login);
+        assert!(!s.general.onboarded);
+        assert!(!s.general.tray_hint_shown);
+        assert_eq!(s.asr.local.download_source, ModelDownloadSource::Official);
+        assert_eq!(s.translation.glossary, "");
+        assert_eq!(s.overlay.contrast, OverlayContrast::Normal);
+
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"toggleSession\":\"Ctrl+Shift+Space\""));
+        assert!(json.contains("\"closeBehavior\":\"tray\""));
+        assert!(json.contains("\"downloadSource\":\"official\""));
+        assert!(json.contains("\"contrast\":\"normal\""));
+        assert!(json.contains("\"glossary\":\"\""));
+    }
+
+    #[test]
+    fn legacy_settings_json_loads_new_fields_as_defaults() {
+        let legacy = r#"{
+            "audio": {"source": "microphone"},
+            "asr": {"local": {"modelPath": "C:/models/base.bin"}},
+            "translation": {"targetLanguage": "en"},
+            "overlay": {"opacity": 0.5},
+            "general": {"theme": "dark"}
+        }"#;
+        let parsed: Settings = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.audio.source, AudioSourceKind::Microphone);
+        assert_eq!(parsed.asr.local.model_path, "C:/models/base.bin");
+        assert_eq!(
+            parsed.asr.local.download_source,
+            ModelDownloadSource::Official
+        );
+        assert_eq!(parsed.translation.target_language, "en");
+        assert_eq!(parsed.translation.glossary, "");
+        assert_eq!(parsed.overlay.contrast, OverlayContrast::Normal);
+        assert_eq!(parsed.general.theme, ThemeMode::Dark);
+        assert_eq!(parsed.general.shortcuts, ShortcutSettings::default());
+        assert_eq!(parsed.general.close_behavior, CloseBehavior::Tray);
+        assert!(!parsed.general.onboarded);
+    }
+
+    #[test]
+    fn validate_shortcuts_requires_modifier_and_key() {
+        let mut s = Settings::default();
+        s.general.shortcuts.toggle_session = "Space".into();
+        assert!(matches!(s.validate(), Err(AppError::Validation(_))));
+
+        s.general.shortcuts.toggle_session = "Ctrl+Shift".into();
+        assert!(matches!(s.validate(), Err(AppError::Validation(_))));
+
+        s.general.shortcuts.toggle_session = "Hyper+H".into();
+        assert!(matches!(s.validate(), Err(AppError::Validation(_))));
+
+        s.general.shortcuts.toggle_session = "Ctrl+".into();
+        assert!(matches!(s.validate(), Err(AppError::Validation(_))));
+
+        for valid in [
+            "Ctrl+Shift+Space",
+            "Control+Alt+X",
+            "alt+F1",
+            "Super+K",
+            "CmdOrCtrl+Z",
+            "CommandOrControl+Z",
+            "Command+K",
+        ] {
+            s.general.shortcuts.toggle_session = valid.to_string();
+            assert!(s.validate().is_ok(), "应接受合法快捷键：{valid}");
+        }
+
+        // 空字符串表示未绑定，允许。
+        s.general.shortcuts.toggle_session = "   ".into();
+        assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn validate_shortcuts_rejects_case_insensitive_duplicates() {
+        let mut s = Settings::default();
+        s.general.shortcuts.toggle_pause = "ctrl+shift+space".into();
+        assert!(matches!(s.validate(), Err(AppError::Validation(_))));
+
+        // 修饰键别名与顺序不同也视为重复。
+        s.general.shortcuts.toggle_pause = "Shift+Control+Space".into();
+        assert!(matches!(s.validate(), Err(AppError::Validation(_))));
+
+        s.general.shortcuts.toggle_pause = "Ctrl+Shift+P".into();
+        assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn validate_glossary_length_cap() {
+        let mut s = Settings::default();
+        s.translation.glossary = "术".repeat(MAX_GLOSSARY_CHARS);
+        assert!(s.validate().is_ok());
+        s.translation.glossary = "术".repeat(MAX_GLOSSARY_CHARS + 1);
         assert!(matches!(s.validate(), Err(AppError::Validation(_))));
     }
 }

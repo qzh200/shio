@@ -109,6 +109,7 @@ mod tests {
                 text: "hello world".into(),
                 source: "auto".into(),
                 target: "zh-CN".into(),
+                context: Vec::new(),
             })
             .await
             .unwrap();
@@ -129,6 +130,7 @@ mod tests {
                 text: "hi".into(),
                 source: "auto".into(),
                 target: "zh-CN".into(),
+                context: Vec::new(),
             })
             .await
             .unwrap_err();
@@ -150,6 +152,7 @@ mod tests {
                 text: "hi".into(),
                 source: "auto".into(),
                 target: "zh-CN".into(),
+                context: Vec::new(),
             })
             .await
             .unwrap_err();

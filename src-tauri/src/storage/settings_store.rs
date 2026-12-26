@@ -54,7 +54,7 @@ impl SettingsStore {
     fn backup_corrupt(&self) {
         let backup = with_suffix(&self.path, ".bak");
         if let Err(err) = fs::rename(&self.path, &backup) {
-            eprintln!(
+            log::warn!(
                 "备份损坏的设置文件失败（{} -> {}）：{err}",
                 self.path.display(),
                 backup.display()

@@ -28,11 +28,13 @@ use self::translate_libretranslate::LibreTranslateTranslator;
 use self::translate_llm::LlmTranslator;
 use self::translate_microsoft::MicrosoftTranslator;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct TranslateRequest {
     pub text: String,
     pub source: String,
     pub target: String,
+    /// 最近上下文行（`原文 => 译文`），仅供 LLM 保持术语与语气一致，不翻译。
+    pub context: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +53,8 @@ pub trait TranslateProvider: Send + Sync {
 pub struct AsrInput {
     pub wav: Vec<u8>,
     pub language: Option<String>,
+    /// 识别提示词（术语表），可空。
+    pub prompt: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +71,26 @@ pub trait AsrProvider: Send + Sync {
 
 /// 测试用内置英文语音样本（16kHz 单声道 WAV）。
 pub const TEST_SPEECH_WAV: &[u8] = include_bytes!("../../assets/test_speech.wav");
+
+/// 术语表的非空行（去除首尾空白）。
+pub fn glossary_lines(glossary: &str) -> Vec<&str> {
+    glossary
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// 语音识别提示词：术语表非空行拼接，限制在 800 字符内，避免 Whisper 初始提示过长。
+pub fn asr_glossary_prompt(glossary: &str) -> Option<String> {
+    let lines = glossary_lines(glossary);
+    if lines.is_empty() {
+        return None;
+    }
+    let joined = lines.join("\n");
+    let prompt: String = joined.chars().take(800).collect();
+    Some(prompt)
+}
 
 /// 把以 `~` 开头的路径展开为当前用户主目录。
 pub fn expand_tilde(path: &str) -> PathBuf {
@@ -125,6 +149,7 @@ pub fn build_translate_provider(
             cfg.llm.base_url.clone(),
             cfg.llm.api_key.clone(),
             cfg.llm.model.clone(),
+            cfg.glossary.clone(),
         )),
         TranslationProviderKind::LibreTranslate => Arc::new(LibreTranslateTranslator::new(
             client,
@@ -211,6 +236,20 @@ mod tests {
             expand_tilde("Z:/models/ggml-base.bin"),
             std::path::PathBuf::from("Z:/models/ggml-base.bin")
         );
+    }
+
+    #[test]
+    fn glossary_prompt_keeps_non_empty_lines_and_caps_length() {
+        assert_eq!(asr_glossary_prompt("  \n \n"), None);
+        assert_eq!(
+            asr_glossary_prompt("  Shio = 汐 \n\n OpenAI = OpenAI \n"),
+            Some("Shio = 汐\nOpenAI = OpenAI".into())
+        );
+        assert_eq!(glossary_lines(" a = b \n\n c = d "), vec!["a = b", "c = d"]);
+
+        let long = "术".repeat(1200);
+        let prompt = asr_glossary_prompt(&long).unwrap();
+        assert_eq!(prompt.chars().count(), 800);
     }
 
     #[test]
