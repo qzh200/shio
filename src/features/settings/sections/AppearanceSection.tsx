@@ -1,6 +1,6 @@
 import { Monitor, Moon, Sun, type LucideIcon } from "lucide-react";
 import type { CloseBehavior, GeneralSettings, ThemeMode } from "@/types";
-import { NumberSliderField, SubHeading, SwitchRow } from "@/components/settings/fields";
+import { SwitchRow } from "@/components/settings/fields";
 import { SegmentedField } from "@/components/settings/SegmentedField";
 import { usePatchSettings } from "../useSettings";
 const THEME_OPTIONS: ReadonlyArray<{ value: ThemeMode; label: string; icon: LucideIcon }> = [{ value: "system", label: "跟随系统", icon: Monitor }, { value: "light", label: "浅色", icon: Sun }, { value: "dark", label: "深色", icon: Moon }];
@@ -12,14 +12,6 @@ export function AppearanceSection({ value }: AppearanceSectionProps) {
   return (
     <div className="flex flex-col gap-5">
       <SegmentedField label="外观主题" labelId="settings-theme-label" value={value.theme} options={THEME_OPTIONS} hint="立即切换主窗口与悬浮窗主题。" onChange={(theme) => commit({ theme })} />
-      <div className="flex flex-col gap-3 border-t border-line pt-5">
-        <SubHeading>主窗口尺寸</SubHeading>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <NumberSliderField label="主窗口宽度" value={value.mainWindowWidth} min={720} max={2400} step={20} unit="px" onCommit={(mainWindowWidth) => commit({ mainWindowWidth })} />
-          <NumberSliderField label="主窗口高度" value={value.mainWindowHeight} min={480} max={1600} step={10} unit="px" onCommit={(mainWindowHeight) => commit({ mainWindowHeight })} />
-        </div>
-        <p className="text-[11.5px] leading-relaxed text-ink-faint">宽度 720–2400 px，高度 480–1600 px；修改后立即应用，直接拖动窗口边缘调整的尺寸也会被记住。</p>
-      </div>
       <div className="grid items-start gap-4 border-t border-line pt-5 sm:grid-cols-2">
         <SegmentedField label="关闭主窗口时" labelId="settings-close-behavior-label" value={value.closeBehavior} options={CLOSE_BEHAVIOR_OPTIONS} hint="最小化到托盘后应用继续在后台运行并响应全局快捷键。" onChange={(closeBehavior) => commit({ closeBehavior })} />
         <SwitchRow id="settings-appearance-launch-at-login" label="开机自动启动" description="登录系统后自动启动 Shio 并驻留托盘。" checked={value.launchAtLogin} onCheckedChange={(launchAtLogin) => commit({ launchAtLogin })} />

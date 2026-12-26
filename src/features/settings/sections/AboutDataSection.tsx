@@ -132,7 +132,7 @@ export function AboutDataSection({ running }: AboutDataSectionProps) {
         <ActionCard title="恢复默认设置" description="重置全部自定义配置并清除已保存的 API 密钥，此操作无法撤销。" danger action={<Button variant="outline" size="sm" className="rounded-lg border-destructive/30 text-destructive-text hover:bg-destructive/10" onClick={() => setResetOpen(true)}><RotateCcw aria-hidden="true" />恢复默认设置</Button>} />
       </div>
       <ConfirmDialog open={clearOpen} title="清空历史记录" description="确定清空全部历史记录吗？所有会话与字幕都会被删除，且无法撤销。" confirmLabel="确认清空" icon={Trash2} busy={clearing} disabled={running} error={clearError} onCancel={() => setClearOpen(false)} onConfirm={handleConfirmClear} />
-      <ConfirmDialog open={resetOpen} title="恢复默认设置" description="确定恢复默认设置吗？所有自定义配置都会重置，包括 API 密钥、模型路径、悬浮窗位置与大小、主窗口尺寸以及快捷键，且无法撤销。" confirmLabel="确认恢复" icon={RotateCcw} busy={resetting} onCancel={() => setResetOpen(false)} onConfirm={handleConfirmReset} />
+      <ConfirmDialog open={resetOpen} title="恢复默认设置" description="确定恢复默认设置吗？所有自定义配置都会重置，包括 API 密钥、模型路径、悬浮窗位置与外观以及快捷键，且无法撤销。" confirmLabel="确认恢复" icon={RotateCcw} busy={resetting} onCancel={() => setResetOpen(false)} onConfirm={handleConfirmReset} />
     </div>
   );
 }

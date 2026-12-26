@@ -59,7 +59,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo build
 - `~/.shio/shio.db`：SQLite WAL，`sessions`（含 `title`、`favorite`）与 `segments`，FTS5 全文索引；首段自动生成标题（≤32 字）。
 - `~/.shio/models/ggml-*.bin`：本地 Whisper 模型；`~/.shio/logs/shio.log`：轮转日志。
 - API Key 存于系统凭据库；`patch_settings` 空值保留已存密钥，仅显式清除或恢复默认会删除。
-- 悬浮窗外观、主题与窗口尺寸立即生效；音频、识别、翻译、代理与分段参数下次开始会话时生效。
+- 悬浮窗外观与主题立即生效；音频、识别、翻译、代理与分段参数下次开始会话时生效。
 
 ## 发布
 

@@ -28,7 +28,7 @@ const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
   about: "查看应用信息、数据与更新。",
 };
 /** 会话进行中提示：即时生效项与下次会话生效项的区分。 */
-export const RUNNING_NOTICE = "会话进行中：悬浮窗外观、主题与窗口尺寸立即生效，其余设置下次开始会话时生效";
+export const RUNNING_NOTICE = "会话进行中：悬浮窗外观与主题立即生效，其余设置下次开始会话时生效";
 const SECTIONS: Record<SettingsSectionId, (settings: Settings, running: boolean) => ReactNode> = {
   audio: (settings) => <AudioSection value={settings.audio} />,
   asr: (settings) => <AsrSection settings={settings} />,
