@@ -7,6 +7,7 @@ import { PipelineProvider } from "@/features/live/usePipeline";
 import { formatDateTime } from "@/lib/format";
 import {
   clearHistory,
+  deleteSegment,
   deleteSession,
   exportSession,
   listSessions,
@@ -14,6 +15,7 @@ import {
   retranslateSegment,
   searchHistory,
   sessionSegments,
+  setSessionFavorite,
 } from "@/lib/api/history";
 import { getPipelineState, startSession, stopSession } from "@/lib/api/session";
 import type {
@@ -68,6 +70,8 @@ vi.mock("@/lib/api/history", () => ({
   searchHistory: vi.fn(),
   renameSession: vi.fn(),
   exportSession: vi.fn(),
+  setSessionFavorite: vi.fn(),
+  deleteSegment: vi.fn(),
 }));
 
 vi.mock("sonner", () => ({
@@ -81,6 +85,7 @@ const SESSION_1: SessionSummary = {
   sourceLang: "en",
   targetLang: "zh-CN",
   title: null,
+  favorite: false,
   segmentCount: 2,
   preview: "hello",
 };
@@ -92,6 +97,7 @@ const SESSION_2: SessionSummary = {
   sourceLang: "ja",
   targetLang: "zh-CN",
   title: null,
+  favorite: false,
   segmentCount: 1,
   preview: "good morning",
 };
@@ -126,6 +132,7 @@ const RUNNING_SESSION: SessionSummary = {
   sourceLang: "en",
   targetLang: "zh-CN",
   title: null,
+  favorite: false,
   segmentCount: 1,
   preview: "live now",
 };
@@ -210,6 +217,8 @@ beforeEach(() => {
   vi.mocked(searchHistory).mockResolvedValue([]);
   vi.mocked(renameSession).mockResolvedValue(undefined);
   vi.mocked(exportSession).mockResolvedValue(null);
+  vi.mocked(setSessionFavorite).mockReset().mockResolvedValue(undefined);
+  vi.mocked(deleteSegment).mockReset().mockResolvedValue(undefined);
   vi.mocked(retranslateSegment).mockReset().mockResolvedValue({
     ...(SEGMENTS_1[1] as SubtitleSegment),
     translated: "世界",
@@ -1110,4 +1119,313 @@ test("retry failure shows an error toast and keeps the failed segment", async ()
   expect(toast.success).not.toHaveBeenCalled();
   expect(screen.getByText("翻译失败")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "重试翻译" })).toBeEnabled();
+});
+
+test("toggles favorite from the session card and detail header and refetches", async () => {
+  let favorite = false;
+  vi.mocked(listSessions).mockImplementation(async () => [
+    { ...SESSION_1, favorite },
+    SESSION_2,
+  ]);
+  vi.mocked(sessionSegments).mockResolvedValue(SEGMENTS_1);
+  vi.mocked(setSessionFavorite).mockImplementation(async (_sessionId, next) => {
+    favorite = next;
+  });
+  renderPage();
+
+  await screen.findByText("你好");
+  const user = userEvent.setup();
+  const cardRow = within(screen.getByRole("list", { name: "历史会话" }))
+    .getByText("hello")
+    .closest("li") as HTMLElement;
+  const cardStar = within(cardRow).getByRole("button", { name: "收藏会话" });
+  expect(cardStar).toHaveAttribute("aria-pressed", "false");
+
+  await user.click(cardStar);
+  await waitFor(() => expect(setSessionFavorite).toHaveBeenCalledWith(1, true));
+  await waitFor(() =>
+    expect(within(cardRow).getByRole("button", { name: "取消收藏会话" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    ),
+  );
+  await waitFor(() => expect(listSessions).toHaveBeenCalledTimes(2));
+
+  const detailHeader = screen
+    .getByRole("button", { name: "复制全部" })
+    .closest("header") as HTMLElement;
+  const detailStar = within(detailHeader).getByRole("button", { name: "取消收藏会话" });
+  expect(detailStar).toHaveAttribute("aria-pressed", "true");
+
+  await user.click(detailStar);
+  await waitFor(() => expect(setSessionFavorite).toHaveBeenLastCalledWith(1, false));
+  await waitFor(() =>
+    expect(
+      within(detailHeader).getByRole("button", { name: "收藏会话" }),
+    ).toHaveAttribute("aria-pressed", "false"),
+  );
+  expect(within(cardRow).getByRole("button", { name: "收藏会话" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+});
+
+test("favorite failure shows an error toast and leaves the star unchanged", async () => {
+  vi.mocked(listSessions).mockResolvedValue([SESSION_1]);
+  vi.mocked(sessionSegments).mockResolvedValue(SEGMENTS_1);
+  vi.mocked(setSessionFavorite).mockRejectedValueOnce({
+    kind: "database",
+    message: "写入收藏失败",
+  });
+  renderPage();
+
+  await screen.findByText("你好");
+  const user = userEvent.setup();
+  const cardRow = within(screen.getByRole("list", { name: "历史会话" }))
+    .getByText("hello")
+    .closest("li") as HTMLElement;
+  await user.click(within(cardRow).getByRole("button", { name: "收藏会话" }));
+
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("写入收藏失败")),
+  );
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(within(cardRow).getByRole("button", { name: "收藏会话" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+});
+
+test("favorites filter narrows sessions and search results with a distinct empty state", async () => {
+  vi.mocked(listSessions).mockResolvedValue([
+    { ...SESSION_1, favorite: true },
+    { ...SESSION_2, favorite: false },
+  ]);
+  vi.mocked(sessionSegments).mockResolvedValue(SEGMENTS_1);
+  vi.mocked(searchHistory).mockResolvedValue([
+    {
+      session: { ...SESSION_1, title: "收藏结果", favorite: true },
+      matches: [SEGMENTS_1[0] as SubtitleSegment],
+      matchCount: 1,
+    },
+    {
+      session: { ...SESSION_2, title: "未收藏结果", favorite: false },
+      matches: [SEGMENTS_2[0] as SubtitleSegment],
+      matchCount: 1,
+    },
+  ]);
+  renderPage();
+
+  await screen.findByText("你好");
+  const user = userEvent.setup();
+  const filter = screen.getByRole("group", { name: "会话筛选" });
+  expect(within(filter).getByRole("button", { name: "全部" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+
+  await user.click(within(filter).getByRole("button", { name: "收藏" }));
+  expect(within(filter).getByRole("button", { name: "收藏" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(
+    within(screen.getByRole("list", { name: "历史会话" })).getByText("hello"),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("good morning")).not.toBeInTheDocument();
+
+  await user.type(screen.getByRole("searchbox", { name: "搜索会话" }), "hello");
+  await waitFor(() => expect(searchHistory).toHaveBeenCalledWith("hello"));
+  const list = await screen.findByRole("list", { name: "历史会话" });
+  expect(within(list).getByText("收藏结果")).toBeInTheDocument();
+  expect(within(list).queryByText("未收藏结果")).not.toBeInTheDocument();
+  // 收藏筛选仍保留在侧栏。
+  expect(screen.getByRole("group", { name: "会话筛选" })).toBeInTheDocument();
+
+  await user.clear(screen.getByRole("searchbox", { name: "搜索会话" }));
+  await waitFor(() => expect(screen.queryByText("收藏结果")).not.toBeInTheDocument());
+  // 收藏筛选仍生效：未收藏的 SESSION_2 不出现。
+  expect(screen.queryByText("good morning")).not.toBeInTheDocument();
+  await user.click(within(filter).getByRole("button", { name: "全部" }));
+  expect(await screen.findByText("good morning")).toBeInTheDocument();
+});
+
+test("empty favorites shows distinct text and keeps the filter switchable", async () => {
+  vi.mocked(listSessions).mockResolvedValue([{ ...SESSION_1, favorite: false }]);
+  vi.mocked(sessionSegments).mockResolvedValue(SEGMENTS_1);
+  renderPage();
+
+  await screen.findByText("你好");
+  const user = userEvent.setup();
+  const filter = screen.getByRole("group", { name: "会话筛选" });
+  await user.click(within(filter).getByRole("button", { name: "收藏" }));
+
+  expect(screen.getByText("还没有收藏的会话")).toBeInTheDocument();
+  expect(screen.queryByText("还没有历史记录")).not.toBeInTheDocument();
+  expect(screen.getByText("从左侧选择一个会话查看字幕详情")).toBeInTheDocument();
+
+  await user.click(within(filter).getByRole("button", { name: "全部" }));
+  expect(await screen.findByText("你好")).toBeInTheDocument();
+});
+
+test("favorites filter stays applied during live refetch", async () => {
+  let sessions = [{ ...SESSION_1, favorite: false }];
+  vi.mocked(listSessions).mockImplementation(async () => sessions);
+  vi.mocked(getPipelineState).mockResolvedValue({
+    ...RUNNING_STATE,
+    sessionId: SESSION_2.id,
+  });
+  vi.mocked(sessionSegments).mockResolvedValue(SEGMENTS_1);
+  renderPage();
+
+  await screen.findByText("你好");
+  const user = userEvent.setup();
+  await user.click(
+    within(screen.getByRole("group", { name: "会话筛选" })).getByRole("button", { name: "收藏" }),
+  );
+  expect(screen.getByText("还没有收藏的会话")).toBeInTheDocument();
+
+  sessions = [{ ...SESSION_1, favorite: true }];
+  await waitFor(
+    () =>
+      expect(
+        within(screen.getByRole("list", { name: "历史会话" })).getByText("hello"),
+      ).toBeInTheDocument(),
+    { timeout: 3000 },
+  );
+  expect(screen.queryByText("还没有收藏的会话")).not.toBeInTheDocument();
+});
+
+test("deletes a segment after confirm, updates failed count and refreshes sessions", async () => {
+  vi.mocked(listSessions).mockResolvedValue([SESSION_1]);
+  vi.mocked(sessionSegments).mockResolvedValue(SEGMENTS_1);
+  let resolveDelete: () => void = () => {};
+  vi.mocked(deleteSegment).mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveDelete = resolve;
+      }),
+  );
+  renderPage();
+
+  await screen.findByText("你好");
+  const user = userEvent.setup();
+  expect(screen.getByRole("button", { name: "仅看失败 (1)" })).toBeInTheDocument();
+
+  const deleteButtons = screen.getAllByRole("button", { name: "删除字幕" });
+  expect(deleteButtons).toHaveLength(2);
+  await user.click(deleteButtons[1] as HTMLElement);
+
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("删除字幕")).toBeInTheDocument();
+  expect(within(dialog).getByText(/不可撤销/)).toBeInTheDocument();
+  expect(deleteSegment).not.toHaveBeenCalled();
+
+  await user.click(within(dialog).getByRole("button", { name: "确认删除" }));
+  await waitFor(() => expect(deleteSegment).toHaveBeenCalledWith(12));
+  expect(within(dialog).getByRole("button", { name: "确认删除" })).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "确认删除" })).toHaveAttribute(
+    "aria-busy",
+    "true",
+  );
+  // 弹窗打开时背景被 aria-hidden，用 DOM 查询确认行内删除按钮同时禁用。
+  for (const button of document.querySelectorAll<HTMLButtonElement>(
+    'button[aria-label="删除字幕"]',
+  )) {
+    expect(button).toBeDisabled();
+  }
+
+  await act(async () => {
+    resolveDelete();
+  });
+
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已删除字幕"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.queryByText("world")).not.toBeInTheDocument();
+  expect(screen.queryByText("翻译失败")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /仅看失败/ })).not.toBeInTheDocument();
+  expect(screen.getByText("你好")).toBeInTheDocument();
+  await waitFor(() => expect(listSessions).toHaveBeenCalledTimes(2));
+});
+
+test("segment delete cancel does not call deleteSegment", async () => {
+  vi.mocked(listSessions).mockResolvedValue([SESSION_1]);
+  vi.mocked(sessionSegments).mockResolvedValue(SEGMENTS_1);
+  renderPage();
+
+  await screen.findByText("你好");
+  const user = userEvent.setup();
+  await user.click(screen.getAllByRole("button", { name: "删除字幕" })[0] as HTMLElement);
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "取消" }));
+
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(deleteSegment).not.toHaveBeenCalled();
+  expect(screen.getByText("你好")).toBeInTheDocument();
+});
+
+test("segment delete failure keeps the dialog open with inline error and toast", async () => {
+  vi.mocked(listSessions).mockResolvedValue([SESSION_1]);
+  vi.mocked(sessionSegments).mockResolvedValue(SEGMENTS_1);
+  vi.mocked(deleteSegment).mockRejectedValueOnce({ kind: "database", message: "删除字幕失败啦" });
+  renderPage();
+
+  await screen.findByText("你好");
+  const user = userEvent.setup();
+  await user.click(screen.getAllByRole("button", { name: "删除字幕" })[0] as HTMLElement);
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "确认删除" }));
+
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert).toHaveTextContent("删除字幕失败啦");
+  expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("删除字幕失败啦"));
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  expect(screen.getByText("你好")).toBeInTheDocument();
+});
+
+test("disables segment deletion for the running session until it stops", async () => {
+  vi.mocked(listSessions).mockResolvedValue([SESSION_1]);
+  vi.mocked(sessionSegments).mockResolvedValue(SEGMENTS_1);
+  vi.mocked(getPipelineState).mockResolvedValue({ ...RUNNING_STATE, sessionId: SESSION_1.id });
+  renderPage();
+
+  await screen.findByText("进行中");
+  await screen.findByText("你好");
+  await waitFor(() => {
+    const buttons = screen.getAllByRole("button", { name: "删除字幕" });
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) expect(button).toBeDisabled();
+  });
+
+  const user = userEvent.setup();
+  await user.click(screen.getAllByRole("button", { name: "删除字幕" })[0] as HTMLElement);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(deleteSegment).not.toHaveBeenCalled();
+
+  await waitFor(() => expect(eventMocks.handlers.pipelineState).toBeTypeOf("function"));
+  await act(async () => {
+    eventMocks.handlers.pipelineState?.(IDLE_STATE);
+  });
+  await waitFor(() => {
+    const buttons = screen.getAllByRole("button", { name: "删除字幕" });
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) expect(button).toBeEnabled();
+  });
+});
+
+test("shows empty detail state after deleting the last segment", async () => {
+  vi.mocked(listSessions).mockResolvedValue([{ ...SESSION_1, segmentCount: 1 }]);
+  vi.mocked(sessionSegments).mockResolvedValue([SEGMENTS_1[0] as SubtitleSegment]);
+  renderPage();
+
+  await screen.findByText("你好");
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "删除字幕" }));
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "确认删除" }));
+
+  await waitFor(() => expect(deleteSegment).toHaveBeenCalledWith(11));
+  await waitFor(() => expect(screen.queryByText("你好")).not.toBeInTheDocument());
+  expect(screen.getByText("该会话没有字幕记录")).toBeInTheDocument();
 });

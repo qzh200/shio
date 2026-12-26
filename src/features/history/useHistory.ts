@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import {
   clearHistory as clearHistoryApi,
+  deleteSegment as deleteSegmentApi,
   deleteSession as deleteSessionApi,
   exportSession as exportSessionApi,
   listSessions,
@@ -11,6 +12,7 @@ import {
   retranslateSegment as retranslateSegmentApi,
   searchHistory,
   sessionSegments,
+  setSessionFavorite as setSessionFavoriteApi,
 } from "@/lib/api/history";
 import type {
   ExportFormat,
@@ -36,7 +38,11 @@ export interface UseHistoryOptions {
   live?: boolean;
   /** 已防抖的全文搜索关键字；空白表示浏览全部会话。 */
   search?: string;
+  /** 仅展示已收藏会话；同时作用于会话列表与搜索结果。 */
+  favoritesOnly?: boolean;
 }
+
+export type DeleteSegmentOutcome = { ok: true } | { ok: false; error: unknown };
 
 export interface UseHistoryResult {
   searching: boolean;
@@ -80,10 +86,20 @@ export interface UseHistoryResult {
   retryingIds: ReadonlySet<number>;
   /** 重新翻译单条失败字幕；成功后就地替换详情与搜索命中缓存并返回新字幕。 */
   retrySegment: (segmentId: number) => Promise<SubtitleSegment | null>;
+
+  /** 正在更新收藏状态的会话 id。 */
+  favoritePendingId: number | null;
+  /** 收藏 / 取消收藏会话；成功后就地更新列表与搜索缓存并失效重取。 */
+  toggleFavorite: (sessionId: number, favorite: boolean) => Promise<boolean>;
+
+  /** 正在删除的字幕段 id。 */
+  deletingSegmentId: number | null;
+  /** 删除单条字幕；成功后就地从详情与搜索缓存移除并失效会话列表与搜索。 */
+  deleteSegment: (sessionId: number, segmentId: number) => Promise<DeleteSegmentOutcome>;
 }
 
 export function useHistory(
-  { live = false, search = "" }: UseHistoryOptions = {},
+  { live = false, search = "", favoritesOnly = false }: UseHistoryOptions = {},
 ): UseHistoryResult {
   const queryClient = useQueryClient();
   const [manualSelectedId, setManualSelectedId] = useState<number | null>(null);
@@ -108,13 +124,20 @@ export function useHistory(
     enabled: searching,
     refetchInterval: searching ? refetchInterval : false,
   });
-  const searchResults = searching
-    ? (searchQuery.data ?? EMPTY_SEARCH_RESULTS)
-    : EMPTY_SEARCH_RESULTS;
+  const searchResults = useMemo(() => {
+    if (!searching) return EMPTY_SEARCH_RESULTS;
+    const raw = searchQuery.data ?? EMPTY_SEARCH_RESULTS;
+    return favoritesOnly ? raw.filter((result) => result.session.favorite) : raw;
+  }, [favoritesOnly, searchQuery.data, searching]);
 
   const sessions = useMemo(
-    () => (searching ? searchResults.map((result) => result.session) : baseSessions),
-    [searching, searchResults, baseSessions],
+    () =>
+      searching
+        ? searchResults.map((result) => result.session)
+        : favoritesOnly
+          ? baseSessions.filter((session) => session.favorite)
+          : baseSessions,
+    [baseSessions, favoritesOnly, searching, searchResults],
   );
 
   // 列表加载、搜索或刷新后自动选中第一条；手动选择仅在会话仍存在于当前列表时生效。
@@ -326,6 +349,93 @@ export function useHistory(
     [exportSessionAsync],
   );
 
+  const favoriteMutation = useMutation({
+    mutationFn: ({ sessionId, favorite }: { sessionId: number; favorite: boolean }) =>
+      setSessionFavoriteApi(sessionId, favorite),
+  });
+  const { mutateAsync: favoriteAsync } = favoriteMutation;
+  const toggleFavorite = useCallback(
+    async (sessionId: number, favorite: boolean): Promise<boolean> => {
+      try {
+        await favoriteAsync({ sessionId, favorite });
+        queryClient.setQueryData<SessionSummary[]>(SESSIONS_KEY, (previous) =>
+          previous
+            ? previous.map((session) =>
+                session.id === sessionId ? { ...session, favorite } : session,
+              )
+            : previous,
+        );
+        queryClient.setQueriesData<SessionSearchResult[]>({ queryKey: [SEARCH_KEY] }, (previous) =>
+          previous
+            ? previous.map((result) =>
+                result.session.id === sessionId
+                  ? { ...result, session: { ...result.session, favorite } }
+                  : result,
+              )
+            : previous,
+        );
+        void queryClient.invalidateQueries({ queryKey: SESSIONS_KEY });
+        void queryClient.invalidateQueries({ queryKey: [SEARCH_KEY] });
+        return true;
+      } catch (error) {
+        toast.error(`更新收藏失败：${toErrorMessage(error)}`);
+        return false;
+      }
+    },
+    [favoriteAsync, queryClient],
+  );
+
+  const segmentDeleteMutation = useMutation({
+    mutationFn: (segmentId: number) => deleteSegmentApi(segmentId),
+  });
+  const { mutateAsync: deleteSegmentAsync } = segmentDeleteMutation;
+  const deleteSegment = useCallback(
+    async (sessionId: number, segmentId: number): Promise<DeleteSegmentOutcome> => {
+      try {
+        await deleteSegmentAsync(segmentId);
+        queryClient.setQueryData<SubtitleSegment[]>([SEGMENTS_KEY, sessionId], (previous) =>
+          previous ? previous.filter((segment) => segment.id !== segmentId) : previous,
+        );
+        queryClient.setQueryData<SessionSummary[]>(SESSIONS_KEY, (previous) =>
+          previous
+            ? previous.map((session) =>
+                session.id === sessionId
+                  ? { ...session, segmentCount: Math.max(0, session.segmentCount - 1) }
+                  : session,
+              )
+            : previous,
+        );
+        queryClient.setQueriesData<SessionSearchResult[]>({ queryKey: [SEARCH_KEY] }, (previous) =>
+          previous
+            ? previous.map((result) => {
+                if (result.session.id !== sessionId) return result;
+                const hadMatch = result.matches.some((match) => match.id === segmentId);
+                return {
+                  ...result,
+                  session: {
+                    ...result.session,
+                    segmentCount: Math.max(0, result.session.segmentCount - 1),
+                  },
+                  matches: hadMatch
+                    ? result.matches.filter((match) => match.id !== segmentId)
+                    : result.matches,
+                  matchCount: hadMatch ? Math.max(0, result.matchCount - 1) : result.matchCount,
+                };
+              })
+            : previous,
+        );
+        toast.success("已删除字幕");
+        void queryClient.invalidateQueries({ queryKey: SESSIONS_KEY });
+        void queryClient.invalidateQueries({ queryKey: [SEARCH_KEY] });
+        return { ok: true };
+      } catch (error) {
+        toast.error(`删除字幕失败：${toErrorMessage(error)}`);
+        return { ok: false, error };
+      }
+    },
+    [deleteSegmentAsync, queryClient],
+  );
+
   const { mutateAsync: renameSessionAsync } = renameMutation;
   const renameSession = useCallback(
     async (sessionId: number, title: string | null): Promise<boolean> => {
@@ -396,5 +506,13 @@ export function useHistory(
     renameSession,
     retryingIds,
     retrySegment,
+    favoritePendingId: favoriteMutation.isPending
+      ? (favoriteMutation.variables?.sessionId ?? null)
+      : null,
+    toggleFavorite,
+    deletingSegmentId: segmentDeleteMutation.isPending
+      ? (segmentDeleteMutation.variables ?? null)
+      : null,
+    deleteSegment,
   };
 }

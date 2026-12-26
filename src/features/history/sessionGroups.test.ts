@@ -9,6 +9,7 @@ function makeSession(id: number, startedAt: string): SessionSummary {
     sourceLang: "en",
     targetLang: "zh-CN",
     title: null,
+    favorite: false,
     segmentCount: 0,
     preview: null,
   };

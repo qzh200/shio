@@ -10,6 +10,7 @@ import {
   Pencil,
   RefreshCw,
   Search,
+  Star,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
@@ -24,7 +25,6 @@ import type {
   SubtitleSegment,
 } from "@/types";
 import { usePipeline } from "@/features/live/usePipeline";
-import { PageHeader } from "@/components/layout/PageHeader";
 import { TranscriptItem } from "@/components/transcript/TranscriptItem";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -43,7 +43,7 @@ import {
   copyToClipboard,
   formatSegmentForCopy,
   formatSegmentsForCopy,
-} from "./clipboard";
+} from "@/lib/clipboard";
 import { groupSessionsByDay } from "./sessionGroups";
 import { useDebouncedValue } from "./useDebouncedValue";
 import { useHistory } from "./useHistory";
@@ -190,8 +190,10 @@ function SessionListItem({
   searching,
   matchCount,
   snippet,
+  favoritePending,
   onSelect,
   onRequestDelete,
+  onToggleFavorite,
 }: {
   session: SessionSummary;
   selected: boolean;
@@ -199,12 +201,15 @@ function SessionListItem({
   searching: boolean;
   matchCount: number;
   snippet: string | null;
+  favoritePending: boolean;
   onSelect: (sessionId: number) => void;
   onRequestDelete: (session: SessionSummary) => void;
+  onToggleFavorite: (session: SessionSummary) => void;
 }) {
   const dateLabel = formatDateTime(session.startedAt);
   const title = session.title?.trim() || null;
   const preview = session.preview?.trim();
+  const favorited = session.favorite;
 
   return (
     <li className="group relative">
@@ -213,7 +218,7 @@ function SessionListItem({
         onClick={() => onSelect(session.id)}
         aria-current={selected ? "true" : undefined}
         className={cn(
-          "flex w-full flex-col gap-1.5 rounded-xl border px-3 py-2.5 pr-9 text-left outline-none transition-[background-color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60",
+          "flex w-full flex-col gap-1.5 rounded-xl border px-3 py-2.5 pr-[68px] text-left outline-none transition-[background-color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60",
           selected
             ? "border-primary/25 bg-accent-soft shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
             : "border-transparent hover:bg-[var(--surface-2)]",
@@ -270,33 +275,60 @@ function SessionListItem({
         )}
       </button>
 
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span
-            tabIndex={active ? 0 : -1}
-            aria-label={active ? "会话进行中，请先停止后再删除" : undefined}
-            className={cn(
-              "absolute right-1.5 top-1/2 -translate-y-1/2 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70",
-              !active &&
-                "md:opacity-0 md:transition-opacity md:group-hover:opacity-100 md:group-focus-within:opacity-100",
-            )}
-          >
+      <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+        <Tooltip>
+          <TooltipTrigger asChild>
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label={`删除会话 ${dateLabel}`}
-              disabled={active}
-              onClick={() => onRequestDelete(session)}
-              className="text-ink-faint hover:bg-destructive/10 hover:text-destructive-text disabled:text-ink-faint/40"
+              aria-label={favorited ? "取消收藏会话" : "收藏会话"}
+              aria-pressed={favorited}
+              disabled={favoritePending}
+              onClick={(event) => {
+                event.stopPropagation();
+                onToggleFavorite(session);
+              }}
+              className={cn(
+                "shrink-0 hover:bg-[var(--surface-2)]",
+                favorited
+                  ? "text-warning-text hover:text-warning-text"
+                  : "text-ink-faint hover:text-ink md:opacity-0 md:transition-opacity md:group-hover:opacity-100 md:group-focus-within:opacity-100 md:focus-visible:opacity-100",
+              )}
             >
-              <Trash2 aria-hidden="true" />
+              <Star aria-hidden="true" fill={favorited ? "currentColor" : "none"} />
             </Button>
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>
-          {active ? "会话进行中，请先停止后再删除" : "删除会话"}
-        </TooltipContent>
-      </Tooltip>
+          </TooltipTrigger>
+          <TooltipContent>{favorited ? "取消收藏" : "收藏会话"}</TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span
+              tabIndex={active ? 0 : -1}
+              aria-label={active ? "会话进行中，请先停止后再删除" : undefined}
+              className={cn(
+                "rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70",
+                !active &&
+                  "md:opacity-0 md:transition-opacity md:group-hover:opacity-100 md:group-focus-within:opacity-100",
+              )}
+            >
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`删除会话 ${dateLabel}`}
+                disabled={active}
+                onClick={() => onRequestDelete(session)}
+                className="text-ink-faint hover:bg-destructive/10 hover:text-destructive-text disabled:text-ink-faint/40"
+              >
+                <Trash2 aria-hidden="true" />
+              </Button>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>
+            {active ? "会话进行中，请先停止后再删除" : "删除会话"}
+          </TooltipContent>
+        </Tooltip>
+      </div>
     </li>
   );
 }
@@ -307,10 +339,14 @@ function SessionList({
   searching,
   search,
   onSearchChange,
+  favoritesOnly,
+  onFavoritesOnlyChange,
   selectedId,
   activeSessionId,
   onSelect,
   onRequestDelete,
+  onToggleFavorite,
+  favoritePendingId,
   hasSessions,
   sessionRunning,
   clearingHistory,
@@ -326,10 +362,14 @@ function SessionList({
   searching: boolean;
   search: string;
   onSearchChange: (value: string) => void;
+  favoritesOnly: boolean;
+  onFavoritesOnlyChange: (favoritesOnly: boolean) => void;
   selectedId: number | null;
   activeSessionId: number | null;
   onSelect: (sessionId: number) => void;
   onRequestDelete: (session: SessionSummary) => void;
+  onToggleFavorite: (session: SessionSummary) => void;
+  favoritePendingId: number | null;
   hasSessions: boolean;
   sessionRunning: boolean;
   clearingHistory: boolean;
@@ -358,8 +398,10 @@ function SessionList({
         searching={searching}
         matchCount={result?.matchCount ?? 0}
         snippet={firstMatch ? matchSnippet(firstMatch, search) : null}
+        favoritePending={favoritePendingId === session.id}
         onSelect={onSelect}
         onRequestDelete={onRequestDelete}
+        onToggleFavorite={onToggleFavorite}
       />
     );
   };
@@ -427,6 +469,27 @@ function SessionList({
         </div>
       </div>
 
+      <div className="shrink-0 px-3 pb-3">
+        <div role="group" aria-label="会话筛选" className="segmented flex w-full">
+          <button
+            type="button"
+            aria-pressed={!favoritesOnly}
+            onClick={() => onFavoritesOnlyChange(false)}
+            className="segmented-item flex-1 justify-center"
+          >
+            全部
+          </button>
+          <button
+            type="button"
+            aria-pressed={favoritesOnly}
+            onClick={() => onFavoritesOnlyChange(true)}
+            className="segmented-item flex-1 justify-center"
+          >
+            收藏
+          </button>
+        </div>
+      </div>
+
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {searching && searchError ? (
           <InlineError
@@ -445,7 +508,13 @@ function SessionList({
           </div>
         ) : sessions.length === 0 ? (
           <p className="px-3 py-8 text-center text-xs text-ink-muted">
-            {searching ? "没有匹配的会话" : "暂无会话"}
+            {searching
+              ? favoritesOnly
+                ? "没有匹配的收藏会话"
+                : "没有匹配的会话"
+              : favoritesOnly
+                ? "还没有收藏的会话"
+                : "暂无会话"}
           </p>
         ) : (
           <ul aria-label="历史会话" className="flex flex-col gap-1">
@@ -582,6 +651,7 @@ function ConfirmDialog({
   description,
   confirmLabel,
   pending,
+  error,
   onConfirm,
 }: {
   open: boolean;
@@ -590,6 +660,7 @@ function ConfirmDialog({
   description: string;
   confirmLabel: string;
   pending: boolean;
+  error?: string | null;
   onConfirm: () => void;
 }) {
   return (
@@ -604,6 +675,14 @@ function ConfirmDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
+        {error ? (
+          <div
+            role="alert"
+            className="rounded-lg border border-destructive/25 bg-destructive/[0.07] px-3 py-2 text-xs leading-relaxed text-destructive-text"
+          >
+            {error}
+          </div>
+        ) : null}
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={pending}>
             取消
@@ -703,12 +782,19 @@ export function HistoryPage() {
   const activeSessionId = sessionRunning ? pipelineState.sessionId : null;
 
   const [search, setSearch] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const debouncedSearch = useDebouncedValue(search, SEARCH_DEBOUNCE_MS);
-  const history = useHistory({ live: sessionRunning, search: debouncedSearch });
+  const history = useHistory({
+    live: sessionRunning,
+    search: debouncedSearch,
+    favoritesOnly,
+  });
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
   const [clearOpen, setClearOpen] = useState(false);
   const [exportTargetId, setExportTargetId] = useState<number | null>(null);
   const [exportFormat, setExportFormat] = useState<ExportFormat>("md");
+  const [deleteSegmentTarget, setDeleteSegmentTarget] = useState<SubtitleSegment | null>(null);
+  const [segmentDeleteError, setSegmentDeleteError] = useState<string | null>(null);
   const [filterState, setFilterState] = useState<{
     sessionId: number | null;
     value: "all" | "failed";
@@ -747,6 +833,10 @@ export function HistoryPage() {
     renameSession,
     retryingIds,
     retrySegment,
+    favoritePendingId,
+    toggleFavorite,
+    deletingSegmentId,
+    deleteSegment,
   } = history;
 
   const resultsById = useMemo(
@@ -847,16 +937,49 @@ export function HistoryPage() {
     await copyToClipboard(formatSegmentsForCopy(segments));
   };
 
+  const handleToggleFavorite = (session: SessionSummary) => {
+    void toggleFavorite(session.id, !session.favorite);
+  };
+
+  const handleToggleSelectedFavorite = () => {
+    if (!selectedSession) return;
+    void toggleFavorite(selectedSession.id, !selectedSession.favorite);
+  };
+
+  const handleSegmentDeleteRequest = (segment: SubtitleSegment) => {
+    if (segment.sessionId === activeSessionId) {
+      toast.error("会话进行中，请先停止后再删除");
+      return;
+    }
+    setSegmentDeleteError(null);
+    setDeleteSegmentTarget(segment);
+  };
+
+  const handleSegmentDeleteConfirm = async () => {
+    if (!deleteSegmentTarget) return;
+    if (deleteSegmentTarget.sessionId === activeSessionId) {
+      toast.error("会话进行中，请先停止后再删除");
+      setDeleteSegmentTarget(null);
+      setSegmentDeleteError(null);
+      return;
+    }
+    const result = await deleteSegment(deleteSegmentTarget.sessionId, deleteSegmentTarget.id);
+    if (result.ok) {
+      setDeleteSegmentTarget(null);
+      setSegmentDeleteError(null);
+    } else {
+      setSegmentDeleteError(toErrorMessage(result.error));
+    }
+  };
+
   const exporting = exportTargetId !== null && exportingId === exportTargetId;
   const hasSessions = totalSessions > 0;
+  const selectedSessionActive =
+    selectedSession !== null && selectedSession.id === activeSessionId;
+  const segmentDeleteDisabled = selectedSessionActive || deletingSegmentId !== null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <PageHeader
-        title="历史记录"
-        description="回看已保存的会话与逐行字幕，支持全文搜索与 Markdown / SRT / WebVTT 导出。"
-      />
-
+    <div className="flex h-full min-h-0 flex-col pt-4">
       {isLoadingSessions ? (
         <HistoryLoading />
       ) : sessionsError && !hasSessions ? (
@@ -881,10 +1004,14 @@ export function HistoryPage() {
               searching={searching}
               search={search}
               onSearchChange={setSearch}
+              favoritesOnly={favoritesOnly}
+              onFavoritesOnlyChange={setFavoritesOnly}
               selectedId={selectedId}
               activeSessionId={activeSessionId}
               onSelect={selectSession}
               onRequestDelete={handleDeleteRequest}
+              onToggleFavorite={handleToggleFavorite}
+              favoritePendingId={favoritePendingId}
               hasSessions={hasSessions}
               sessionRunning={sessionRunning}
               clearingHistory={isClearing}
@@ -941,6 +1068,25 @@ export function HistoryPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-label={
+                          selectedSession.favorite ? "取消收藏会话" : "收藏会话"
+                        }
+                        aria-pressed={selectedSession.favorite}
+                        disabled={favoritePendingId === selectedSession.id}
+                        onClick={handleToggleSelectedFavorite}
+                        className={cn(
+                          selectedSession.favorite && "text-warning-text hover:text-warning-text",
+                        )}
+                      >
+                        <Star
+                          aria-hidden="true"
+                          fill={selectedSession.favorite ? "currentColor" : "none"}
+                        />
+                        {selectedSession.favorite ? "已收藏" : "收藏"}
+                      </Button>
                       <Button
                         variant="outline"
                         size="sm"
@@ -1038,24 +1184,56 @@ export function HistoryPage() {
                       ) : (
                         <ol aria-label="字幕记录" className="divide-y divide-line">
                           {visibleSegments.map((segment, index) => (
-                            <TranscriptItem
-                              key={segment.id}
-                              segment={segment}
-                              showLang={
-                                index === 0 ||
-                                segment.detectedLang !== visibleSegments[index - 1]?.detectedLang
-                              }
-                              highlight={matchedIds.has(segment.id)}
-                              onCopy={() => void copyToClipboard(formatSegmentForCopy(segment))}
-                              onRetry={
-                                segment.translated === null
-                                  ? () => void retrySegment(segment.id)
-                                  : undefined
-                              }
-                              retrying={
-                                segment.translated === null && retryingIds.has(segment.id)
-                              }
-                            />
+                            <div key={segment.id} className="group relative">
+                              <TranscriptItem
+                                segment={segment}
+                                showLang={
+                                  index === 0 ||
+                                  segment.detectedLang !== visibleSegments[index - 1]?.detectedLang
+                                }
+                                highlight={matchedIds.has(segment.id)}
+                                onCopy={() => void copyToClipboard(formatSegmentForCopy(segment))}
+                                onRetry={
+                                  segment.translated === null
+                                    ? () => void retrySegment(segment.id)
+                                    : undefined
+                                }
+                                retrying={
+                                  segment.translated === null && retryingIds.has(segment.id)
+                                }
+                              />
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span
+                                    tabIndex={segmentDeleteDisabled ? 0 : -1}
+                                    aria-label={
+                                      selectedSessionActive ? "会话进行中，请先停止后再删除" : undefined
+                                    }
+                                    className={cn(
+                                      "absolute bottom-3 right-3 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70",
+                                      !segmentDeleteDisabled &&
+                                        "md:opacity-0 md:transition-opacity md:group-hover:opacity-100 md:group-focus-within:opacity-100",
+                                    )}
+                                  >
+                                    <Button
+                                      variant="ghost"
+                                      size="icon-sm"
+                                      aria-label="删除字幕"
+                                      disabled={segmentDeleteDisabled}
+                                      onClick={() => handleSegmentDeleteRequest(segment)}
+                                      className="text-ink-faint hover:bg-destructive/10 hover:text-destructive-text disabled:text-ink-faint/40"
+                                    >
+                                      <Trash2 aria-hidden="true" />
+                                    </Button>
+                                  </span>
+                                </TooltipTrigger>
+                                <TooltipContent>
+                                  {selectedSessionActive
+                                    ? "会话进行中，请先停止后再删除"
+                                    : "删除字幕"}
+                                </TooltipContent>
+                              </Tooltip>
+                            </div>
                           ))}
                         </ol>
                       )}
@@ -1088,6 +1266,22 @@ export function HistoryPage() {
           </section>
         </div>
       )}
+
+      <ConfirmDialog
+        open={deleteSegmentTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeleteSegmentTarget(null);
+            setSegmentDeleteError(null);
+          }
+        }}
+        title="删除字幕"
+        description="将删除该条字幕记录，此操作不可撤销。"
+        confirmLabel="确认删除"
+        pending={deletingSegmentId !== null}
+        error={segmentDeleteError}
+        onConfirm={() => void handleSegmentDeleteConfirm()}
+      />
 
       <ConfirmDialog
         open={deleteTarget !== null}
