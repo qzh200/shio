@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { toast } from "sonner";
-import { Copy, Download, FileText, History, Languages, LoaderCircle, Pencil, RefreshCw, Search, Star, Trash2, TriangleAlert } from "lucide-react";
+import { Copy, Download, FileText, History, Languages, LoaderCircle, Pencil, RefreshCw, RotateCcw, Search, Star, Trash2, TriangleAlert } from "lucide-react";
 import { toErrorMessage } from "@/lib/api/errors";
 import { formatDateTime } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { languageLabel } from "@/lib/languages";
 import { cn } from "@/lib/utils";
 import type { ExportFormat, SessionSearchResult, SessionSummary, SubtitleSegment } from "@/types";
@@ -34,19 +37,27 @@ const PANEL = "panel flex min-h-0 flex-col overflow-hidden";
 const ACTIVE_MSG = "会话进行中，请先停止后再删除";
 const CLEAR_MSG = "会话进行中，请先停止后再清空";
 const CLEAR_TOOLTIP = "会话进行中，请先停止后再清空历史";
-type DialogState = { kind: "session"; session: SessionSummary } | { kind: "clear" } | { kind: "segment"; segment: SubtitleSegment; error: string | null } | { kind: "export"; sessionId: number; format: ExportFormat };
+type DialogState =
+  | { kind: "session"; session: SessionSummary }
+  | { kind: "clear" }
+  | { kind: "segment"; segment: SubtitleSegment; error: string | null }
+  | { kind: "export"; sessionId: number; format: ExportFormat }
+  | { kind: "library"; format: ExportFormat }
+  | { kind: "retranslate"; session: SessionSummary; onlyFailed: boolean };
 interface ErrorProps { error?: unknown; pending: boolean; onRetry: () => void }
 function Hint({ content, children }: { content: ReactNode; children: ReactNode }) {
   return <Tooltip><TooltipTrigger asChild>{children}</TooltipTrigger><TooltipContent>{content}</TooltipContent></Tooltip>;
 }
 function RetryButton({ pending, onRetry, className }: ErrorProps & { className?: string }) {
-  return <Button className={className} variant="outline" size="sm" onClick={onRetry} disabled={pending} aria-busy={pending}><RefreshCw className={pending ? "animate-spin" : undefined} aria-hidden="true" />重试</Button>;
+  const { t } = useI18n();
+  return <Button className={className} variant="outline" size="sm" onClick={onRetry} disabled={pending} aria-busy={pending}><RefreshCw className={pending ? "animate-spin" : undefined} aria-hidden="true" />{t("重试")}</Button>;
 }
 function HistoryLoading() {
+  const { t } = useI18n();
   return (
     <div role="status" aria-busy="true" className="grid min-h-0 flex-1 gap-4 px-6 pb-5 md:grid-cols-[286px_minmax(0,1fr)]">
       <div className="panel flex flex-col gap-3 p-4">
-        <div className="flex items-center gap-2 text-[13px] text-ink-muted"><LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />正在加载历史记录…</div>
+        <div className="flex items-center gap-2 text-[13px] text-ink-muted"><LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />{t("正在加载历史记录…")}</div>
         <Skeleton className="h-9 w-full" /><Skeleton className="h-20 w-full" /><Skeleton className="h-20 w-full" />
       </div>
       <div className="panel flex flex-col gap-4 p-5">
@@ -68,19 +79,21 @@ function ErrorPanel({ title, error, pending, onRetry }: ErrorProps & { title: st
   );
 }
 function InlineError({ label, error, pending, onRetry }: ErrorProps & { label: string }) {
+  const { t } = useI18n();
   return (
     <div role="alert" className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/25 bg-destructive/[0.07] px-3.5 py-2.5 text-xs">
-      <div className="flex min-w-0 items-start gap-2"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive-text" aria-hidden="true" /><p className="break-words text-ink-muted"><span className="font-medium text-destructive-text">{label}</span>：{toErrorMessage(error)}</p></div>
+      <div className="flex min-w-0 items-start gap-2"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive-text" aria-hidden="true" /><p className="break-words text-ink-muted">{t("{prefix}：{error}", { prefix: label, error: toErrorMessage(error) })}</p></div>
       <RetryButton pending={pending} onRetry={onRetry} />
     </div>
   );
 }
 function EmptyHistory() {
+  const { t } = useI18n();
   return (
     <div className="relative flex h-full min-h-[320px] flex-col items-center justify-center gap-4 px-6 text-center">
       <div aria-hidden="true" className="grid-noise pointer-events-none absolute inset-0 opacity-50" />
       <span data-testid="history-empty-icon" className="relative flex h-16 w-16 items-center justify-center rounded-2xl border border-line-strong bg-[var(--surface-2)] text-ink-muted shadow-panel"><History className="h-6 w-6" aria-hidden="true" /></span>
-      <div className="relative"><p className="text-sm font-semibold text-ink">还没有历史记录</p><p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-ink-muted">完成一次翻译会话后，会话摘要与逐行字幕会显示在这里。</p></div>
+      <div className="relative"><p className="text-sm font-semibold text-ink">{t("还没有历史记录")}</p><p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-ink-muted">{t("完成一次翻译会话后，会话摘要与逐行字幕会显示在这里。")}</p></div>
     </div>
   );
 }
@@ -100,7 +113,8 @@ function SessionListItem({ session, selected, active, searching, matchCount, sni
   session: SessionSummary; selected: boolean; active: boolean; searching: boolean; matchCount: number; snippet: string | null;
   favoritePending: boolean; onSelect: (sessionId: number) => void; onRequestDelete: (session: SessionSummary) => void; onToggleFavorite: (session: SessionSummary) => void;
 }) {
-  const dateLabel = formatDateTime(session.startedAt);
+  const { t, locale } = useI18n();
+  const dateLabel = formatDateTime(session.startedAt, locale);
   const title = session.title?.trim() || null;
   const preview = session.preview?.trim();
   const favorited = session.favorite;
@@ -110,32 +124,33 @@ function SessionListItem({ session, selected, active, searching, matchCount, sni
         <span className="flex items-start justify-between gap-2">
           <span className={cn("min-w-0 truncate text-[12.5px] font-medium leading-5", selected ? "text-ink" : "text-ink/90")}>{title ?? dateLabel}</span>
           <span className="flex shrink-0 items-center gap-1.5">
-            {active ? <Badge variant="success"><span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-success motion-safe:animate-pulse" />进行中</Badge> : null}
-            {searching ? <Badge variant="outline">{`${matchCount} 处匹配`}</Badge> : null}
-            <span className="font-mono text-[10.5px] tabular-nums text-ink-faint">{session.segmentCount} 段</span>
+            {active ? <Badge variant="success"><span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-success motion-safe:animate-pulse" />{t("进行中")}</Badge> : null}
+            {searching ? <Badge variant="outline">{t("{count} 处匹配", { count: matchCount })}</Badge> : null}
+            <span className="font-mono text-[10.5px] tabular-nums text-ink-faint">{t("{count} 段", { count: session.segmentCount })}</span>
           </span>
         </span>
         {title ? <span className="font-mono text-[10.5px] tabular-nums text-ink-muted">{dateLabel}</span> : null}
-        {snippet !== null ? <span className={cn("line-clamp-2 text-[12px] leading-relaxed", selected ? "text-ink" : "text-ink/80")}>{snippet}</span> : <span className={cn("line-clamp-2 text-[12.5px] leading-relaxed", preview ? (selected ? "text-ink" : "text-ink/85") : "text-ink-faint")}>{preview ? preview : "（无识别内容）"}</span>}
+        {snippet !== null ? <span className={cn("line-clamp-2 text-[12px] leading-relaxed", selected ? "text-ink" : "text-ink/80")}>{snippet}</span> : <span className={cn("line-clamp-2 text-[12.5px] leading-relaxed", preview ? (selected ? "text-ink" : "text-ink/85") : "text-ink-faint")}>{preview ? preview : t("（无识别内容）")}</span>}
       </button>
       <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
-        <Hint content={favorited ? "取消收藏" : "收藏会话"}>
-          <Button variant="ghost" size="icon-sm" aria-label={favorited ? "取消收藏会话" : "收藏会话"} aria-pressed={favorited} disabled={favoritePending} onClick={(event) => { event.stopPropagation(); onToggleFavorite(session); }} className={cn("shrink-0 hover:bg-[var(--surface-2)]", favorited ? "text-warning-text hover:text-warning-text" : cn("text-ink-faint hover:text-ink", HOVER_REVEAL))}><Star aria-hidden="true" fill={favorited ? "currentColor" : "none"} /></Button>
+        <Hint content={favorited ? t("取消收藏") : t("收藏会话")}>
+          <Button variant="ghost" size="icon-sm" aria-label={favorited ? t("取消收藏会话") : t("收藏会话")} aria-pressed={favorited} disabled={favoritePending} onClick={(event) => { event.stopPropagation(); onToggleFavorite(session); }} className={cn("shrink-0 hover:bg-[var(--surface-2)]", favorited ? "text-warning-text hover:text-warning-text" : cn("text-ink-faint hover:text-ink", HOVER_REVEAL))}><Star aria-hidden="true" fill={favorited ? "currentColor" : "none"} /></Button>
         </Hint>
-        <Hint content={active ? ACTIVE_MSG : "删除会话"}>
-          <span tabIndex={active ? 0 : -1} aria-label={active ? ACTIVE_MSG : undefined} className={cn("rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70", !active && HOVER_REVEAL)}>
-            <Button variant="ghost" size="icon-sm" aria-label={`删除会话 ${dateLabel}`} disabled={active} onClick={() => onRequestDelete(session)} className={DANGER_ICON}><Trash2 aria-hidden="true" /></Button>
+        <Hint content={active ? t(ACTIVE_MSG) : t("删除会话")}>
+          <span tabIndex={active ? 0 : -1} aria-label={active ? t(ACTIVE_MSG) : undefined} className={cn("rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70", !active && HOVER_REVEAL)}>
+            <Button variant="ghost" size="icon-sm" aria-label={t("删除会话 {date}", { date: dateLabel })} disabled={active} onClick={() => onRequestDelete(session)} className={DANGER_ICON}><Trash2 aria-hidden="true" /></Button>
           </span>
         </Hint>
       </div>
     </li>
   );
 }
-function SessionList({ history, resultsById, search, onSearchChange, favoritesOnly, onFavoritesOnlyChange, activeSessionId, sessionRunning, onRequestDelete, onToggleFavorite, onRequestClear }: {
+function SessionList({ history, resultsById, search, onSearchChange, favoritesOnly, onFavoritesOnlyChange, activeSessionId, sessionRunning, onRequestDelete, onToggleFavorite, onRequestClear, onRequestExportLibrary }: {
   history: UseHistoryResult; resultsById: Map<number, SessionSearchResult>; search: string; onSearchChange: (value: string) => void;
   favoritesOnly: boolean; onFavoritesOnlyChange: (favoritesOnly: boolean) => void; activeSessionId: number | null; sessionRunning: boolean;
-  onRequestDelete: (session: SessionSummary) => void; onToggleFavorite: (session: SessionSummary) => void; onRequestClear: () => void;
+  onRequestDelete: (session: SessionSummary) => void; onToggleFavorite: (session: SessionSummary) => void; onRequestClear: () => void; onRequestExportLibrary: () => void;
 }) {
+  const { t } = useI18n();
   const { sessions, searching, selectedId, favoritePendingId, isLoadingSearch, isFetchingSearch, searchError, retrySearch, selectSession, totalSessions } = history;
   const clearDisabled = sessionRunning || history.isClearing || history.deletingId !== null;
   const groups = searching ? [] : groupSessionsByDay(sessions);
@@ -144,50 +159,63 @@ function SessionList({ history, resultsById, search, onSearchChange, favoritesOn
     const firstMatch = result?.matches[0];
     return <SessionListItem key={session.id} session={session} selected={session.id === selectedId} active={session.id === activeSessionId} searching={searching} matchCount={result?.matchCount ?? 0} snippet={firstMatch ? matchSnippet(firstMatch, search) : null} favoritePending={favoritePendingId === session.id} onSelect={selectSession} onRequestDelete={onRequestDelete} onToggleFavorite={onToggleFavorite} />;
   };
-  const emptyText = searching ? (favoritesOnly ? "没有匹配的收藏会话" : "没有匹配的会话") : favoritesOnly ? "还没有收藏的会话" : "暂无会话";
+  const emptyText = searching ? (favoritesOnly ? t("没有匹配的收藏会话") : t("没有匹配的会话")) : favoritesOnly ? t("还没有收藏的会话") : t("暂无会话");
   return (
     <div className="flex min-h-0 min-w-0 flex-col">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 px-4">
-        <div className="flex min-w-0 items-center gap-2"><h2 className="truncate text-[13px] font-semibold text-ink">会话列表</h2><span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-ink-faint">{sessions.length} 条</span></div>
-        {totalSessions > 0 ? (
-          <Hint content={sessionRunning ? CLEAR_TOOLTIP : "清空全部历史会话"}>
-            <span tabIndex={sessionRunning ? 0 : -1} aria-label={sessionRunning ? CLEAR_TOOLTIP : undefined} className="shrink-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70">
-              <Button variant="ghost" size="sm" className="text-ink-muted hover:bg-destructive/10 hover:text-destructive-text" onClick={onRequestClear} disabled={clearDisabled}>{history.isClearing ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Trash2 aria-hidden="true" />}清空历史</Button>
-            </span>
+        <div className="flex min-w-0 items-center gap-2"><h2 className="truncate text-[13px] font-semibold text-ink">{t("会话列表")}</h2><span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-ink-faint">{t("{count} 条", { count: sessions.length })}</span></div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Hint content={t("导出整库")}>
+            <Button variant="ghost" size="icon-sm" aria-label={t("导出整库")} onClick={onRequestExportLibrary} disabled={history.isExportingLibrary || totalSessions === 0}><Download aria-hidden="true" /></Button>
           </Hint>
-        ) : null}
+          {totalSessions > 0 ? (
+            <Hint content={sessionRunning ? t(CLEAR_TOOLTIP) : t("清空全部历史会话")}>
+              <span tabIndex={sessionRunning ? 0 : -1} aria-label={sessionRunning ? t(CLEAR_TOOLTIP) : undefined} className="shrink-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70">
+                <Button variant="ghost" size="sm" className="text-ink-muted hover:bg-destructive/10 hover:text-destructive-text" onClick={onRequestClear} disabled={clearDisabled}>{history.isClearing ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Trash2 aria-hidden="true" />}{t("清空历史")}</Button>
+              </span>
+            </Hint>
+          ) : null}
+        </div>
       </header>
       <div className="shrink-0 px-3 pb-3">
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" aria-hidden="true" />
-          <input type="search" value={search} onChange={(event) => onSearchChange(event.target.value)} aria-label="搜索会话" placeholder="搜索标题、字幕、日期或语言…" className="h-8 w-full rounded-lg border border-line bg-[var(--surface-2)] pl-8 pr-8 text-xs text-ink outline-none transition-[border-color,box-shadow] placeholder:text-ink-faint focus:border-primary/60 focus:ring-[3px] focus:ring-primary/15" />
+          <input type="search" value={search} onChange={(event) => onSearchChange(event.target.value)} aria-label={t("搜索会话")} placeholder={t("搜索标题、字幕、日期或语言…")} className="h-8 w-full rounded-lg border border-line bg-[var(--surface-2)] pl-8 pr-8 text-xs text-ink outline-none transition-[border-color,box-shadow] placeholder:text-ink-faint focus:border-primary/60 focus:ring-[3px] focus:ring-primary/15" />
           {searching && isFetchingSearch && !isLoadingSearch ? <LoaderCircle className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-ink-faint" aria-hidden="true" /> : null}
         </div>
       </div>
-      <div className="shrink-0 px-3 pb-3"><SegmentedFilter label="会话筛选" value={favoritesOnly} stretch className="flex w-full" options={[[false, "全部"], [true, "收藏"]]} onChange={onFavoritesOnlyChange} /></div>
+      <div className="shrink-0 px-3 pb-3"><SegmentedFilter label={t("会话筛选")} value={favoritesOnly} stretch className="flex w-full" options={[[false, t("全部")], [true, t("已收藏")]]} onChange={onFavoritesOnlyChange} /></div>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {searching && searchError ? <InlineError label="搜索会话失败" error={searchError} pending={isFetchingSearch} onRetry={retrySearch} />
-          : searching && isLoadingSearch ? <div role="status" className="flex items-center justify-center gap-2 py-8 text-xs text-ink-muted"><LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />正在搜索…</div>
+        {searching && searchError ? <InlineError label={t("搜索会话失败")} error={searchError} pending={isFetchingSearch} onRetry={retrySearch} />
+          : searching && isLoadingSearch ? <div role="status" className="flex items-center justify-center gap-2 py-8 text-xs text-ink-muted"><LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />{t("正在搜索…")}</div>
             : sessions.length === 0 ? <p className="px-3 py-8 text-center text-xs text-ink-muted">{emptyText}</p>
               : (
-                <ul aria-label="历史会话" className="flex flex-col gap-1">
+                <ul aria-label={t("历史会话")} className="flex flex-col gap-1">
                   {searching ? sessions.map(renderItem) : groups.flatMap((group) => [
-                    <li key={group.key} className="px-3 pb-0.5 pt-2 text-[10.5px] font-medium tracking-wide text-ink-faint first:pt-1">{group.label}</li>,
+                    <li key={group.key} className="px-3 pb-0.5 pt-2 text-[10.5px] font-medium tracking-wide text-ink-faint first:pt-1">{t(group.label)}</li>,
                     ...group.sessions.map(renderItem),
                   ])}
                 </ul>
               )}
+        {!searching && history.hasMoreSessions ? (
+          <div className="flex justify-center px-2 py-3">
+            <Button variant="outline" size="sm" onClick={() => void history.loadMoreSessions()} disabled={history.isLoadingMoreSessions} aria-busy={history.isLoadingMoreSessions}>
+              {history.isLoadingMoreSessions ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}{t("加载更多会话")}
+            </Button>
+          </div>
+        ) : null}
       </div>
     </div>
   );
 }
 function SessionTitleEditor({ session, onRename }: { session: SessionSummary; onRename: (sessionId: number, title: string | null) => Promise<boolean> }) {
+  const { t, locale } = useI18n();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(session.title ?? "");
   const [saving, setSaving] = useState(false);
   const skipBlurRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const displayTitle = session.title?.trim() || formatDateTime(session.startedAt);
+  const displayTitle = session.title?.trim() || formatDateTime(session.startedAt, locale);
   useEffect(() => {
     if (editing && !saving) inputRef.current?.focus();
   }, [editing, saving]);
@@ -213,7 +241,7 @@ function SessionTitleEditor({ session, onRename }: { session: SessionSummary; on
   if (editing) {
     return (
       <div className="flex min-w-0 items-center gap-1.5">
-        <Input ref={inputRef} autoFocus aria-label="会话标题" value={draft} maxLength={80} disabled={saving} placeholder="输入会话标题" onChange={(event) => setDraft(event.target.value)} onFocus={(event) => event.currentTarget.select()} onKeyDown={handleKeyDown}
+        <Input ref={inputRef} autoFocus aria-label={t("会话标题")} value={draft} maxLength={80} disabled={saving} placeholder={t("输入会话标题")} onChange={(event) => setDraft(event.target.value)} onFocus={(event) => event.currentTarget.select()} onKeyDown={handleKeyDown}
           onBlur={() => {
             if (skipBlurRef.current) skipBlurRef.current = false;
             else void commit();
@@ -225,7 +253,7 @@ function SessionTitleEditor({ session, onRename }: { session: SessionSummary; on
   return (
     <div className="flex min-w-0 items-center gap-1">
       <h2 className="min-w-0 truncate text-[13px] font-semibold text-ink" title={displayTitle}>{displayTitle}</h2>
-      <Button variant="ghost" size="icon-sm" aria-label="重命名会话" onClick={() => {
+      <Button variant="ghost" size="icon-sm" aria-label={t("重命名会话")} onClick={() => {
         setDraft(session.title ?? "");
         skipBlurRef.current = false;
         setEditing(true);
@@ -236,28 +264,30 @@ function SessionTitleEditor({ session, onRename }: { session: SessionSummary; on
 function ActionDialog({ open, onClose, title, description, pending, error, confirmLabel, confirmIcon, destructive = false, onConfirm, children }: {
   open: boolean; onClose: () => void; title: string; description: string; pending: boolean; error?: string | null; confirmLabel: string; confirmIcon: ReactNode; destructive?: boolean; onConfirm: () => void; children?: ReactNode;
 }) {
+  const { t } = useI18n();
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next && !pending) onClose(); }}>
       <DialogContent>
         <DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>{description}</DialogDescription></DialogHeader>
         {children}
         {error ? <div role="alert" className="rounded-lg border border-destructive/25 bg-destructive/[0.07] px-3 py-2 text-xs leading-relaxed text-destructive-text">{error}</div> : null}
-        <DialogFooter><Button variant="outline" size="sm" onClick={onClose} disabled={pending}>取消</Button>
+        <DialogFooter><Button variant="outline" size="sm" onClick={onClose} disabled={pending}>{t("取消")}</Button>
           <Button variant={destructive ? "destructive" : "default"} size="sm" onClick={onConfirm} disabled={pending} aria-busy={pending}>{pending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : confirmIcon}{confirmLabel}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
   );
 }
-function ExportDialog({ open, onClose, format, onFormatChange, pending, onConfirm }: {
-  open: boolean; onClose: () => void; format: ExportFormat; onFormatChange: (format: ExportFormat) => void; pending: boolean; onConfirm: () => void;
+function ExportDialog({ open, onClose, format, onFormatChange, pending, onConfirm, title, description }: {
+  open: boolean; onClose: () => void; format: ExportFormat; onFormatChange: (format: ExportFormat) => void; pending: boolean; onConfirm: () => void; title?: string; description?: string;
 }) {
+  const { t } = useI18n();
   return (
-    <ActionDialog open={open} onClose={onClose} title="导出会话" description="选择导出格式，确认后会打开系统保存对话框。" pending={pending} confirmLabel="导出" confirmIcon={<Download aria-hidden="true" />} onConfirm={onConfirm}>
-      <div role="group" aria-label="导出格式" className="flex flex-col gap-1.5">
+    <ActionDialog open={open} onClose={onClose} title={title ?? t("导出会话")} description={description ?? t("选择导出格式，确认后会打开系统保存对话框。")} pending={pending} confirmLabel={t("导出")} confirmIcon={<Download aria-hidden="true" />} onConfirm={onConfirm}>
+      <div role="group" aria-label={t("导出格式")} className="flex flex-col gap-1.5">
         {EXPORT_FORMATS.map((option) => (
-          <button key={option.value} type="button" aria-label={option.label} aria-pressed={option.value === format} disabled={pending} onClick={() => onFormatChange(option.value)} className={cn("flex flex-col items-start gap-0.5 rounded-xl border px-3 py-2.5 text-left outline-none transition-[background-color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-50", option.value === format ? "border-primary/35 bg-accent-soft" : "border-line hover:bg-[var(--surface-2)]")}>
-            <span className="text-[13px] font-medium text-ink">{option.label}</span><span className="text-[11px] leading-relaxed text-ink-muted">{option.hint}</span>
+          <button key={option.value} type="button" aria-label={t(option.label)} aria-pressed={option.value === format} disabled={pending} onClick={() => onFormatChange(option.value)} className={cn("flex flex-col items-start gap-0.5 rounded-xl border px-3 py-2.5 text-left outline-none transition-[background-color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-50", option.value === format ? "border-primary/35 bg-accent-soft" : "border-line hover:bg-[var(--surface-2)]")}>
+            <span className="text-[13px] font-medium text-ink">{t(option.label)}</span><span className="text-[11px] leading-relaxed text-ink-muted">{t(option.hint)}</span>
           </button>
         ))}
       </div>
@@ -267,18 +297,20 @@ function ExportDialog({ open, onClose, format, onFormatChange, pending, onConfir
 function SegmentRow({ segment, showLang, highlighted, onRetry, retrying, deleteDisabled, active, onDelete }: {
   segment: SubtitleSegment; showLang: boolean; highlighted: boolean; onRetry?: () => void; retrying: boolean; deleteDisabled: boolean; active: boolean; onDelete: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <div className="group relative">
-      <TranscriptItem segment={segment} showLang={showLang} highlight={highlighted} retrying={retrying} onRetry={onRetry} onCopy={() => void copyToClipboard(formatSegmentForCopy(segment))} />
-      <Hint content={active ? ACTIVE_MSG : "删除字幕"}>
-        <span tabIndex={deleteDisabled ? 0 : -1} aria-label={active ? ACTIVE_MSG : undefined} className={cn("absolute bottom-3 right-3 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70", !deleteDisabled && HOVER_REVEAL)}>
-          <Button variant="ghost" size="icon-sm" aria-label="删除字幕" disabled={deleteDisabled} onClick={onDelete} className={DANGER_ICON}><Trash2 aria-hidden="true" /></Button>
+      <TranscriptItem segment={segment} showLang={showLang} highlight={highlighted} retrying={retrying} onRetry={onRetry} onCopy={() => void copyToClipboard(formatSegmentForCopy(segment), t)} />
+      <Hint content={active ? t(ACTIVE_MSG) : t("删除字幕")}>
+        <span tabIndex={deleteDisabled ? 0 : -1} aria-label={active ? t(ACTIVE_MSG) : undefined} className={cn("absolute bottom-3 right-3 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70", !deleteDisabled && HOVER_REVEAL)}>
+          <Button variant="ghost" size="icon-sm" aria-label={t("删除字幕")} disabled={deleteDisabled} onClick={onDelete} className={DANGER_ICON}><Trash2 aria-hidden="true" /></Button>
         </span>
       </Hint>
     </div>
   );
 }
 export function HistoryPage() {
+  const { t, locale } = useI18n();
   const { state: pipelineState } = usePipeline();
   const sessionRunning = pipelineState.running;
   const activeSessionId = sessionRunning ? pipelineState.sessionId : null;
@@ -288,10 +320,13 @@ export function HistoryPage() {
   const history = useHistory({ live: sessionRunning, search: debouncedSearch, favoritesOnly });
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [failedFilterId, setFailedFilterId] = useState<number | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
   const {
     searching, totalSessions, searchResults, isLoadingSessions, isFetchingSessions, sessionsError, retrySessions,
     selectedId, selectedSession, segments, isLoadingSegments, isFetchingSegments, segmentsError, retrySegments, hasMore, isLoadingMore, loadMore,
-    deletingId, isClearing, exportingId, removeSession, clearAll, exportSession, renameSession, retryingIds, retrySegment, favoritePendingId, toggleFavorite, deletingSegmentId, deleteSegment,
+    deletingId, isClearing, exportingId, removeSession, clearAll, exportSession, exportLibrary, isExportingLibrary, renameSession, retryingIds, retrySegment,
+    favoritePendingId, toggleFavorite, deletingSegmentId, deleteSegment, retranslatingId, retranslateSession, audioPath,
   } = history;
   const resultsById = new Map(searchResults.map((result) => [result.session.id, result]));
   const matchedSegments = searching && selectedId !== null ? (resultsById.get(selectedId)?.matches ?? EMPTY_MATCHES) : EMPTY_MATCHES;
@@ -302,27 +337,45 @@ export function HistoryPage() {
   const showFailedFilter = !searching && (failedCount > 0 || failedFilterActive);
   const segmentFilter = showFailedFilter && failedFilterActive ? "failed" : "all";
   const visibleSegments = segmentFilter === "failed" ? segments.filter((segment) => segment.translated === null) : segments;
+  const visibleSegmentsRef = useRef(visibleSegments);
+  visibleSegmentsRef.current = visibleSegments;
+  const rowVirtualizer = useVirtualizer({
+    count: visibleSegments.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 96,
+    overscan: 6,
+    getItemKey: (index) => visibleSegments[index]?.id ?? index,
+  });
+  useEffect(() => {
+    rowVirtualizer.scrollToOffset(0);
+  }, [selectedId, segmentFilter, rowVirtualizer]);
   useEffect(() => {
     if (firstMatchId === null || isLoadingSegments) return;
-    const element = document.querySelector<HTMLElement>(`[data-segment-id="${firstMatchId}"]`);
-    if (element && typeof element.scrollIntoView === "function") element.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [firstMatchId, selectedId, isLoadingSegments]);
+    const index = visibleSegmentsRef.current.findIndex((segment) => segment.id === firstMatchId);
+    if (index >= 0) rowVirtualizer.scrollToIndex(index, { align: "center" });
+  }, [firstMatchId, selectedId, isLoadingSegments, rowVirtualizer]);
   const reject = (active: boolean, message: string) => {
-    if (active) toast.error(message);
+    if (active) toast.error(t(message));
     return active;
   };
   const requestSessionDelete = (session: SessionSummary) => { if (!reject(session.id === activeSessionId, ACTIVE_MSG)) setDialog({ kind: "session", session }); };
   const requestClear = () => { if (!reject(sessionRunning, CLEAR_MSG)) setDialog({ kind: "clear" }); };
   const requestSegmentDelete = (segment: SubtitleSegment) => { if (!reject(segment.sessionId === activeSessionId, ACTIVE_MSG)) setDialog({ kind: "segment", segment, error: null }); };
   const requestExport = () => { if (selectedSession) setDialog({ kind: "export", sessionId: selectedSession.id, format: "md" }); };
+  const requestExportLibrary = () => setDialog({ kind: "library", format: "md" });
   const confirmDialog = async () => {
     if (!dialog) return;
     if (dialog.kind === "export") {
       if ((await exportSession(dialog.sessionId, dialog.format)) !== "error") setDialog(null);
+    } else if (dialog.kind === "library") {
+      if ((await exportLibrary(dialog.format)) !== "error") setDialog(null);
     } else if (dialog.kind === "clear") {
       if (reject(sessionRunning, CLEAR_MSG) || (await clearAll())) setDialog(null);
     } else if (dialog.kind === "session") {
       if (reject(dialog.session.id === activeSessionId, ACTIVE_MSG) || (await removeSession(dialog.session.id))) setDialog(null);
+    } else if (dialog.kind === "retranslate") {
+      const count = await retranslateSession(dialog.session.id, dialog.onlyFailed);
+      if (count !== null) setDialog(null);
     } else if (reject(dialog.segment.sessionId === activeSessionId, ACTIVE_MSG)) {
       setDialog(null);
     } else {
@@ -331,24 +384,39 @@ export function HistoryPage() {
       else setDialog({ ...dialog, error: toErrorMessage(result.error) });
     }
   };
-  const handleCopyAll = async () => { if (segments.length > 0) await copyToClipboard(formatSegmentsForCopy(segments)); };
+  const seekToSegment = (segment: SubtitleSegment) => {
+    const audio = audioRef.current;
+    if (!audio || !selectedSession) return;
+    const startedAt = Date.parse(selectedSession.startedAt);
+    const offsetSeconds = Number.isFinite(startedAt) ? (segment.tsMs - startedAt) / 1000 : 0;
+    try {
+      audio.currentTime = Math.max(0, offsetSeconds);
+      void audio.play().catch(() => undefined);
+    } catch { /* 音频尚未加载完成时忽略本次跳转 */ }
+  };
+  const handleCopyAll = async () => { if (segments.length > 0) await copyToClipboard(formatSegmentsForCopy(segments), t); };
   const handleToggleFavorite = (session: SessionSummary) => void toggleFavorite(session.id, !session.favorite);
   const handleToggleSelectedFavorite = () => { if (selectedSession) void toggleFavorite(selectedSession.id, !selectedSession.favorite); };
   const exporting = dialog?.kind === "export" && exportingId === dialog.sessionId;
   const hasSessions = totalSessions > 0;
   const selectedSessionActive = selectedSession !== null && selectedSession.id === activeSessionId;
   const segmentDeleteDisabled = selectedSessionActive || deletingSegmentId !== null;
+  const retranslating = selectedSession !== null && retranslatingId === selectedSession.id;
+  const confirmDialogCopy = dialog === null ? null
+    : dialog.kind === "retranslate"
+      ? { title: dialog.onlyFailed ? "重试失败段" : "重新翻译全部", description: dialog.onlyFailed ? "将重新翻译该会话中所有失败的字幕段，可能需要一些时间。" : "将重新翻译该会话的全部字幕段，可能需要一些时间。", confirmLabel: "确认重新翻译" }
+      : dialog.kind === "export" || dialog.kind === "library" ? null : CONFIRM_DIALOGS[dialog.kind];
   return (
     <div className="flex h-full min-h-0 flex-col pt-4">
       {isLoadingSessions ? <HistoryLoading /> : sessionsError && !hasSessions ? (
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-5"><ErrorPanel title="无法加载历史记录" error={sessionsError} pending={isFetchingSessions} onRetry={() => void retrySessions()} /></div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-5"><ErrorPanel title={t("无法加载历史记录")} error={sessionsError} pending={isFetchingSessions} onRetry={() => void retrySessions()} /></div>
       ) : !hasSessions && !searching ? (
         <div className="panel mx-6 mb-5 min-h-0 flex-1 overflow-hidden"><EmptyHistory /></div>
       ) : (
         <div className="grid min-h-0 flex-1 gap-4 px-6 pb-5 md:grid-cols-[286px_minmax(0,1fr)]">
           <aside className="panel flex min-h-0 flex-col overflow-hidden">
-            <SessionList history={history} resultsById={resultsById} search={search} onSearchChange={setSearch} favoritesOnly={favoritesOnly} onFavoritesOnlyChange={setFavoritesOnly} activeSessionId={activeSessionId} sessionRunning={sessionRunning} onRequestDelete={requestSessionDelete} onToggleFavorite={handleToggleFavorite} onRequestClear={requestClear} />
-            {sessionsError && !searching ? <div className="pb-3"><InlineError label="刷新历史记录失败" error={sessionsError} pending={isFetchingSessions} onRetry={() => void retrySessions()} /></div> : null}
+            <SessionList history={history} resultsById={resultsById} search={search} onSearchChange={setSearch} favoritesOnly={favoritesOnly} onFavoritesOnlyChange={setFavoritesOnly} activeSessionId={activeSessionId} sessionRunning={sessionRunning} onRequestDelete={requestSessionDelete} onToggleFavorite={handleToggleFavorite} onRequestClear={requestClear} onRequestExportLibrary={requestExportLibrary} />
+            {sessionsError && !searching ? <div className="pb-3"><InlineError label={t("刷新历史记录失败")} error={sessionsError} pending={isFetchingSessions} onRetry={() => void retrySessions()} /></div> : null}
           </aside>
           <section className={PANEL}>
             {selectedSession ? (
@@ -359,58 +427,80 @@ export function HistoryPage() {
                       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-primary"><FileText className="h-4 w-4" aria-hidden="true" /></span>
                       <div className="min-w-0"><SessionTitleEditor key={selectedSession.id} session={selectedSession} onRename={renameSession} />
                         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-muted">
-                          {selectedSession.title?.trim() ? <span className="font-mono tabular-nums text-ink-faint">{formatDateTime(selectedSession.startedAt)}</span> : null}
-                          <span className="rounded-md border border-line-strong bg-[var(--surface-2)] px-1.5 py-0.5">{`${languageLabel(selectedSession.sourceLang)} → ${languageLabel(selectedSession.targetLang)}`}</span>
-                          <span className="tabular-nums">{selectedSession.segmentCount} 条字幕</span>
+                          {selectedSession.title?.trim() ? <span className="font-mono tabular-nums text-ink-faint">{formatDateTime(selectedSession.startedAt, locale)}</span> : null}
+                          <span className="rounded-md border border-line-strong bg-[var(--surface-2)] px-1.5 py-0.5">{`${t(languageLabel(selectedSession.sourceLang))} → ${t(languageLabel(selectedSession.targetLang))}`}</span>
+                          <span className="tabular-nums">{t("{count} 条字幕", { count: selectedSession.segmentCount })}</span>
                         </div>
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <Button variant="outline" size="sm" aria-label={selectedSession.favorite ? "取消收藏会话" : "收藏会话"} aria-pressed={selectedSession.favorite} disabled={favoritePendingId === selectedSession.id} onClick={handleToggleSelectedFavorite} className={cn(selectedSession.favorite && "text-warning-text hover:text-warning-text")}><Star aria-hidden="true" fill={selectedSession.favorite ? "currentColor" : "none"} />{selectedSession.favorite ? "已收藏" : "收藏"}</Button>
-                      <Button variant="outline" size="sm" onClick={() => void handleCopyAll()} disabled={segments.length === 0}><Copy aria-hidden="true" />复制全部</Button>
-                      <Button variant="outline" size="sm" onClick={requestExport} disabled={exporting} aria-busy={exporting}>{exporting ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}导出</Button>
+                      <Button variant="outline" size="sm" aria-label={selectedSession.favorite ? t("取消收藏会话") : t("收藏会话")} aria-pressed={selectedSession.favorite} disabled={favoritePendingId === selectedSession.id} onClick={handleToggleSelectedFavorite} className={cn(selectedSession.favorite && "text-warning-text hover:text-warning-text")}><Star aria-hidden="true" fill={selectedSession.favorite ? "currentColor" : "none"} />{selectedSession.favorite ? t("已收藏") : t("收藏")}</Button>
+                      <Button variant="outline" size="sm" onClick={() => void handleCopyAll()} disabled={segments.length === 0}><Copy aria-hidden="true" />{t("复制全部")}</Button>
+                      <Button variant="outline" size="sm" onClick={requestExport} disabled={exporting} aria-busy={exporting}>{exporting ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{t("导出")}</Button>
+                      <Button variant="outline" size="sm" onClick={() => setDialog({ kind: "retranslate", session: selectedSession, onlyFailed: true })} disabled={retranslating || (failedCount === 0 && !hasMore)} aria-busy={retranslating}><RotateCcw aria-hidden="true" />{t("重试失败段")}</Button>
+                      <Button variant="outline" size="sm" onClick={() => setDialog({ kind: "retranslate", session: selectedSession, onlyFailed: false })} disabled={retranslating || segments.length === 0} aria-busy={retranslating}><RefreshCw aria-hidden="true" />{t("重新翻译全部")}</Button>
                     </div>
                   </div>
+                  {audioPath ? (
+                    <div className="flex flex-wrap items-center gap-3 border-t border-line pt-3">
+                      <audio ref={audioRef} controls src={convertFileSrc(audioPath)} aria-label={t("会话音频回放")} className="h-8 w-full max-w-[280px]" />
+                      <span className="text-[11px] text-ink-faint">{t("点击字幕可跳转到对应音频")}</span>
+                    </div>
+                  ) : null}
                   {segments.length > 0 && showFailedFilter ? (
-                    <SegmentedFilter label="字幕筛选" value={segmentFilter} className="w-fit" onChange={(value) => setFailedFilterId(value === "failed" ? selectedId : null)} options={[["all", "全部"], ["failed", `仅看失败 (${failedCount})`]]} />
+                    <SegmentedFilter label={t("字幕筛选")} value={segmentFilter} className="w-fit" onChange={(value) => setFailedFilterId(value === "failed" ? selectedId : null)} options={[["all", t("全部")], ["failed", t("仅看失败 ({count})", { count: failedCount })]]} />
                   ) : null}
                 </header>
-                <div className="min-h-0 flex-1 overflow-y-auto">
+                <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
                   {isLoadingSegments ? (
-                    <div role="status" className="flex items-center justify-center gap-2 py-12 text-[13px] text-ink-muted"><LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />正在加载字幕…</div>
+                    <div role="status" className="flex items-center justify-center gap-2 py-12 text-[13px] text-ink-muted"><LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />{t("正在加载字幕…")}</div>
                   ) : segmentsError && segments.length === 0 ? (
-                    <div className="p-5"><ErrorPanel title="无法加载字幕记录" error={segmentsError} pending={isFetchingSegments} onRetry={() => void retrySegments()} /></div>
+                    <div className="p-5"><ErrorPanel title={t("无法加载字幕记录")} error={segmentsError} pending={isFetchingSegments} onRetry={() => void retrySegments()} /></div>
                   ) : segments.length === 0 ? (
                     <div className="flex min-h-[240px] flex-col items-center justify-center gap-3 px-6 text-center">
                       <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-line bg-[var(--surface-2)] text-ink-faint"><FileText className="h-5 w-5" aria-hidden="true" /></span>
-                      <div><p className="text-[13px] font-medium text-ink">该会话没有字幕记录</p><p className="mx-auto mt-1 max-w-xs text-xs leading-relaxed text-ink-muted">识别与翻译结果会逐条保存在这里。</p></div></div>
+                      <div><p className="text-[13px] font-medium text-ink">{t("该会话没有字幕记录")}</p><p className="mx-auto mt-1 max-w-xs text-xs leading-relaxed text-ink-muted">{t("识别与翻译结果会逐条保存在这里。")}</p></div></div>
                   ) : (
                     <div className="flex flex-col">
-                      {segmentsError ? <InlineError label="刷新字幕记录失败" error={segmentsError} pending={isFetchingSegments} onRetry={() => void retrySegments()} /> : null}
-                      {visibleSegments.length === 0 ? <div className="flex min-h-[200px] flex-col items-center justify-center gap-2 px-6 text-center"><p className="text-[13px] font-medium text-ink">该会话没有翻译失败的字幕</p></div> : (
-                        <ol aria-label="字幕记录" className="divide-y divide-line">
-                          {visibleSegments.map((segment, index) => (
-                            <SegmentRow key={segment.id} segment={segment} showLang={index === 0 || segment.detectedLang !== visibleSegments[index - 1]?.detectedLang} highlighted={matchedIds.has(segment.id)} retrying={segment.translated === null && retryingIds.has(segment.id)} onRetry={segment.translated === null ? () => void retrySegment(segment.id) : undefined} deleteDisabled={segmentDeleteDisabled} active={selectedSessionActive} onDelete={() => requestSegmentDelete(segment)} />
-                          ))}
+                      {segmentsError ? <InlineError label={t("刷新字幕记录失败")} error={segmentsError} pending={isFetchingSegments} onRetry={() => void retrySegments()} /> : null}
+                      {visibleSegments.length === 0 ? <div className="flex min-h-[200px] flex-col items-center justify-center gap-2 px-6 text-center"><p className="text-[13px] font-medium text-ink">{t("该会话没有翻译失败的字幕")}</p></div> : (
+                        <ol aria-label={t("字幕记录")} className="relative w-full" style={{ height: `${rowVirtualizer.getTotalSize()}px` }}>
+                          {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+                            const segment = visibleSegments[virtualRow.index];
+                            if (!segment) return null;
+                            const showLang = virtualRow.index === 0 || segment.detectedLang !== visibleSegments[virtualRow.index - 1]?.detectedLang;
+                            return (
+                              <div key={segment.id} data-index={virtualRow.index} ref={rowVirtualizer.measureElement} style={{ transform: `translateY(${virtualRow.start}px)` }} className={cn("absolute left-0 top-0 w-full", audioPath && "cursor-pointer")}
+                                onClick={audioPath ? (event) => {
+                                  const target = event.target as HTMLElement | null;
+                                  if (target?.closest("button, a, input, audio, select, textarea")) return;
+                                  seekToSegment(segment);
+                                } : undefined}>
+                                <SegmentRow segment={segment} showLang={showLang} highlighted={matchedIds.has(segment.id)} retrying={segment.translated === null && retryingIds.has(segment.id)} onRetry={segment.translated === null ? () => void retrySegment(segment.id) : undefined} deleteDisabled={segmentDeleteDisabled} active={selectedSessionActive} onDelete={() => requestSegmentDelete(segment)} />
+                              </div>
+                            );
+                          })}
                         </ol>
                       )}
                       {hasMore ? (
-                        <div className="flex justify-center border-t border-line px-5 py-4"><Button variant="outline" size="sm" onClick={() => void loadMore()} disabled={isLoadingMore} aria-busy={isLoadingMore}>{isLoadingMore ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}加载更多</Button></div>
+                        <div className="flex justify-center border-t border-line px-5 py-4"><Button variant="outline" size="sm" onClick={() => void loadMore()} disabled={isLoadingMore} aria-busy={isLoadingMore}>{isLoadingMore ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}{t("加载更多")}</Button></div>
                       ) : null}
                     </div>
                   )}
                 </div>
               </>
             ) : (
-              <div className="flex h-full min-h-[200px] items-center justify-center gap-2 p-6 text-center text-xs text-ink-muted"><Languages className="h-4 w-4" aria-hidden="true" />从左侧选择一个会话查看字幕详情</div>
+              <div className="flex h-full min-h-[200px] items-center justify-center gap-2 p-6 text-center text-xs text-ink-muted"><Languages className="h-4 w-4" aria-hidden="true" />{t("从左侧选择一个会话查看字幕详情")}</div>
             )}
           </section>
         </div>
       )}
       {dialog?.kind === "export" ? (
         <ExportDialog open onClose={() => setDialog(null)} format={dialog.format} onFormatChange={(format) => setDialog({ ...dialog, format })} pending={exporting} onConfirm={() => void confirmDialog()} />
-      ) : dialog ? (
-        <ActionDialog open onClose={() => setDialog(null)} {...CONFIRM_DIALOGS[dialog.kind]} confirmIcon={<Trash2 aria-hidden="true" />} destructive pending={dialog.kind === "clear" ? isClearing : dialog.kind === "session" ? deletingId !== null : deletingSegmentId !== null} error={dialog.kind === "segment" ? dialog.error : null} onConfirm={() => void confirmDialog()} />
+      ) : dialog?.kind === "library" ? (
+        <ExportDialog open title={t("导出整库")} description={t("选择导出格式，确认后会打开系统保存对话框，将全部会话导出为单个压缩包。")} onClose={() => setDialog(null)} format={dialog.format} onFormatChange={(format) => setDialog({ ...dialog, format })} pending={isExportingLibrary} onConfirm={() => void confirmDialog()} />
+      ) : dialog && confirmDialogCopy ? (
+        <ActionDialog open onClose={() => setDialog(null)} title={t(confirmDialogCopy.title)} description={t(confirmDialogCopy.description)} confirmLabel={t(confirmDialogCopy.confirmLabel)} confirmIcon={dialog.kind === "retranslate" ? <RefreshCw aria-hidden="true" /> : <Trash2 aria-hidden="true" />} destructive={dialog.kind !== "retranslate"} pending={dialog.kind === "clear" ? isClearing : dialog.kind === "session" ? deletingId !== null : dialog.kind === "segment" ? deletingSegmentId !== null : retranslatingId !== null} error={dialog.kind === "segment" ? dialog.error : null} onConfirm={() => void confirmDialog()} />
       ) : null}
     </div>
   );
