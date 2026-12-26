@@ -54,12 +54,11 @@ export default {
       },
       borderRadius: {
         lg: "var(--radius)",
-        md: "calc(var(--radius) - 4px)",
-        sm: "calc(var(--radius) - 8px)",
+        md: "calc(var(--radius) - 2px)",
+        sm: "calc(var(--radius) - 4px)",
       },
       boxShadow: {
-        glass: "var(--glass-shadow)",
-        "glass-lg": "var(--glass-shadow-lg)",
+        panel: "0 1px 2px rgb(15 23 42 / 0.05)",
       },
       fontFamily: {
         sans: [

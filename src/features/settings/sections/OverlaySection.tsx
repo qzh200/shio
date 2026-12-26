@@ -1,12 +1,5 @@
 import { useState } from "react";
-import {
-  Eye,
-  LoaderCircle,
-  Lock,
-  MousePointerClick,
-  Type,
-  type LucideIcon,
-} from "lucide-react";
+import { Eye, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { toggleOverlay } from "@/lib/api/overlay";
@@ -20,27 +13,16 @@ interface SwitchRowProps {
   id: string;
   label: string;
   description: string;
-  icon: LucideIcon;
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
 }
 
-function SwitchRow({
-  id,
-  label,
-  description,
-  icon: Icon,
-  checked,
-  onCheckedChange,
-}: SwitchRowProps) {
+function SwitchRow({ id, label, description, checked, onCheckedChange }: SwitchRowProps) {
   return (
-    <div className="flex items-start justify-between gap-3 rounded-xl border border-border/70 bg-background/40 px-3 py-2.5">
-      <div className="flex min-w-0 items-start gap-2.5">
-        <Icon className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-        <div className="min-w-0 space-y-0.5">
-          <Label htmlFor={id}>{label}</Label>
-          <p className="text-[11px] leading-relaxed text-muted-foreground">{description}</p>
-        </div>
+    <div className="flex items-start justify-between gap-3 rounded-md border border-border px-3 py-2.5">
+      <div className="min-w-0 space-y-1">
+        <Label htmlFor={id}>{label}</Label>
+        <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
       </div>
       <Switch id={id} aria-label={label} checked={checked} onCheckedChange={onCheckedChange} />
     </div>
@@ -69,7 +51,7 @@ export function OverlaySection({ value, onChange }: OverlaySectionProps) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
         <SliderField
           label="不透明度"
           value={value.opacity}
@@ -105,7 +87,6 @@ export function OverlaySection({ value, onChange }: OverlaySectionProps) {
           id="settings-overlay-show-original"
           label="显示原文"
           description="在译文下方同时显示识别出的原文。"
-          icon={Type}
           checked={value.showOriginal}
           onCheckedChange={(showOriginal) => onChange({ ...value, showOriginal })}
         />
@@ -113,7 +94,6 @@ export function OverlaySection({ value, onChange }: OverlaySectionProps) {
           id="settings-overlay-click-through"
           label="点击穿透"
           description="开启后鼠标事件穿过悬浮窗，适合纯观看场景。"
-          icon={MousePointerClick}
           checked={value.clickThrough}
           onCheckedChange={(clickThrough) => onChange({ ...value, clickThrough })}
         />
@@ -121,13 +101,12 @@ export function OverlaySection({ value, onChange }: OverlaySectionProps) {
           id="settings-overlay-locked"
           label="锁定位置"
           description="锁定后无法拖动悬浮窗位置。"
-          icon={Lock}
           checked={value.locked}
           onCheckedChange={(locked) => onChange({ ...value, locked })}
         />
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 border-t border-border/60 pt-4">
+      <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
         <Button
           variant="outline"
           onClick={() => void handleToggle()}
@@ -141,7 +120,7 @@ export function OverlaySection({ value, onChange }: OverlaySectionProps) {
           )}
           显示/隐藏悬浮窗
         </Button>
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-xs text-muted-foreground">
           保存后悬浮窗外观立即生效；切换按钮直接显示或隐藏悬浮窗。
         </span>
       </div>

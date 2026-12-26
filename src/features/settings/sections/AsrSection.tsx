@@ -4,7 +4,6 @@ import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { testAsr } from "@/lib/api/session";
 import { languageLabel } from "@/lib/languages";
-import { cn } from "@/lib/utils";
 import type { AsrOutput, AsrProviderKind, AsrSettings } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -58,17 +57,17 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-1.5">
         <span
           id="settings-asr-provider-label"
-          className="text-[11px] font-medium text-muted-foreground"
+          className="text-xs font-medium text-muted-foreground"
         >
           识别后端
         </span>
         <div
           role="group"
           aria-labelledby="settings-asr-provider-label"
-          className="inline-flex w-fit rounded-[10px] border border-border/70 bg-foreground/5 p-1"
+          className="segmented w-fit"
         >
           {PROVIDER_OPTIONS.map((option) => {
             const active = value.provider === option.value;
@@ -79,14 +78,9 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
                 type="button"
                 aria-pressed={active}
                 onClick={() => handleProviderChange(option.value)}
-                className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-                  active
-                    ? "bg-card text-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
+                className="segmented-item"
               >
-                <Icon className="h-4 w-4" aria-hidden="true" />
+                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                 {option.label}
               </button>
             );
@@ -96,15 +90,17 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
 
       {value.provider === "whisper_local" ? (
         <div className="flex flex-col gap-4">
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="settings-asr-model-path">当前模型路径</Label>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="settings-asr-model-path" className="text-xs text-muted-foreground">
+              当前模型路径
+            </Label>
             <Input
               id="settings-asr-model-path"
               readOnly
               value={value.local.modelPath}
               className="font-mono text-xs"
             />
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="text-xs leading-relaxed text-muted-foreground">
               本地识别会加载该模型文件；下载的模型保存在数据目录的 models 文件夹中。
             </p>
           </div>
@@ -112,8 +108,10 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
         </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2">
-          <div className="flex flex-col gap-2 sm:col-span-2">
-            <Label htmlFor="settings-asr-openai-base-url">Base URL</Label>
+          <div className="flex flex-col gap-1.5 sm:col-span-2">
+            <Label htmlFor="settings-asr-openai-base-url" className="text-xs text-muted-foreground">
+              Base URL
+            </Label>
             <Input
               id="settings-asr-openai-base-url"
               placeholder="https://api.openai.com/v1"
@@ -123,8 +121,10 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
               }
             />
           </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="settings-asr-openai-api-key">API Key</Label>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="settings-asr-openai-api-key" className="text-xs text-muted-foreground">
+              API Key
+            </Label>
             <Input
               id="settings-asr-openai-api-key"
               type="password"
@@ -136,8 +136,10 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
               }
             />
           </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="settings-asr-openai-model">模型</Label>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="settings-asr-openai-model" className="text-xs text-muted-foreground">
+              模型
+            </Label>
             <Input
               id="settings-asr-openai-model"
               placeholder="whisper-1"
@@ -150,7 +152,7 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
         </div>
       )}
 
-      <div className="flex flex-col gap-3 border-t border-border/60 pt-4">
+      <div className="flex flex-col gap-3 border-t border-border pt-4">
         <div className="flex flex-wrap items-center gap-3">
           <Button
             variant="outline"
@@ -165,20 +167,17 @@ export function AsrSection({ value, onChange }: AsrSectionProps) {
             )}
             测试识别
           </Button>
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-xs text-muted-foreground">
             使用已保存的识别配置识别内置测试音频，耗时取决于模型大小。
           </span>
         </div>
         {result ? (
-          <div
-            role="status"
-            className="rounded-xl border border-success/30 bg-success/10 px-3 py-2.5"
-          >
-            <p className="text-[11px] font-medium text-success-text">
+          <div role="status" className="rounded-md border border-border bg-muted/40 px-3 py-2.5">
+            <p className="text-xs font-medium text-success-text">
               识别结果
               {result.detectedLanguage ? ` · ${languageLabel(result.detectedLanguage)}` : ""}
             </p>
-            <p className="mt-1 whitespace-pre-wrap break-words text-sm text-foreground">
+            <p className="mt-1 whitespace-pre-wrap break-words text-[13px] text-foreground">
               {result.text.trim() ? result.text : "（未识别到文本）"}
             </p>
           </div>

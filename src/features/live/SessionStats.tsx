@@ -1,4 +1,3 @@
-import { Gauge } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export interface SessionStatsProps {
@@ -28,43 +27,29 @@ export function SessionStats({
 }: SessionStatsProps) {
   return (
     <div className={cn("flex flex-col gap-3", className)}>
-      <div className="flex items-center gap-2.5">
-        <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-primary/20 bg-primary/10 text-primary">
-          <Gauge className="h-4 w-4" aria-hidden="true" />
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 className="text-[13px] font-semibold leading-tight text-foreground">会话统计</h2>
+        <span className="text-xs text-muted-foreground">
+          {running ? "会话进行中" : "等待开始新会话"}
         </span>
-        <div className="leading-tight">
-          <h2 className="text-sm font-semibold tracking-tight text-foreground">会话统计</h2>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">
-            {running ? "会话进行中" : "等待开始新会话"}
-          </p>
-        </div>
       </div>
 
-      <dl className="grid grid-cols-3 gap-2">
-        <div
-          data-testid="stat-segments"
-          className="rounded-xl border border-border/60 bg-foreground/5 px-3 py-2.5"
-        >
-          <dt className="text-[11px] text-muted-foreground">字幕段数</dt>
-          <dd className="mt-1 whitespace-nowrap text-lg font-semibold leading-7 tabular-nums tracking-tight text-foreground">
+      <dl className="grid grid-cols-3 divide-x divide-border rounded-lg border border-border">
+        <div data-testid="stat-segments" className="px-3 py-2.5">
+          <dt className="text-xs text-muted-foreground">字幕段数</dt>
+          <dd className="mt-1 whitespace-nowrap text-base font-semibold leading-6 tabular-nums text-foreground">
             {segmentCount}
           </dd>
         </div>
-        <div
-          data-testid="stat-latency"
-          className="rounded-xl border border-border/60 bg-foreground/5 px-3 py-2.5"
-        >
-          <dt className="text-[11px] text-muted-foreground">平均延迟</dt>
-          <dd className="mt-1 whitespace-nowrap text-base font-semibold leading-7 tabular-nums tracking-tight text-foreground">
+        <div data-testid="stat-latency" className="px-3 py-2.5">
+          <dt className="text-xs text-muted-foreground">平均延迟</dt>
+          <dd className="mt-1 whitespace-nowrap text-base font-semibold leading-6 tabular-nums text-foreground">
             {averageLatency === null ? "—" : `${averageLatency} ms`}
           </dd>
         </div>
-        <div
-          data-testid="stat-duration"
-          className="rounded-xl border border-border/60 bg-foreground/5 px-3 py-2.5"
-        >
-          <dt className="text-[11px] text-muted-foreground">会话时长</dt>
-          <dd className="mt-1 whitespace-nowrap font-mono text-lg font-semibold leading-7 tabular-nums tracking-tight text-foreground">
+        <div data-testid="stat-duration" className="px-3 py-2.5">
+          <dt className="text-xs text-muted-foreground">会话时长</dt>
+          <dd className="mt-1 whitespace-nowrap font-mono text-base font-semibold leading-6 tabular-nums text-foreground">
             {formatElapsed(elapsedSec)}
           </dd>
         </div>

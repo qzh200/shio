@@ -5,7 +5,6 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { AnimatePresence, motion } from "framer-motion";
 import { Toaster } from "sonner";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { onSettingsChanged, type UnlistenFn } from "@/lib/api/events";
@@ -13,7 +12,7 @@ import { appInfo } from "@/lib/api/session";
 import { getSettings } from "@/lib/api/settings";
 import { useTheme, type ResolvedTheme } from "@/lib/theme";
 import type { ThemeMode } from "@/types";
-import { Sidebar, type PageKey } from "@/components/layout/Sidebar";
+import { AppHeader, type PageKey } from "@/components/layout/AppHeader";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { HistoryPage } from "@/features/history/HistoryPage";
 import { OverlayApp } from "@/features/overlay/OverlayApp";
@@ -21,7 +20,7 @@ import { LivePage } from "@/features/live/LivePage";
 import { PipelineProvider } from "@/features/live/usePipeline";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 
-function MainShell({ themeMode }: { themeMode: ThemeMode }) {
+function MainShell() {
   const [page, setPage] = useState<PageKey>("live");
   const { data: info } = useQuery({
     queryKey: ["app-info"],
@@ -31,33 +30,17 @@ function MainShell({ themeMode }: { themeMode: ThemeMode }) {
 
   return (
     <PipelineProvider>
-      <div className="flex h-full w-full gap-4 p-4">
-        <Sidebar
-          active={page}
-          onNavigate={setPage}
-          themeMode={themeMode}
-          version={info?.version}
-        />
-        <main className="min-w-0 flex-1 overflow-hidden">
-          <div className="h-full overflow-y-auto pr-1">
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.section
-                key={page}
-                className="min-h-full"
-                initial={{ opacity: 0, scale: 0.985 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.99 }}
-                transition={{ duration: 0.18, ease: "easeOut" }}
-              >
-                {page === "live" ? (
-                  <LivePage />
-                ) : page === "settings" ? (
-                  <SettingsPage />
-                ) : (
-                  <HistoryPage />
-                )}
-              </motion.section>
-            </AnimatePresence>
+      <div className="flex h-full w-full flex-col bg-[var(--app-bg)]">
+        <AppHeader active={page} onNavigate={setPage} version={info?.version} />
+        <main className="min-h-0 flex-1 overflow-hidden">
+          <div className="mx-auto h-full w-full max-w-[1180px] overflow-y-auto px-6 py-6">
+            {page === "live" ? (
+              <LivePage />
+            ) : page === "settings" ? (
+              <SettingsPage />
+            ) : (
+              <HistoryPage />
+            )}
           </div>
         </main>
       </div>
@@ -109,7 +92,7 @@ function AppContent() {
 
   return (
     <>
-      <MainShell themeMode={themeMode} />
+      <MainShell />
       <Toaster theme={resolvedTheme} position="bottom-right" richColors closeButton />
     </>
   );

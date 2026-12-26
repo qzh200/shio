@@ -83,7 +83,7 @@ export function ModelManager({ className }: ModelManagerProps) {
 
   if (modelsQuery.isLoading) {
     return (
-      <div className={cn("flex items-center gap-2 text-sm text-muted-foreground", className)}>
+      <div className={cn("flex items-center gap-2 text-[13px] text-muted-foreground", className)}>
         <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
         正在读取模型列表…
       </div>
@@ -94,7 +94,7 @@ export function ModelManager({ className }: ModelManagerProps) {
     return (
       <div
         className={cn(
-          "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm",
+          "flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/[0.06] px-3 py-2.5 text-[13px]",
           className,
         )}
       >
@@ -134,12 +134,12 @@ export function ModelManager({ className }: ModelManagerProps) {
             <li
               key={model.id}
               aria-label={model.label}
-              className="rounded-xl border border-border/70 bg-background/40 px-3 py-2.5"
+              className="rounded-md border border-border px-3 py-2.5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0 space-y-0.5">
+                <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium text-foreground">{model.label}</span>
+                    <span className="text-[13px] font-medium text-foreground">{model.label}</span>
                     {model.downloaded ? (
                       <Badge variant="success">
                         <Check className="h-3 w-3" aria-hidden="true" />
@@ -147,7 +147,7 @@ export function ModelManager({ className }: ModelManagerProps) {
                       </Badge>
                     ) : null}
                   </div>
-                  <p className="break-all text-[11px] text-muted-foreground">
+                  <p className="break-all text-xs text-muted-foreground">
                     {model.downloaded ? `已保存：${model.path}` : "尚未下载"}
                   </p>
                 </div>
@@ -172,7 +172,7 @@ export function ModelManager({ className }: ModelManagerProps) {
               {active ? (
                 <div className="mt-2 flex flex-col gap-1.5">
                   <Progress value={percent} aria-label={`${model.label} 下载进度`} />
-                  <p className="font-mono text-[11px] text-muted-foreground">
+                  <p className="font-mono text-xs text-muted-foreground">
                     {progress && progress.total > 0
                       ? `${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`
                       : progress

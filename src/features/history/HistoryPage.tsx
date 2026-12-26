@@ -5,10 +5,8 @@ import {
   FileText,
   History,
   Languages,
-  ListMusic,
   LoaderCircle,
   RefreshCw,
-  Timer,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
@@ -16,7 +14,6 @@ import { toErrorMessage } from "@/lib/api/errors";
 import { languageLabel } from "@/lib/languages";
 import { cn } from "@/lib/utils";
 import type { SessionSummary, SubtitleSegment } from "@/types";
-import { TiltCard } from "@/components/glass/TiltCard";
 import { usePipeline } from "@/features/live/usePipeline";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Badge } from "@/components/ui/badge";
@@ -35,7 +32,6 @@ import { useHistory } from "./useHistory";
 
 const PAGE_HEADER = (
   <PageHeader
-    icon={History}
     title="历史记录"
     description="回看已保存的会话与逐行字幕，或将会话导出为 Markdown。"
   />
@@ -58,18 +54,18 @@ function formatClock(tsMs: number): string {
 function HistoryLoading() {
   return (
     <div role="status" aria-busy="true" className="flex flex-col gap-4">
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <div className="flex items-center gap-2 text-[13px] text-muted-foreground">
         <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
         正在加载历史记录…
       </div>
-      <div className="grid gap-4 lg:grid-cols-[minmax(250px,310px)_minmax(0,1fr)]">
+      <div className="grid gap-4 md:grid-cols-[minmax(230px,280px)_minmax(0,1fr)]">
         {[0, 1].map((index) => (
           <Card key={index} className="min-h-[220px] p-5" aria-hidden="true">
             <div className="animate-pulse space-y-3">
-              <div className="h-4 w-28 rounded bg-foreground/10" />
-              <div className="h-3 w-40 rounded bg-foreground/5" />
-              <div className="h-16 w-full rounded-xl bg-foreground/5" />
-              <div className="h-3 w-24 rounded bg-foreground/5" />
+              <div className="h-4 w-28 rounded bg-muted" />
+              <div className="h-3 w-40 rounded bg-muted" />
+              <div className="h-16 w-full rounded-md bg-muted" />
+              <div className="h-3 w-24 rounded bg-muted" />
             </div>
           </Card>
         ))}
@@ -87,14 +83,15 @@ interface ErrorPanelProps {
 
 function ErrorPanel({ title, error, pending, onRetry }: ErrorPanelProps) {
   return (
-    <Card role="alert" className="max-w-xl p-6">
-      <div className="flex items-start gap-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-destructive/30 bg-destructive/10 text-destructive-text">
-          <TriangleAlert className="h-4 w-4" aria-hidden="true" />
-        </div>
+    <Card role="alert" className="max-w-xl p-5">
+      <div className="flex items-start gap-2.5">
+        <TriangleAlert
+          className="mt-0.5 h-4 w-4 shrink-0 text-destructive-text"
+          aria-hidden="true"
+        />
         <div className="min-w-0 space-y-1">
-          <p className="text-sm font-medium text-foreground">{title}</p>
-          <p className="break-words text-sm leading-relaxed text-muted-foreground">
+          <p className="text-[13px] font-medium text-foreground">{title}</p>
+          <p className="break-words text-[13px] leading-relaxed text-muted-foreground">
             {toErrorMessage(error)}
           </p>
         </div>
@@ -102,6 +99,7 @@ function ErrorPanel({ title, error, pending, onRetry }: ErrorPanelProps) {
       <Button
         className="mt-4"
         variant="outline"
+        size="sm"
         onClick={onRetry}
         disabled={pending}
         aria-busy={pending}
@@ -113,15 +111,28 @@ function ErrorPanel({ title, error, pending, onRetry }: ErrorPanelProps) {
   );
 }
 
-function InlineError({ label, error, pending, onRetry }: { label: string; error: unknown; pending: boolean; onRetry: () => void }) {
+function InlineError({
+  label,
+  error,
+  pending,
+  onRetry,
+}: {
+  label: string;
+  error: unknown;
+  pending: boolean;
+  onRetry: () => void;
+}) {
   return (
     <div
       role="alert"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/35 bg-destructive/10 px-4 py-3 text-sm shadow-sm"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/[0.06] px-3 py-2.5 text-[13px]"
     >
-      <div className="flex min-w-0 items-start gap-2.5">
-        <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive-text" aria-hidden="true" />
-        <p className="break-words text-foreground/85">
+      <div className="flex min-w-0 items-start gap-2">
+        <TriangleAlert
+          className="mt-0.5 h-4 w-4 shrink-0 text-destructive-text"
+          aria-hidden="true"
+        />
+        <p className="break-words text-muted-foreground">
           <span className="font-medium text-destructive-text">{label}</span>：{toErrorMessage(error)}
         </p>
       </div>
@@ -141,24 +152,17 @@ function InlineError({ label, error, pending, onRetry }: { label: string; error:
 
 function EmptyHistory() {
   return (
-    <TiltCard className="max-w-2xl">
-      <Card className="p-6">
-        <div className="flex flex-col items-center gap-3 px-4 py-8 text-center">
-          <div
-            data-testid="history-empty-icon"
-            className="flex h-14 w-14 items-center justify-center rounded-2xl border border-border/70 bg-foreground/5 text-muted-foreground"
-          >
-            <History className="h-6 w-6" aria-hidden="true" />
-          </div>
-          <div className="space-y-1">
-            <p className="text-sm font-medium text-foreground">还没有历史记录</p>
-            <p className="mx-auto max-w-sm text-xs leading-relaxed text-muted-foreground">
-              完成一次翻译会话后，会话摘要、逐行字幕和 Markdown 导出会显示在这里。
-            </p>
-          </div>
-        </div>
-      </Card>
-    </TiltCard>
+    <Card className="max-w-2xl">
+      <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
+        <span data-testid="history-empty-icon" className="text-muted-foreground">
+          <History className="h-5 w-5" aria-hidden="true" />
+        </span>
+        <p className="text-[13px] font-medium text-foreground">还没有历史记录</p>
+        <p className="mx-auto max-w-sm text-xs leading-relaxed text-muted-foreground">
+          完成一次翻译会话后，会话摘要、逐行字幕和 Markdown 导出会显示在这里。
+        </p>
+      </div>
+    </Card>
   );
 }
 
@@ -176,21 +180,16 @@ function SessionList({
   onRequestDelete: (session: SessionSummary) => void;
 }) {
   return (
-    <Card className="flex max-h-[calc(100vh-210px)] min-h-[420px] min-w-0 flex-col overflow-hidden p-0">
-      <header className="flex items-center justify-between gap-2 border-b border-border/60 px-4 py-3.5">
-        <div className="flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-primary/20 bg-primary/10 text-primary">
-            <ListMusic className="h-4 w-4" aria-hidden="true" />
-          </span>
-          <h2 className="text-sm font-semibold tracking-tight text-foreground">会话列表</h2>
-        </div>
-        <Badge variant="outline" className="font-mono tabular-nums">
+    <Card className="flex max-h-[calc(100vh-220px)] min-h-[420px] min-w-0 flex-col overflow-hidden p-0">
+      <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <h2 className="text-[13px] font-semibold text-foreground">会话列表</h2>
+        <span className="font-mono text-xs tabular-nums text-muted-foreground">
           {sessions.length} 条
-        </Badge>
+        </span>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-2">
-        <ul aria-label="历史会话" className="flex flex-col gap-1.5">
+      <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        <ul aria-label="历史会话" className="flex flex-col gap-0.5">
           {sessions.map((session) => {
             const selected = session.id === selectedId;
             const preview = session.preview?.trim();
@@ -203,14 +202,12 @@ function SessionList({
                   onClick={() => onSelect(session.id)}
                   aria-current={selected ? "true" : undefined}
                   className={cn(
-                    "flex w-full flex-col gap-1.5 rounded-xl border px-3 py-2.5 pr-10 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    selected
-                      ? "border-primary/40 bg-primary/10"
-                      : "border-transparent hover:border-border/70 hover:bg-foreground/5",
+                    "flex w-full flex-col gap-1.5 rounded-md px-3 py-2.5 pr-10 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    selected ? "bg-accent" : "hover:bg-accent/60",
                   )}
                 >
                   <span className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                    <span className="font-mono text-xs tabular-nums text-muted-foreground">
                       {label}
                     </span>
                     <span className="flex shrink-0 items-center gap-1">
@@ -233,7 +230,7 @@ function SessionList({
                   </span>
                   <span
                     className={cn(
-                      "line-clamp-2 text-sm leading-relaxed",
+                      "line-clamp-2 text-[13px] leading-relaxed",
                       selected ? "text-foreground" : "text-foreground/85",
                     )}
                   >
@@ -247,7 +244,7 @@ function SessionList({
                       tabIndex={active ? 0 : -1}
                       aria-label={active ? "会话进行中，请先停止后再删除" : undefined}
                       className={cn(
-                        "absolute right-1.5 top-1/2 -translate-y-1/2 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        "absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         !active &&
                           "lg:opacity-0 lg:group-hover:opacity-100 lg:focus-within:opacity-100",
                       )}
@@ -280,27 +277,20 @@ function SessionList({
 function SegmentRow({ segment }: { segment: SubtitleSegment }) {
   const failed = segment.translated === null;
   return (
-    <li
-      className={cn(
-        "glass-subtle rounded-xl px-4 py-3 transition-colors",
-        failed ? "border-destructive/35 bg-destructive/[0.07]" : "hover:border-primary/30",
-      )}
-    >
-      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-        <span className="mr-1 font-mono tabular-nums">{formatClock(segment.tsMs)}</span>
+    <li className={cn("px-5 py-3.5", failed && "bg-destructive/[0.05]")}>
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+        <span className="font-mono tabular-nums">{formatClock(segment.tsMs)}</span>
         {segment.detectedLang ? (
-          <Badge variant="outline" className="font-mono uppercase tracking-wide">
-            <Languages className="h-3 w-3" aria-hidden="true" />
-            {segment.detectedLang.toUpperCase()}
-          </Badge>
+          <span className="font-mono">{segment.detectedLang.toUpperCase()}</span>
         ) : null}
-        <Badge
-          variant={segment.latencyMs > 1500 ? "warning" : "outline"}
-          className="font-mono tabular-nums"
+        <span
+          className={cn(
+            "font-mono tabular-nums",
+            segment.latencyMs > 1500 && "text-warning-text",
+          )}
         >
-          <Timer className="h-3 w-3" aria-hidden="true" />
           {segment.latencyMs} ms
-        </Badge>
+        </span>
         {failed ? (
           <Badge variant="destructive">
             <TriangleAlert className="h-3 w-3" aria-hidden="true" />
@@ -309,9 +299,9 @@ function SegmentRow({ segment }: { segment: SubtitleSegment }) {
         ) : null}
       </div>
 
-      <div className="mt-2 space-y-1.5">
+      <div className="mt-1.5 space-y-1">
         {failed ? (
-          <p className="text-sm leading-relaxed text-destructive-text">
+          <p className="text-[13px] leading-relaxed text-destructive-text">
             翻译未完成，已保留识别原文。
           </p>
         ) : (
@@ -321,8 +311,8 @@ function SegmentRow({ segment }: { segment: SubtitleSegment }) {
         )}
         <p
           className={cn(
-            "text-xs leading-relaxed",
-            failed ? "text-foreground/85" : "text-muted-foreground",
+            "text-[13px] leading-relaxed",
+            failed ? "text-foreground/80" : "text-muted-foreground",
           )}
         >
           {segment.original}
@@ -475,7 +465,7 @@ export function HistoryPage() {
             />
           ) : null}
 
-          <div className="grid min-h-0 gap-4 lg:grid-cols-[minmax(250px,310px)_minmax(0,1fr)]">
+          <div className="grid min-h-0 gap-4 md:grid-cols-[minmax(230px,280px)_minmax(0,1fr)]">
             <SessionList
               sessions={sessions}
               selectedId={selectedId}
@@ -484,31 +474,21 @@ export function HistoryPage() {
               onRequestDelete={handleDeleteRequest}
             />
 
-            <Card className="flex max-h-[calc(100vh-210px)] min-h-[420px] min-w-0 flex-col overflow-hidden p-0">
+            <Card className="flex max-h-[calc(100vh-220px)] min-h-[420px] min-w-0 flex-col overflow-hidden p-0">
               {selectedSession ? (
                 <>
-                  <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border/60 px-5 py-4">
-                    <div className="flex min-w-0 items-start gap-2.5">
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-primary/20 bg-primary/10 text-primary">
-                        <FileText className="h-4 w-4" aria-hidden="true" />
-                      </span>
-                      <div className="min-w-0">
-                        <h2 className="text-sm font-semibold tracking-tight text-foreground">
-                          会话详情
-                        </h2>
-                        <p className="mt-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+                  <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-3.5">
+                    <div className="min-w-0">
+                      <h2 className="text-[13px] font-semibold text-foreground">会话详情</h2>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+                        <span className="font-mono tabular-nums">
                           {formatDateTime(selectedSession.startedAt)}
-                        </p>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                          <Badge variant="outline">
-                            <Languages className="h-3 w-3" aria-hidden="true" />
-                            {languageLabel(selectedSession.sourceLang)} →{" "}
-                            {languageLabel(selectedSession.targetLang)}
-                          </Badge>
-                          <Badge variant="outline" className="tabular-nums">
-                            {selectedSession.segmentCount} 条字幕
-                          </Badge>
-                        </div>
+                        </span>
+                        <span>
+                          {languageLabel(selectedSession.sourceLang)} →{" "}
+                          {languageLabel(selectedSession.targetLang)}
+                        </span>
+                        <span className="tabular-nums">{selectedSession.segmentCount} 条字幕</span>
                       </div>
                     </div>
 
@@ -534,7 +514,7 @@ export function HistoryPage() {
                             aria-label={
                               sessionRunning ? "会话进行中，请先停止后再清空历史" : undefined
                             }
-                            className="w-fit rounded-[10px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            className="w-fit rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
                             <Button
                               variant="ghost"
@@ -555,45 +535,45 @@ export function HistoryPage() {
                     </div>
                   </header>
 
-                  <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+                  <div className="min-h-0 flex-1 overflow-y-auto">
                     {isLoadingSegments ? (
                       <div
                         role="status"
-                        className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground"
+                        className="flex items-center justify-center gap-2 py-10 text-[13px] text-muted-foreground"
                       >
                         <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
                         正在加载字幕…
                       </div>
                     ) : segmentsError && segments.length === 0 ? (
-                      <ErrorPanel
-                        title="无法加载字幕记录"
-                        error={segmentsError}
-                        pending={isFetchingSegments}
-                        onRetry={() => void retrySegments()}
-                      />
+                      <div className="p-5">
+                        <ErrorPanel
+                          title="无法加载字幕记录"
+                          error={segmentsError}
+                          pending={isFetchingSegments}
+                          onRetry={() => void retrySegments()}
+                        />
+                      </div>
                     ) : segments.length === 0 ? (
-                      <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 px-6 text-center">
-                        <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-border/70 bg-foreground/5 text-muted-foreground">
-                          <FileText className="h-5 w-5" aria-hidden="true" />
-                        </div>
-                        <div className="space-y-1">
-                          <p className="text-sm font-medium text-foreground">该会话没有字幕记录</p>
-                          <p className="mx-auto max-w-xs text-xs leading-relaxed text-muted-foreground">
-                            识别与翻译结果会逐条保存在这里。
-                          </p>
-                        </div>
+                      <div className="flex min-h-[220px] flex-col items-center justify-center gap-2 px-6 text-center">
+                        <FileText className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
+                        <p className="text-[13px] font-medium text-foreground">该会话没有字幕记录</p>
+                        <p className="mx-auto max-w-xs text-xs leading-relaxed text-muted-foreground">
+                          识别与翻译结果会逐条保存在这里。
+                        </p>
                       </div>
                     ) : (
-                      <div className="flex flex-col gap-3">
+                      <div className="flex flex-col">
                         {segmentsError ? (
-                          <InlineError
-                            label="刷新字幕记录失败"
-                            error={segmentsError}
-                            pending={isFetchingSegments}
-                            onRetry={() => void retrySegments()}
-                          />
+                          <div className="px-4 pt-3">
+                            <InlineError
+                              label="刷新字幕记录失败"
+                              error={segmentsError}
+                              pending={isFetchingSegments}
+                              onRetry={() => void retrySegments()}
+                            />
+                          </div>
                         ) : null}
-                        <ol aria-label="字幕记录" className="flex flex-col gap-2.5">
+                        <ol aria-label="字幕记录" className="flex flex-col divide-y divide-border">
                           {segments.map((segment) => (
                             <SegmentRow key={segment.id} segment={segment} />
                           ))}
@@ -603,7 +583,8 @@ export function HistoryPage() {
                   </div>
                 </>
               ) : (
-                <div className="flex h-full min-h-[280px] flex-col items-center justify-center gap-2 p-6 text-center text-sm text-muted-foreground">
+                <div className="flex h-full min-h-[280px] items-center justify-center gap-2 p-6 text-center text-[13px] text-muted-foreground">
+                  <Languages className="h-4 w-4" aria-hidden="true" />
                   从左侧选择一个会话查看字幕详情
                 </div>
               )}

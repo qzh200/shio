@@ -8,7 +8,6 @@ import {
 } from "lucide-react";
 import { toErrorMessage } from "@/lib/api/errors";
 import { listAudioDevices } from "@/lib/api/session";
-import { cn } from "@/lib/utils";
 import type { AudioSettings, AudioSourceKind } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -54,17 +53,17 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
   return (
     <div className="flex flex-col gap-5">
       <div className="grid gap-4 sm:grid-cols-2">
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-1.5">
           <span
             id="settings-audio-source-label"
-            className="text-[11px] font-medium text-muted-foreground"
+            className="text-xs font-medium text-muted-foreground"
           >
             音频来源
           </span>
           <div
             role="group"
             aria-labelledby="settings-audio-source-label"
-            className="inline-flex w-fit rounded-[10px] border border-border/70 bg-foreground/5 p-1"
+            className="segmented w-fit"
           >
             {SOURCE_OPTIONS.map((option) => {
               const active = value.source === option.value;
@@ -79,14 +78,9 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
                       onChange({ ...value, source: option.value, deviceId: null });
                     }
                   }}
-                  className={cn(
-                    "inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-                    active
-                      ? "bg-card text-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
+                  className="segmented-item"
                 >
-                  <Icon className="h-4 w-4" aria-hidden="true" />
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                   {option.label}
                 </button>
               );
@@ -94,8 +88,10 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
           </div>
         </div>
 
-        <div className="flex flex-col gap-2">
-          <Label htmlFor="settings-audio-device">输入设备</Label>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="settings-audio-device" className="text-xs text-muted-foreground">
+            输入设备
+          </Label>
           <Select
             value={selectedDeviceValue}
             disabled={deviceSelectDisabled}
@@ -123,17 +119,17 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
             </SelectContent>
           </Select>
           {devicesQuery.isLoading ? (
-            <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />
               正在读取音频设备…
             </p>
           ) : devicesQuery.isError ? (
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-destructive-text">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-destructive-text">
               <span>读取音频设备失败：{toErrorMessage(devicesQuery.error)}</span>
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-6 px-2 text-[11px]"
+                className="h-6 px-2 text-xs"
                 onClick={() => void devicesQuery.refetch()}
               >
                 <RefreshCw aria-hidden="true" />
@@ -141,14 +137,14 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
               </Button>
             </div>
           ) : devices.length === 0 ? (
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               未检测到可用设备，将使用系统默认设备。
             </p>
           ) : null}
         </div>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
         <SliderField
           label="静音判定时长"
           value={value.silenceMs}

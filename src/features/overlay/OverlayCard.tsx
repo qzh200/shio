@@ -73,7 +73,7 @@ function OverlayIconButton({ label, tooltip, onClick, children }: OverlayIconBut
           type="button"
           aria-label={label}
           onClick={onClick}
-          className="inline-flex h-6 w-6 items-center justify-center rounded-lg border border-border/50 bg-foreground/[0.04] text-muted-foreground transition-colors duration-150 hover:border-primary/35 hover:bg-primary/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent active:scale-95"
+          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent"
         >
           {children}
         </button>
@@ -114,29 +114,24 @@ export function OverlayCard({
   const visibleLines = maxLines > 0 ? lines.slice(-maxLines) : [];
   const primaryShadow =
     theme === "dark"
-      ? "0 2px 10px rgba(0, 0, 0, 0.6), 0 1px 2px rgba(0, 0, 0, 0.45)"
-      : "0 1px 1px rgba(255, 255, 255, 0.75), 0 0 12px rgba(255, 255, 255, 0.35)";
+      ? "0 2px 8px rgba(0, 0, 0, 0.55)"
+      : "0 1px 1px rgba(255, 255, 255, 0.7)";
   const secondaryShadow =
-    theme === "dark" ? "0 1px 6px rgba(0, 0, 0, 0.5)" : "0 1px 0 rgba(255, 255, 255, 0.5)";
+    theme === "dark" ? "0 1px 4px rgba(0, 0, 0, 0.45)" : "0 1px 0 rgba(255, 255, 255, 0.45)";
 
   return (
     <div data-testid="overlay-frame" className="relative h-full w-full">
-      {/* 液态玻璃背景层：opacity 只作用于玻璃背板，文字保持完全不透明以确保可读性 */}
+      {/* 背板层：opacity 只作用于表面，文字保持完全不透明以确保可读性 */}
       <div
         data-testid="overlay-card"
         aria-hidden="true"
-        className="glass-overlay pointer-events-none absolute inset-0 overflow-hidden rounded-[18px]"
+        className="overlay-surface pointer-events-none absolute inset-0 overflow-hidden rounded-xl"
         style={{ fontSize: `${settings.fontSize}px`, opacity: clampOpacity(settings.opacity) }}
-      >
-        <div className="absolute inset-0 bg-gradient-to-br from-white/25 via-transparent to-transparent dark:from-white/[0.06]" />
-        <div className="absolute -left-12 -top-20 h-36 w-64 rounded-full bg-white/45 blur-3xl dark:bg-white/[0.07]" />
-        <div className="absolute inset-x-4 top-0 h-px bg-gradient-to-r from-transparent via-white/80 to-transparent dark:via-white/25" />
-        <div className="absolute inset-x-3 bottom-0 h-9 rounded-b-[18px] bg-gradient-to-t from-black/[0.06] to-transparent dark:from-black/30" />
-      </div>
+      />
 
       <div
         data-testid="overlay-content"
-        className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-[18px] text-foreground"
+        className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-xl text-foreground"
         style={{ fontSize: `${settings.fontSize}px` }}
       >
         <div
@@ -147,10 +142,7 @@ export function OverlayCard({
             settings.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing",
           )}
         >
-          <div
-            {...dragAttr}
-            className="flex min-w-0 flex-1 items-center gap-2 self-stretch"
-          >
+          <div {...dragAttr} className="flex min-w-0 flex-1 items-center gap-2 self-stretch">
             {settings.locked ? (
               <Lock className="pointer-events-none h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />
             ) : (
@@ -163,7 +155,7 @@ export function OverlayCard({
               data-testid="overlay-status-dot"
               aria-hidden="true"
               className={cn(
-                "pointer-events-none h-2 w-2 shrink-0 rounded-full shadow-[0_0_8px_currentColor]",
+                "pointer-events-none h-2 w-2 shrink-0 rounded-full",
                 meta.dot,
                 pulse && "motion-safe:animate-pulse",
               )}
@@ -192,7 +184,7 @@ export function OverlayCard({
                 <span
                   role="img"
                   aria-label={CLICK_THROUGH_HINT}
-                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-warning/40 bg-warning/15 text-warning-text"
+                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-warning/40 text-warning-text"
                 >
                   <PointerOff className="h-3 w-3" aria-hidden="true" />
                 </span>
@@ -224,7 +216,7 @@ export function OverlayCard({
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center">
             <div className="flex items-center gap-2 text-muted-foreground">
               <AudioLines className="h-4 w-4 opacity-70" aria-hidden="true" />
-              <span className="text-sm font-medium tracking-wide">等待音频…</span>
+              <span className="text-sm font-medium">等待音频…</span>
             </div>
             <p className="m-0 text-xs text-muted-foreground/80">
               开始监听后，识别与翻译结果会实时显示在这里
@@ -237,13 +229,9 @@ export function OverlayCard({
                 <motion.div
                   key={segment.id}
                   data-testid={`overlay-line-${segment.id}`}
-                  initial={reducedMotion ? false : { y: 10, opacity: 0 }}
-                  animate={{ y: 0, opacity: 1 }}
-                  transition={
-                    reducedMotion
-                      ? { duration: 0 }
-                      : { type: "spring", stiffness: 420, damping: 34, mass: 0.8 }
-                  }
+                  initial={reducedMotion ? false : { opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={reducedMotion ? { duration: 0 } : { duration: 0.16, ease: "easeOut" }}
                   className="flex shrink-0 flex-col gap-0.5"
                 >
                   {segment.translated !== null ? (
@@ -255,10 +243,7 @@ export function OverlayCard({
                     </p>
                   ) : (
                     <div className="flex items-center gap-1.5">
-                      <Badge
-                        variant="destructive"
-                        className="gap-1 px-1.5 py-0.5 text-[11px]"
-                      >
+                      <Badge variant="destructive" className="gap-1 px-1.5 py-0.5 text-[11px]">
                         <TriangleAlert className="h-3 w-3" aria-hidden="true" />
                         翻译失败
                       </Badge>

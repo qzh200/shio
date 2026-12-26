@@ -72,12 +72,8 @@ export function SourceControl({
   const controls = (
     <div className="flex flex-wrap items-end gap-3">
       <div className="flex flex-col gap-1.5">
-        <span className="text-[11px] font-medium text-muted-foreground">音频来源</span>
-        <div
-          role="group"
-          aria-label="音频来源"
-          className="inline-flex rounded-[10px] border border-border/70 bg-foreground/5 p-1"
-        >
+        <span className="text-xs font-medium text-muted-foreground">音频来源</span>
+        <div role="group" aria-label="音频来源" className="segmented">
           {SOURCE_OPTIONS.map((option) => {
             const active = audio?.source === option.value;
             const Icon = option.icon;
@@ -88,16 +84,9 @@ export function SourceControl({
                 aria-pressed={active}
                 disabled={disabled || !audio}
                 onClick={() => onSourceChange(option.value)}
-                className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:cursor-not-allowed",
-                  active
-                    ? "bg-card text-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground",
-                  disabled && !active && "opacity-55",
-                  disabled && active && "opacity-75",
-                )}
+                className={cn("segmented-item")}
               >
-                <Icon className="h-4 w-4" aria-hidden="true" />
+                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                 {option.label}
               </button>
             );
@@ -106,7 +95,7 @@ export function SourceControl({
       </div>
 
       <div className="flex min-w-[190px] flex-1 flex-col gap-1.5">
-        <span className="text-[11px] font-medium text-muted-foreground">输入设备</span>
+        <span className="text-xs font-medium text-muted-foreground">输入设备</span>
         <Select
           value={selectedId}
           disabled={selectDisabled}
@@ -115,7 +104,7 @@ export function SourceControl({
             if (audio && value && value !== selectedId) onDeviceChange(value);
           }}
         >
-          <SelectTrigger aria-label="输入设备" className="h-10">
+          <SelectTrigger aria-label="输入设备" className="h-9 sm:min-w-[220px]">
             <SelectValue placeholder={placeholder}>{selectedDevice?.name}</SelectValue>
           </SelectTrigger>
           <SelectContent>
@@ -132,14 +121,14 @@ export function SourceControl({
   );
 
   return (
-    <div className={cn("flex flex-col gap-2", className)}>
+    <div className={cn("flex flex-col gap-1.5", className)}>
       {showHint ? (
         <Tooltip>
           <TooltipTrigger asChild>
             <div
               tabIndex={0}
               aria-label={disabledHint}
-              className="w-fit rounded-[10px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+              className="w-fit rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
             >
               {controls}
             </div>
@@ -150,7 +139,7 @@ export function SourceControl({
         controls
       )}
       {showHint ? (
-        <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+        <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
           <Lock className="h-3 w-3" aria-hidden="true" />
           {disabledHint}
         </span>

@@ -26,7 +26,9 @@ export function SliderField({
     <div className="flex flex-col gap-2">
       <div className="flex items-baseline justify-between gap-3">
         <Label>{label}</Label>
-        <span className="font-mono text-xs text-muted-foreground">{formatValue(value)}</span>
+        <span className="font-mono text-xs tabular-nums text-muted-foreground">
+          {formatValue(value)}
+        </span>
       </div>
       <Slider
         thumbLabel={label}
@@ -38,7 +40,7 @@ export function SliderField({
           if (next.length > 0 && next[0] !== value) onChange(next[0]);
         }}
       />
-      {hint ? <p className="text-[11px] leading-relaxed text-muted-foreground">{hint}</p> : null}
+      {hint ? <p className="text-xs leading-relaxed text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }
