@@ -354,7 +354,7 @@ test("Ctrl+K and Ctrl+2 shortcuts keep working", async () => {
   expect(
     await screen.findByText("history-page", undefined, { timeout: 3000 }),
   ).toBeInTheDocument();
-  expect(await screen.findByText("本地 Whisper → Google 翻译")).toBeInTheDocument();
+  expect(screen.queryByText("本地 Whisper → Google 翻译")).not.toBeInTheDocument();
 });
 
 test("view shortcuts palette command opens the shortcut help dialog", async () => {

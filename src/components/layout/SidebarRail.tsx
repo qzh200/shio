@@ -43,22 +43,21 @@ export function SidebarRail({ active, onNavigate, version, className }: SidebarR
       id="app-sidebar"
       data-collapsed={collapsed ? "true" : "false"}
       className={cn(
-        "relative z-20 flex shrink-0 flex-col border-r border-[var(--rail-border)] bg-rail py-3 transition-[width] duration-200 ease-out motion-reduce:transition-none",
+        "group/sidebar relative z-20 flex shrink-0 flex-col border-r border-[var(--rail-border)] bg-rail py-3 transition-[width] duration-200 ease-out motion-reduce:transition-none",
         collapsed ? "w-[68px] items-center" : "w-[208px]",
         className,
       )}
     >
       {collapsed ? (
-        <div className="mb-3 flex flex-col items-center gap-1">
-          <div className="flex h-10 w-10 items-center justify-center">
-            <BrandMark className="h-8 w-8" />
-          </div>
+        <div className="group/rail-toggle relative mb-3 flex h-10 w-10 items-center justify-center">
+          <BrandMark className="h-8 w-8 transition-opacity duration-150 group-hover/rail-toggle:opacity-0 group-focus-within/rail-toggle:opacity-0 motion-reduce:transition-none" />
           <button
             type="button"
             onClick={toggleCollapsed}
             aria-label="展开侧边栏"
             aria-expanded={false}
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted outline-none transition-colors hover:bg-[var(--surface-2)] hover:text-ink focus-visible:ring-2 focus-visible:ring-ring/70"
+            title="展开侧边栏"
+            className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-lg text-ink-muted opacity-0 outline-none transition-[opacity,background-color,color] duration-150 hover:bg-[var(--surface-2)] hover:text-ink focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/70 group-hover/rail-toggle:pointer-events-auto group-hover/rail-toggle:opacity-100 motion-reduce:transition-none"
           >
             <PanelLeftOpen className="h-[18px] w-[18px]" aria-hidden="true" />
           </button>
@@ -74,9 +73,10 @@ export function SidebarRail({ active, onNavigate, version, className }: SidebarR
             onClick={toggleCollapsed}
             aria-label="收起侧边栏"
             aria-expanded={true}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-ink-muted outline-none transition-colors hover:bg-[var(--surface-2)] hover:text-ink focus-visible:ring-2 focus-visible:ring-ring/70"
+            title="收起侧边栏"
+            className="pointer-events-none flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-faint opacity-0 outline-none transition-[opacity,background-color,color] duration-150 hover:bg-[var(--surface-2)] hover:text-ink focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/70 group-hover/sidebar:pointer-events-auto group-hover/sidebar:opacity-100 motion-reduce:transition-none"
           >
-            <PanelLeftClose className="h-[18px] w-[18px]" aria-hidden="true" />
+            <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       )}
