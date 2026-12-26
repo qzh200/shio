@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -11,7 +11,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
-import { onModelDownload, type UnlistenFn } from "@/lib/api/events";
 import {
   deleteWhisperModel,
   downloadWhisperModel,
@@ -19,7 +18,11 @@ import {
 } from "@/lib/api/providers";
 import { formatBytes } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { ModelDownloadPayload, WhisperModelStatus } from "@/types";
+import type {
+  ModelDownloadPayload,
+  ModelDownloadSource,
+  WhisperModelStatus,
+} from "@/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,47 +34,67 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
+import { MODEL_DOWNLOADS_QUERY_KEY } from "./useSettings";
 
 export interface ModelManagerProps {
   className?: string;
-  /** 当前设置草稿中的本地模型路径（尚未保存也会随对比更新）。 */
+  /** 当前设置中的本地模型路径（自动保存后随设置缓存更新）。 */
   activeModelPath: string;
-  /** 选择某个模型为当前模型（只更新设置草稿，需保存后生效）。 */
+  /** 当前设置中的模型下载源（随下载调用显式传给后端）。 */
+  downloadSource: ModelDownloadSource;
+  /** 选择某个模型为当前模型（调用方通过补丁自动保存）。 */
   onSelectModel: (path: string) => void;
 }
 
-/** 本地 Whisper 模型列表：下载、设为当前、删除与错误提示。 */
-export function ModelManager({ className, activeModelPath, onSelectModel }: ModelManagerProps) {
+/**
+ * 本地 Whisper 模型列表：下载、设为当前、删除与错误提示。
+ * 下载进度统一存放在 `MODEL_DOWNLOADS_QUERY_KEY` 查询缓存（App 全局订阅事件写入），
+ * 因此切换设置分区后再回来仍能看到进行中的下载并禁止重复下载。
+ */
+export function ModelManager({
+  className,
+  activeModelPath,
+  downloadSource,
+  onSelectModel,
+}: ModelManagerProps) {
   const queryClient = useQueryClient();
   const modelsQuery = useQuery({
     queryKey: ["whisper-models"],
     queryFn: listWhisperModels,
   });
-  const [downloading, setDownloading] = useState<string | null>(null);
-  const [progressByModel, setProgressByModel] = useState<Record<string, ModelDownloadPayload>>({});
+  const downloadsQuery = useQuery<Record<string, ModelDownloadPayload>>({
+    queryKey: MODEL_DOWNLOADS_QUERY_KEY,
+    queryFn: () =>
+      queryClient.getQueryData<Record<string, ModelDownloadPayload>>(MODEL_DOWNLOADS_QUERY_KEY) ??
+      {},
+    initialData: {},
+    staleTime: Infinity,
+    gcTime: Infinity,
+  });
+  const downloads = downloadsQuery.data ?? {};
+  const hasActiveDownload = Object.values(downloads).some((entry) => !entry.done);
+  const startingRef = useRef(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<WhisperModelStatus | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let unlisten: UnlistenFn | undefined;
-    let disposed = false;
-    onModelDownload((payload) => {
-      setProgressByModel((previous) => ({ ...previous, [payload.name]: payload }));
-    })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlisten = fn;
-      })
-      .catch((error: unknown) => {
-        console.error("订阅 model-download 事件失败", error);
-      });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, []);
+  const updateDownloads = (
+    updater: (previous: Record<string, ModelDownloadPayload>) => Record<string, ModelDownloadPayload>,
+  ) => {
+    queryClient.setQueryData<Record<string, ModelDownloadPayload>>(
+      MODEL_DOWNLOADS_QUERY_KEY,
+      (previous) => updater(previous ?? {}),
+    );
+  };
+
+  const clearProgress = (modelId: string) => {
+    updateDownloads((previous) => {
+      const next = { ...previous };
+      delete next[modelId];
+      return next;
+    });
+  };
 
   const invalidateModelQueries = () =>
     Promise.all([
@@ -79,24 +102,20 @@ export function ModelManager({ className, activeModelPath, onSelectModel }: Mode
       queryClient.invalidateQueries({ queryKey: ["engine-readiness"] }),
     ]);
 
-  const clearProgress = (modelId: string) => {
-    setProgressByModel((previous) => {
-      const next = { ...previous };
-      delete next[modelId];
-      return next;
-    });
-  };
-
   const handleDownload = async (model: WhisperModelStatus) => {
-    if (downloading !== null) return;
-    setDownloading(model.id);
+    if (startingRef.current) return;
+    const cached =
+      queryClient.getQueryData<Record<string, ModelDownloadPayload>>(MODEL_DOWNLOADS_QUERY_KEY) ??
+      {};
+    if (Object.values(cached).some((entry) => !entry.done)) return;
+    startingRef.current = true;
     setDownloadError(null);
-    setProgressByModel((previous) => ({
+    updateDownloads((previous) => ({
       ...previous,
       [model.id]: { name: model.id, downloaded: 0, total: 0, done: false },
     }));
     try {
-      await downloadWhisperModel(model.id);
+      await downloadWhisperModel(model.id, downloadSource);
       await invalidateModelQueries();
       clearProgress(model.id);
       toast.success(`模型 ${model.label} 下载完成`);
@@ -106,7 +125,7 @@ export function ModelManager({ className, activeModelPath, onSelectModel }: Mode
       clearProgress(model.id);
       toast.error(message);
     } finally {
-      setDownloading(null);
+      startingRef.current = false;
     }
   };
 
@@ -169,15 +188,13 @@ export function ModelManager({ className, activeModelPath, onSelectModel }: Mode
     <div className={cn("flex flex-col gap-3", className)}>
       <ul aria-label="Whisper 模型列表" className="flex flex-col gap-2">
         {models.map((model) => {
-          const active = downloading === model.id;
+          const progress = downloads[model.id];
+          const isDownloading = progress !== undefined && !progress.done;
           const selected = activeModelPath === model.path;
-          const progress = progressByModel[model.id];
           const percent = progress
             ? progress.total > 0
               ? (progress.downloaded / progress.total) * 100
-              : progress.done
-                ? 100
-                : 0
+              : 0
             : 0;
           return (
             <li
@@ -209,11 +226,14 @@ export function ModelManager({ className, activeModelPath, onSelectModel }: Mode
                           已下载
                         </Badge>
                       ) : null}
-                      {model.active ? (
+                      {model.active || selected ? (
                         <Badge variant="success">
                           <Check className="h-3 w-3" aria-hidden="true" />
                           当前使用
                         </Badge>
+                      ) : null}
+                      {isDownloading ? (
+                        <Badge variant="warning">该模型正在下载中</Badge>
                       ) : null}
                     </div>
                     <p className="break-all text-[11px] leading-relaxed text-ink-faint">
@@ -222,21 +242,16 @@ export function ModelManager({ className, activeModelPath, onSelectModel }: Mode
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {model.downloaded && !model.active ? (
+                  {model.downloaded && !model.active && !selected ? (
                     <Button
                       size="sm"
                       variant="outline"
                       className="rounded-lg"
                       aria-label={`设为当前 ${model.label}`}
-                      disabled={selected || downloading !== null}
-                      title={selected ? "保存设置后生效" : undefined}
+                      disabled={hasActiveDownload || deleting}
                       onClick={() => onSelectModel(model.path)}
                     >
-                      {selected ? (
-                        <Check aria-hidden="true" />
-                      ) : (
-                        <HardDrive aria-hidden="true" />
-                      )}
+                      <HardDrive aria-hidden="true" />
                       设为当前
                     </Button>
                   ) : null}
@@ -246,7 +261,7 @@ export function ModelManager({ className, activeModelPath, onSelectModel }: Mode
                       variant="outline"
                       className="rounded-lg"
                       aria-label={`删除 ${model.label}`}
-                      disabled={downloading !== null || deleting}
+                      disabled={hasActiveDownload || deleting}
                       onClick={() => {
                         setDeleteError(null);
                         setDeleteTarget(model);
@@ -261,21 +276,28 @@ export function ModelManager({ className, activeModelPath, onSelectModel }: Mode
                       variant="outline"
                       className="rounded-lg"
                       aria-label={`下载 ${model.label}`}
-                      disabled={downloading !== null}
-                      aria-busy={active}
+                      disabled={hasActiveDownload || deleting}
+                      aria-busy={isDownloading}
+                      title={
+                        isDownloading
+                          ? "该模型正在下载中"
+                          : hasActiveDownload
+                            ? "请等待当前模型下载完成"
+                            : undefined
+                      }
                       onClick={() => void handleDownload(model)}
                     >
-                      {active ? (
+                      {isDownloading ? (
                         <LoaderCircle className="animate-spin" aria-hidden="true" />
                       ) : (
                         <Download aria-hidden="true" />
                       )}
-                      {active ? "下载中…" : "下载"}
+                      {isDownloading ? "下载中…" : "下载"}
                     </Button>
                   )}
                 </div>
               </div>
-              {active ? (
+              {isDownloading ? (
                 <div className="mt-3 flex flex-col gap-1.5">
                   <Progress value={percent} aria-label={`${model.label} 下载进度`} />
                   <p className="font-mono text-[11px] tabular-nums text-ink-muted">

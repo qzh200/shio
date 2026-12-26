@@ -3,7 +3,7 @@ import { LoaderCircle, RefreshCw } from "lucide-react";
 import { toErrorMessage } from "@/lib/api/errors";
 import { listAudioDevices } from "@/lib/api/session";
 import { AUDIO_SOURCE_OPTIONS } from "@/lib/icons";
-import type { AudioSettings } from "@/types";
+import type { AudioSourceKind, AudioSettings } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
@@ -13,16 +13,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { SliderField } from "./SliderField";
+import { NumberSliderField } from "@/components/settings/NumberSliderField";
+import { SegmentedField } from "@/components/settings/SegmentedField";
+import { usePatchSettings } from "../useSettings";
 
 const DEFAULT_DEVICE_VALUE = "default";
 
 export interface AudioSectionProps {
   value: AudioSettings;
-  onChange: (next: AudioSettings) => void;
 }
 
-export function AudioSection({ value, onChange }: AudioSectionProps) {
+/** 音频来源、输入设备与 VAD 分段参数：所有修改经防抖/即时补丁自动保存。 */
+export function AudioSection({ value }: AudioSectionProps) {
+  const patch = usePatchSettings();
   const devicesQuery = useQuery({
     queryKey: ["audio-devices", value.source],
     queryFn: () => listAudioDevices(value.source),
@@ -36,50 +39,33 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
   const selectedDeviceValue = value.deviceId ?? DEFAULT_DEVICE_VALUE;
   const deviceSelectDisabled = devicesQuery.isLoading || devicesQuery.isError;
 
+  const handleSourceChange = (source: AudioSourceKind) => {
+    void patch({ audio: { source, deviceId: null } });
+  };
+
+  const handleDeviceChange = (next: string) => {
+    const deviceId = next === DEFAULT_DEVICE_VALUE ? null : next;
+    if (deviceId === value.deviceId) return;
+    void patch({ audio: { deviceId } });
+  };
+
   return (
     <div className="flex flex-col gap-5">
       <div className="grid gap-4 sm:grid-cols-2">
-        <div className="flex flex-col gap-2">
-          <span id="settings-audio-source-label" className="text-xs font-medium text-ink-muted">
-            音频来源
-          </span>
-          <div
-            role="group"
-            aria-labelledby="settings-audio-source-label"
-            className="segmented w-fit"
-          >
-            {AUDIO_SOURCE_OPTIONS.map((option) => {
-              const active = value.source === option.value;
-              const Icon = option.icon;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => {
-                    if (!active) {
-                      onChange({ ...value, source: option.value, deviceId: null });
-                    }
-                  }}
-                  className="segmented-item"
-                >
-                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                  {option.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        <SegmentedField
+          label="音频来源"
+          labelId="settings-audio-source-label"
+          value={value.source}
+          options={AUDIO_SOURCE_OPTIONS}
+          onChange={handleSourceChange}
+        />
 
         <div className="flex flex-col gap-2">
           <Label htmlFor="settings-audio-device">输入设备</Label>
           <Select
             value={selectedDeviceValue}
             disabled={deviceSelectDisabled}
-            onValueChange={(next) => {
-              const deviceId = next === DEFAULT_DEVICE_VALUE ? null : next;
-              if (deviceId !== value.deviceId) onChange({ ...value, deviceId });
-            }}
+            onValueChange={handleDeviceChange}
           >
             <SelectTrigger id="settings-audio-device" aria-label="输入设备">
               <SelectValue placeholder="选择输入设备" />
@@ -124,45 +110,45 @@ export function AudioSection({ value, onChange }: AudioSectionProps) {
       </div>
 
       <div className="grid gap-x-8 gap-y-5 border-t border-line pt-5 sm:grid-cols-2">
-        <SliderField
-          label="静音判定时长"
+        <NumberSliderField
+          label="静音结束时长"
           value={value.silenceMs}
           min={150}
           max={3000}
           step={50}
-          onChange={(silenceMs) => onChange({ ...value, silenceMs })}
-          formatValue={(next) => `${next} ms`}
+          unit="ms"
           hint="静音持续超过该时长后，判定一段语音结束。"
+          onCommit={(silenceMs) => patch({ audio: { silenceMs } })}
         />
-        <SliderField
+        <NumberSliderField
           label="最短语音时长"
           value={value.minSpeechMs}
           min={100}
           max={3000}
           step={50}
-          onChange={(minSpeechMs) => onChange({ ...value, minSpeechMs })}
-          formatValue={(next) => `${next} ms`}
+          unit="ms"
           hint="短于该时长的语音片段会被忽略，用于过滤噪声。"
+          onCommit={(minSpeechMs) => patch({ audio: { minSpeechMs } })}
         />
-        <SliderField
+        <NumberSliderField
           label="最长分段时长"
           value={value.maxSegmentMs}
           min={1000}
           max={15000}
           step={100}
-          onChange={(maxSegmentMs) => onChange({ ...value, maxSegmentMs })}
-          formatValue={(next) => `${next} ms`}
+          unit="ms"
           hint="连续语音达到该时长会强制切分，避免字幕延迟过大。"
+          onCommit={(maxSegmentMs) => patch({ audio: { maxSegmentMs } })}
         />
-        <SliderField
+        <NumberSliderField
           label="语音检测阈值"
           value={value.threshold}
           min={0.001}
           max={0.2}
           step={0.001}
-          onChange={(threshold) => onChange({ ...value, threshold })}
-          formatValue={(next) => next.toFixed(3)}
+          decimals={3}
           hint="音量低于该阈值视为静音；环境噪声较大时可适当调高。"
+          onCommit={(threshold) => patch({ audio: { threshold } })}
         />
       </div>
     </div>

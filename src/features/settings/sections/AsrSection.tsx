@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Cloud, HardDrive, LoaderCircle, Play, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
@@ -8,14 +9,17 @@ import { ASR_PROVIDER_OPTIONS } from "@/lib/providers";
 import type {
   AsrOutput,
   AsrProviderKind,
-  AsrSettings,
   ModelDownloadSource,
   Settings,
+  SettingsPatch,
 } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { AsrOpenAiFields } from "@/components/settings/AsrOpenAiFields";
+import { SegmentedField } from "@/components/settings/SegmentedField";
 import { ModelManager } from "../ModelManager";
+import { SETTINGS_QUERY_KEY, usePatchSettings } from "../useSettings";
 
 const PROVIDER_ICONS: Record<AsrProviderKind, LucideIcon> = {
   whisper_local: HardDrive,
@@ -28,22 +32,34 @@ const DOWNLOAD_SOURCE_OPTIONS: ReadonlyArray<{ value: ModelDownloadSource; label
 ];
 
 export interface AsrSectionProps {
-  value: AsrSettings;
-  onChange: (next: AsrSettings) => void;
-  /** 当前完整表单草稿；「测试识别」直接使用未保存的配置。 */
+  /** 当前已保存设置（查询缓存）。 */
   settings: Settings;
 }
 
-export function AsrSection({ value, onChange, settings }: AsrSectionProps) {
+/** 语音识别配置：本地模型管理或 OpenAI 兼容服务，修改自动保存。 */
+export function AsrSection({ settings }: AsrSectionProps) {
+  const queryClient = useQueryClient();
+  const patch = usePatchSettings();
+  const latestPatchRef = useRef<Promise<unknown>>(Promise.resolve());
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<AsrOutput | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const value = settings.asr;
+
+  const applyPatch = useCallback(
+    (next: SettingsPatch) => {
+      const promise = patch(next);
+      latestPatchRef.current = promise;
+      return promise;
+    },
+    [patch],
+  );
 
   const handleProviderChange = (provider: AsrProviderKind) => {
     if (provider === value.provider) return;
-    onChange({ ...value, provider });
     setResult(null);
     setFailure(null);
+    void applyPatch({ asr: { provider } });
   };
 
   const handleTest = async () => {
@@ -51,7 +67,10 @@ export function AsrSection({ value, onChange, settings }: AsrSectionProps) {
     setTesting(true);
     setFailure(null);
     try {
-      const output = await testAsr(settings);
+      // 等待输入框失焦/防抖触发的在途补丁落盘，再用最新缓存（含正在保存的文本）测试。
+      await latestPatchRef.current.catch(() => undefined);
+      const latest = queryClient.getQueryData<Settings>(SETTINGS_QUERY_KEY) ?? settings;
+      const output = await testAsr(latest);
       setResult(output);
       toast.success(
         output.text.trim() ? `识别成功：${output.text}` : "识别完成，但未识别到文本",
@@ -67,33 +86,17 @@ export function AsrSection({ value, onChange, settings }: AsrSectionProps) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-col gap-2">
-        <span id="settings-asr-provider-label" className="text-xs font-medium text-ink-muted">
-          识别后端
-        </span>
-        <div
-          role="group"
-          aria-labelledby="settings-asr-provider-label"
-          className="segmented w-fit"
-        >
-          {ASR_PROVIDER_OPTIONS.map((option) => {
-            const active = value.provider === option.value;
-            const Icon = PROVIDER_ICONS[option.value];
-            return (
-              <button
-                key={option.value}
-                type="button"
-                aria-pressed={active}
-                onClick={() => handleProviderChange(option.value)}
-                className="segmented-item"
-              >
-                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <SegmentedField
+        label="识别后端"
+        labelId="settings-asr-provider-label"
+        value={value.provider}
+        options={ASR_PROVIDER_OPTIONS.map((option) => ({
+          value: option.value,
+          label: option.label,
+          icon: PROVIDER_ICONS[option.value],
+        }))}
+        onChange={handleProviderChange}
+      />
 
       {value.provider === "whisper_local" ? (
         <div className="flex flex-col gap-5 border-t border-line pt-5">
@@ -109,88 +112,31 @@ export function AsrSection({ value, onChange, settings }: AsrSectionProps) {
               本地识别会加载该模型文件；下载的模型保存在数据目录的 models 文件夹中。
             </p>
           </div>
-          <div className="flex flex-col gap-2">
-            <span
-              id="settings-asr-download-source-label"
-              className="text-xs font-medium text-ink-muted"
-            >
-              模型下载源
-            </span>
-            <div
-              role="group"
-              aria-labelledby="settings-asr-download-source-label"
-              className="segmented w-fit"
-            >
-              {DOWNLOAD_SOURCE_OPTIONS.map((option) => {
-                const active = value.local.downloadSource === option.value;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => {
-                      if (!active) {
-                        onChange({
-                          ...value,
-                          local: { ...value.local, downloadSource: option.value },
-                        });
-                      }
-                    }}
-                    className="segmented-item"
-                  >
-                    {option.label}
-                  </button>
-                );
-              })}
-            </div>
-            <p className="text-[11.5px] leading-relaxed text-ink-faint">
-              官方源为 HuggingFace；国内网络较慢时可切换到 hf-mirror 镜像。
-            </p>
-          </div>
+          <SegmentedField
+            label="模型下载源"
+            labelId="settings-asr-download-source-label"
+            value={value.local.downloadSource}
+            options={DOWNLOAD_SOURCE_OPTIONS}
+            hint="官方源为 HuggingFace；国内网络较慢时可切换到 hf-mirror 镜像。"
+            onChange={(downloadSource) =>
+              void applyPatch({ asr: { local: { downloadSource } } })
+            }
+          />
           <ModelManager
             activeModelPath={value.local.modelPath}
-            onSelectModel={(path) =>
-              onChange({ ...value, local: { ...value.local, modelPath: path } })
+            downloadSource={value.local.downloadSource}
+            onSelectModel={(modelPath) =>
+              void applyPatch({ asr: { local: { modelPath } } })
             }
           />
         </div>
       ) : (
-        <div className="grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
-          <div className="flex flex-col gap-2 sm:col-span-2">
-            <Label htmlFor="settings-asr-openai-base-url">Base URL</Label>
-            <Input
-              id="settings-asr-openai-base-url"
-              placeholder="https://api.openai.com/v1"
-              value={value.openai.baseUrl}
-              onChange={(event) =>
-                onChange({ ...value, openai: { ...value.openai, baseUrl: event.target.value } })
-              }
-            />
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="settings-asr-openai-api-key">API Key</Label>
-            <Input
-              id="settings-asr-openai-api-key"
-              type="password"
-              autoComplete="off"
-              placeholder="sk-…"
-              value={value.openai.apiKey}
-              onChange={(event) =>
-                onChange({ ...value, openai: { ...value.openai, apiKey: event.target.value } })
-              }
-            />
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="settings-asr-openai-model">模型</Label>
-            <Input
-              id="settings-asr-openai-model"
-              placeholder="whisper-1"
-              value={value.openai.model}
-              onChange={(event) =>
-                onChange({ ...value, openai: { ...value.openai, model: event.target.value } })
-              }
-            />
-          </div>
+        <div className="border-t border-line pt-5">
+          <AsrOpenAiFields
+            idPrefix="settings-asr-openai"
+            value={value.openai}
+            onCommit={(openai) => applyPatch({ asr: { openai } })}
+          />
         </div>
       )}
 
@@ -210,7 +156,7 @@ export function AsrSection({ value, onChange, settings }: AsrSectionProps) {
             测试识别
           </Button>
           <span className="text-[11.5px] text-ink-faint">
-            使用当前表单配置（含未保存修改）识别内置测试音频，耗时取决于模型大小。
+            使用当前配置识别内置测试音频，耗时取决于模型大小。
           </span>
         </div>
         {result ? (

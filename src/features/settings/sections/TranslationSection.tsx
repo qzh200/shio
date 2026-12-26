@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { Globe, LoaderCircle, Sparkles } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { LoaderCircle, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { testTranslation } from "@/lib/api/session";
@@ -7,12 +8,12 @@ import { languageLabel } from "@/lib/languages";
 import { TRANSLATION_PROVIDER_OPTIONS } from "@/lib/providers";
 import type {
   Settings,
+  SettingsPatch,
   TranslateOutput,
   TranslationProviderKind,
   TranslationSettings,
 } from "@/types";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -21,28 +22,62 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
+import { SettingTextarea } from "@/components/settings/SettingTextarea";
+import { TranslationProviderFields } from "@/components/settings/TranslationProviderFields";
 import { LanguageSelect } from "../LanguageSelect";
+import { SETTINGS_QUERY_KEY, usePatchSettings } from "../useSettings";
 
 const TEST_SENTENCE = "Hello, how are you?";
 
+/** DeepL 支持的目标语言码（仅用于界面内的软提示，不做硬校验）。 */
+const DEEPL_TARGET_LANGUAGES: Record<string, true> = {
+  "zh-CN": true,
+  "zh-TW": true,
+  en: true,
+  ja: true,
+  ko: true,
+  fr: true,
+  de: true,
+  es: true,
+  ru: true,
+  pt: true,
+  it: true,
+  ar: true,
+  tr: true,
+  nl: true,
+  pl: true,
+  uk: true,
+};
+
 export interface TranslationSectionProps {
-  value: TranslationSettings;
-  onChange: (next: TranslationSettings) => void;
-  /** 当前完整表单草稿；「测试翻译」直接使用未保存的配置。 */
+  /** 当前已保存设置（查询缓存）。 */
   settings: Settings;
 }
 
-export function TranslationSection({ value, onChange, settings }: TranslationSectionProps) {
+/** 翻译服务商、语言、术语表与连接测试：所有修改自动保存。 */
+export function TranslationSection({ settings }: TranslationSectionProps) {
+  const queryClient = useQueryClient();
+  const patch = usePatchSettings();
+  const latestPatchRef = useRef<Promise<unknown>>(Promise.resolve());
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<TranslateOutput | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const value: TranslationSettings = settings.translation;
+
+  const applyPatch = useCallback(
+    (next: SettingsPatch) => {
+      const promise = patch(next);
+      latestPatchRef.current = promise;
+      return promise;
+    },
+    [patch],
+  );
 
   const handleProviderChange = (provider: TranslationProviderKind) => {
     if (provider === value.provider) return;
-    onChange({ ...value, provider });
     setResult(null);
     setFailure(null);
+    void applyPatch({ translation: { provider } });
   };
 
   const handleTest = async () => {
@@ -50,7 +85,10 @@ export function TranslationSection({ value, onChange, settings }: TranslationSec
     setTesting(true);
     setFailure(null);
     try {
-      const output = await testTranslation(TEST_SENTENCE, settings);
+      // 等待失焦/防抖触发的在途补丁落盘，再用最新缓存（含正在保存的术语表/密钥）测试。
+      await latestPatchRef.current.catch(() => undefined);
+      const latest = queryClient.getQueryData<Settings>(SETTINGS_QUERY_KEY) ?? settings;
+      const output = await testTranslation(TEST_SENTENCE, latest);
       setResult(output);
       toast.success("测试翻译成功");
     } catch (error) {
@@ -61,6 +99,9 @@ export function TranslationSection({ value, onChange, settings }: TranslationSec
       setTesting(false);
     }
   };
+
+  const showDeeplWarning =
+    value.provider === "deepl" && DEEPL_TARGET_LANGUAGES[value.targetLanguage] !== true;
 
   return (
     <div className="flex flex-col gap-5">
@@ -91,7 +132,9 @@ export function TranslationSection({ value, onChange, settings }: TranslationSec
             ariaLabel="源语言"
             includeAuto
             value={value.sourceLanguage}
-            onChange={(sourceLanguage) => onChange({ ...value, sourceLanguage })}
+            onChange={(sourceLanguage) =>
+              void applyPatch({ translation: { sourceLanguage } })
+            }
           />
         </div>
         <div className="flex flex-col gap-2">
@@ -100,176 +143,33 @@ export function TranslationSection({ value, onChange, settings }: TranslationSec
             id="settings-translation-target"
             ariaLabel="目标语言"
             value={value.targetLanguage}
-            onChange={(targetLanguage) => onChange({ ...value, targetLanguage })}
+            onChange={(targetLanguage) =>
+              void applyPatch({ translation: { targetLanguage } })
+            }
           />
         </div>
       </div>
 
-      {value.provider === "google" ? (
-        <p className="flex items-start gap-2.5 rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-3.5 py-3 text-xs leading-relaxed text-ink-muted">
-          <Globe className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
-          Google 翻译无需额外配置，保存后即可使用。
+      {showDeeplWarning ? (
+        <p className="text-[11.5px] leading-relaxed text-warning-text">
+          DeepL 不支持当前目标语言，译文可能失败；请更换目标语言或翻译服务。
         </p>
       ) : null}
 
-      {value.provider === "deepl" ? (
-        <div className="grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="settings-translation-deepl-api-key">DeepL API Key</Label>
-            <Input
-              id="settings-translation-deepl-api-key"
-              type="password"
-              autoComplete="off"
-              placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx:fx"
-              value={value.deepl.apiKey}
-              onChange={(event) =>
-                onChange({ ...value, deepl: { ...value.deepl, apiKey: event.target.value } })
-              }
-            />
-          </div>
-          <div className="flex items-center justify-between gap-4 rounded-xl border border-line bg-[var(--surface-1)] px-3.5 py-3">
-            <div className="min-w-0 space-y-1">
-              <Label htmlFor="settings-translation-deepl-pro" className="text-ink">
-                使用 DeepL Pro
-              </Label>
-              <p className="text-[11px] leading-relaxed text-ink-faint">
-                开启后使用 api.deepl.com，关闭则使用免费版 api-free.deepl.com。
-              </p>
-            </div>
-            <Switch
-              id="settings-translation-deepl-pro"
-              aria-label="使用 DeepL Pro"
-              checked={value.deepl.pro}
-              onCheckedChange={(pro) =>
-                onChange({ ...value, deepl: { ...value.deepl, pro } })
-              }
-            />
-          </div>
-        </div>
-      ) : null}
-
-      {value.provider === "microsoft" ? (
-        <div className="grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="settings-translation-microsoft-api-key">API Key</Label>
-            <Input
-              id="settings-translation-microsoft-api-key"
-              type="password"
-              autoComplete="off"
-              value={value.microsoft.apiKey}
-              onChange={(event) =>
-                onChange({
-                  ...value,
-                  microsoft: { ...value.microsoft, apiKey: event.target.value },
-                })
-              }
-            />
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="settings-translation-microsoft-region">区域</Label>
-            <Input
-              id="settings-translation-microsoft-region"
-              placeholder="例如 eastasia"
-              value={value.microsoft.region}
-              onChange={(event) =>
-                onChange({
-                  ...value,
-                  microsoft: { ...value.microsoft, region: event.target.value },
-                })
-              }
-            />
-          </div>
-        </div>
-      ) : null}
-
-      {value.provider === "llm" ? (
-        <div className="grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
-          <div className="flex flex-col gap-2 sm:col-span-2">
-            <Label htmlFor="settings-translation-llm-base-url">Base URL</Label>
-            <Input
-              id="settings-translation-llm-base-url"
-              placeholder="http://localhost:11434/v1"
-              value={value.llm.baseUrl}
-              onChange={(event) =>
-                onChange({ ...value, llm: { ...value.llm, baseUrl: event.target.value } })
-              }
-            />
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="settings-translation-llm-api-key">API Key</Label>
-            <Input
-              id="settings-translation-llm-api-key"
-              type="password"
-              autoComplete="off"
-              value={value.llm.apiKey}
-              onChange={(event) =>
-                onChange({ ...value, llm: { ...value.llm, apiKey: event.target.value } })
-              }
-            />
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="settings-translation-llm-model">模型</Label>
-            <Input
-              id="settings-translation-llm-model"
-              placeholder="qwen3:4b-instruct"
-              value={value.llm.model}
-              onChange={(event) =>
-                onChange({ ...value, llm: { ...value.llm, model: event.target.value } })
-              }
-            />
-          </div>
-        </div>
-      ) : null}
-
-      {value.provider === "libretranslate" ? (
-        <div className="grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="settings-translation-libretranslate-base-url">Base URL</Label>
-            <Input
-              id="settings-translation-libretranslate-base-url"
-              placeholder="https://libretranslate.com"
-              value={value.libretranslate.baseUrl}
-              onChange={(event) =>
-                onChange({
-                  ...value,
-                  libretranslate: {
-                    ...value.libretranslate,
-                    baseUrl: event.target.value,
-                  },
-                })
-              }
-            />
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="settings-translation-libretranslate-api-key">API Key</Label>
-            <Input
-              id="settings-translation-libretranslate-api-key"
-              type="password"
-              autoComplete="off"
-              value={value.libretranslate.apiKey}
-              onChange={(event) =>
-                onChange({
-                  ...value,
-                  libretranslate: {
-                    ...value.libretranslate,
-                    apiKey: event.target.value,
-                  },
-                })
-              }
-            />
-          </div>
-        </div>
-      ) : null}
+      <TranslationProviderFields
+        idPrefix="settings-translation"
+        value={value}
+        onCommit={(translationPatch) => applyPatch({ translation: translationPatch })}
+      />
 
       <div className="flex flex-col gap-2 border-t border-line pt-5">
         <Label htmlFor="settings-translation-glossary">术语表</Label>
-        <textarea
+        <SettingTextarea
           id="settings-translation-glossary"
           rows={4}
           value={value.glossary}
           placeholder="原文 = 译文"
-          onChange={(event) => onChange({ ...value, glossary: event.target.value })}
-          className="min-h-24 w-full resize-y rounded-md border border-line-strong bg-[var(--surface-2)] px-3 py-2 text-[13px] leading-relaxed text-ink transition-[border-color,box-shadow] duration-150 placeholder:text-ink-faint focus-visible:border-primary focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-primary/15"
+          onCommit={(glossary) => applyPatch({ translation: { glossary } })}
         />
         <p className="text-[11.5px] leading-relaxed text-ink-faint">
           每行一条，用于 LLM 翻译与本地语音识别提示。
@@ -292,7 +192,7 @@ export function TranslationSection({ value, onChange, settings }: TranslationSec
             测试翻译
           </Button>
           <span className="text-[11.5px] text-ink-faint">
-            使用当前表单配置（含未保存修改）试译：“{TEST_SENTENCE}”
+            使用当前配置试译：“{TEST_SENTENCE}”
           </span>
         </div>
         {result ? (

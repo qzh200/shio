@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  within,
+  type RenderResult,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -6,15 +13,17 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { PipelineProvider } from "@/features/live/usePipeline";
 import {
   checkUpdate,
+  dataStats,
   exportDiagnostics,
   installUpdate,
+  openLogsDir,
   shortcutStatus,
 } from "@/lib/api/app";
+import { clearHistory } from "@/lib/api/history";
 import { setOverlayPreset, toggleOverlay } from "@/lib/api/overlay";
 import {
   deleteWhisperModel,
   downloadWhisperModel,
-  engineReadiness,
   listWhisperModels,
 } from "@/lib/api/providers";
 import {
@@ -22,28 +31,35 @@ import {
   getPipelineState,
   listAudioDevices,
   openDataDir,
-  startSession,
-  stopSession,
   testAsr,
   testTranslation,
 } from "@/lib/api/session";
-import { getSettings, resetSettings, saveSettings } from "@/lib/api/settings";
+import {
+  clearApiKey,
+  getSettings,
+  patchSettings,
+  resetSettings,
+  resetSettingsSection,
+  secretStatus,
+} from "@/lib/api/settings";
 import type {
   AudioDeviceInfo,
   AudioSourceKind,
-  EngineReadiness,
+  DataStats,
   ModelDownloadPayload,
   PipelineState,
+  SecretStatus,
   Settings,
+  SettingsPatch,
   UpdateProgressPayload,
   WhisperModelStatus,
 } from "@/types";
-import { SettingsPage, type SettingsFocusRequest } from "./SettingsPage";
+import { SETTINGS_SECTION_LABELS, type SettingsSectionId } from "@/lib/navigation";
+import { MODEL_DOWNLOADS_QUERY_KEY, SETTINGS_QUERY_KEY } from "./useSettings";
+import { SettingsPage } from "./SettingsPage";
 
 const eventMocks = vi.hoisted(() => ({
   handlers: {} as {
-    settingsChanged?: (payload: Settings) => void;
-    modelDownload?: (payload: ModelDownloadPayload) => void;
     pipelineState?: (payload: PipelineState) => void;
     updateProgress?: (payload: UpdateProgressPayload) => void;
   },
@@ -56,18 +72,13 @@ const eventMocks = vi.hoisted(() => ({
     pipelineError: vi.fn(),
     audioLevel: vi.fn(),
     updateProgress: vi.fn(),
+    navigate: vi.fn(),
   },
 }));
 
 vi.mock("@/lib/api/events", () => ({
-  onSettingsChanged: vi.fn((cb: (payload: Settings) => void) => {
-    eventMocks.handlers.settingsChanged = cb;
-    return Promise.resolve(eventMocks.unlisten.settingsChanged);
-  }),
-  onModelDownload: vi.fn((cb: (payload: ModelDownloadPayload) => void) => {
-    eventMocks.handlers.modelDownload = cb;
-    return Promise.resolve(eventMocks.unlisten.modelDownload);
-  }),
+  onSettingsChanged: vi.fn(() => Promise.resolve(eventMocks.unlisten.settingsChanged)),
+  onModelDownload: vi.fn(() => Promise.resolve(eventMocks.unlisten.modelDownload)),
   onSubtitle: vi.fn(() => Promise.resolve(eventMocks.unlisten.subtitle)),
   onSubtitleInterim: vi.fn(() => Promise.resolve(eventMocks.unlisten.subtitleInterim)),
   onPipelineState: vi.fn((cb: (payload: PipelineState) => void) => {
@@ -80,19 +91,26 @@ vi.mock("@/lib/api/events", () => ({
     eventMocks.handlers.updateProgress = cb;
     return Promise.resolve(eventMocks.unlisten.updateProgress);
   }),
+  onNavigate: vi.fn(() => Promise.resolve(eventMocks.unlisten.navigate)),
 }));
 
 vi.mock("@/lib/api/app", () => ({
+  UPDATE_INFO_QUERY_KEY: ["update-info"] as const,
   shortcutStatus: vi.fn(),
   checkUpdate: vi.fn(),
   installUpdate: vi.fn(),
   exportDiagnostics: vi.fn(),
+  dataStats: vi.fn(),
+  openLogsDir: vi.fn(),
 }));
 
 vi.mock("@/lib/api/settings", () => ({
   getSettings: vi.fn(),
-  saveSettings: vi.fn(),
+  patchSettings: vi.fn(),
   resetSettings: vi.fn(),
+  resetSettingsSection: vi.fn(),
+  secretStatus: vi.fn(),
+  clearApiKey: vi.fn(),
 }));
 
 vi.mock("@/lib/api/session", () => ({
@@ -110,7 +128,6 @@ vi.mock("@/lib/api/providers", () => ({
   listWhisperModels: vi.fn(),
   downloadWhisperModel: vi.fn(),
   deleteWhisperModel: vi.fn(),
-  engineReadiness: vi.fn(),
 }));
 
 vi.mock("@/lib/api/overlay", () => ({
@@ -118,6 +135,10 @@ vi.mock("@/lib/api/overlay", () => ({
   hideOverlay: vi.fn(),
   toggleOverlay: vi.fn(),
   setOverlayPreset: vi.fn(),
+}));
+
+vi.mock("@/lib/api/history", () => ({
+  clearHistory: vi.fn(),
 }));
 
 vi.mock("sonner", () => ({
@@ -145,7 +166,11 @@ const DEFAULT_SETTINGS: Settings = {
     glossary: "",
     deepl: { apiKey: "", pro: false },
     microsoft: { apiKey: "", region: "" },
-    llm: { baseUrl: "http://localhost:11434/v1", apiKey: "", model: "qwen3:4b-instruct-2507-q4_K_M" },
+    llm: {
+      baseUrl: "http://localhost:11434/v1",
+      apiKey: "",
+      model: "qwen3:4b-instruct-2507-q4_K_M",
+    },
     libretranslate: { baseUrl: "https://libretranslate.com", apiKey: "" },
   },
   overlay: {
@@ -214,12 +239,6 @@ const MODELS: WhisperModelStatus[] = [
   },
 ];
 
-const READY_READINESS: EngineReadiness = {
-  asr: { ready: true, detail: "本地 Whisper 模型已就绪" },
-  translation: { ready: true, detail: "Google 翻译（免费端点）" },
-  issues: [],
-};
-
 const IDLE_STATE: PipelineState = {
   running: false,
   sessionId: null,
@@ -234,75 +253,209 @@ const RUNNING_STATE: PipelineState = {
   error: null,
 };
 
-const RUNNING_NOTICE = "会话进行中：悬浮窗外观立即生效，其余设置下次开始会话时生效";
+const RUNNING_NOTICE =
+  "会话进行中：悬浮窗外观、主题与窗口尺寸立即生效，其余设置下次开始会话时生效";
 
-function cloneSettings(): Settings {
-  return JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as Settings;
+const DATA_STATS: DataStats = {
+  dbSizeBytes: 2 * 1024 * 1024,
+  modelSizeBytes: 500 * 1024 * 1024,
+  modelsDownloaded: 2,
+  sessionCount: 5,
+  segmentCount: 120,
+};
+
+function cloneSettings(value: Settings = DEFAULT_SETTINGS): Settings {
+  return JSON.parse(JSON.stringify(value)) as Settings;
 }
 
 function cloneModels(): WhisperModelStatus[] {
   return MODELS.map((model) => ({ ...model }));
 }
 
+function emptySecretStatus(): SecretStatus {
+  return {
+    asrOpenai: false,
+    translationDeepl: false,
+    translationMicrosoft: false,
+    translationLlm: false,
+    translationLibretranslate: false,
+  };
+}
+
+let serverSettings = cloneSettings();
+let secretFlags = emptySecretStatus();
 let queryClient: QueryClient | undefined;
 
-function renderPage(focusSection?: SettingsFocusRequest | null) {
-  queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-  });
-  return render(
-    <QueryClientProvider client={queryClient}>
+function trackSecret(field: keyof SecretStatus, key: string | undefined) {
+  if (key !== undefined && key.trim() !== "") secretFlags[field] = true;
+}
+
+function applyPatch(base: Settings, patch: SettingsPatch): Settings {
+  const next = cloneSettings(base);
+  if (patch.audio) next.audio = { ...next.audio, ...patch.audio };
+  if (patch.asr) {
+    next.asr.provider = patch.asr.provider ?? next.asr.provider;
+    if (patch.asr.openai) {
+      trackSecret("asrOpenai", patch.asr.openai.apiKey);
+      next.asr.openai = { ...next.asr.openai, ...patch.asr.openai, apiKey: "" };
+    }
+    if (patch.asr.local) next.asr.local = { ...next.asr.local, ...patch.asr.local };
+  }
+  if (patch.translation) {
+    next.translation.provider = patch.translation.provider ?? next.translation.provider;
+    next.translation.sourceLanguage =
+      patch.translation.sourceLanguage ?? next.translation.sourceLanguage;
+    next.translation.targetLanguage =
+      patch.translation.targetLanguage ?? next.translation.targetLanguage;
+    next.translation.glossary = patch.translation.glossary ?? next.translation.glossary;
+    if (patch.translation.deepl) {
+      trackSecret("translationDeepl", patch.translation.deepl.apiKey);
+      next.translation.deepl = {
+        ...next.translation.deepl,
+        ...patch.translation.deepl,
+        apiKey: "",
+      };
+    }
+    if (patch.translation.microsoft) {
+      trackSecret("translationMicrosoft", patch.translation.microsoft.apiKey);
+      next.translation.microsoft = {
+        ...next.translation.microsoft,
+        ...patch.translation.microsoft,
+        apiKey: "",
+      };
+    }
+    if (patch.translation.llm) {
+      trackSecret("translationLlm", patch.translation.llm.apiKey);
+      next.translation.llm = { ...next.translation.llm, ...patch.translation.llm, apiKey: "" };
+    }
+    if (patch.translation.libretranslate) {
+      trackSecret("translationLibretranslate", patch.translation.libretranslate.apiKey);
+      next.translation.libretranslate = {
+        ...next.translation.libretranslate,
+        ...patch.translation.libretranslate,
+        apiKey: "",
+      };
+    }
+  }
+  if (patch.overlay) next.overlay = { ...next.overlay, ...patch.overlay };
+  if (patch.general) {
+    const { shortcuts, ...rest } = patch.general;
+    next.general = {
+      ...next.general,
+      ...rest,
+      shortcuts: { ...next.general.shortcuts, ...(shortcuts ?? {}) },
+    };
+  }
+  return next;
+}
+
+function resetSectionState(base: Settings, section: string): Settings {
+  const defaults = cloneSettings();
+  const next = cloneSettings(base);
+  switch (section) {
+    case "audio":
+      next.audio = defaults.audio;
+      break;
+    case "asr":
+      next.asr = defaults.asr;
+      secretFlags.asrOpenai = false;
+      break;
+    case "translation":
+      next.translation = defaults.translation;
+      secretFlags.translationDeepl = false;
+      secretFlags.translationMicrosoft = false;
+      secretFlags.translationLlm = false;
+      secretFlags.translationLibretranslate = false;
+      break;
+    case "overlay":
+      next.overlay = defaults.overlay;
+      break;
+    case "appearance":
+      next.general = {
+        ...next.general,
+        theme: defaults.general.theme,
+        closeBehavior: defaults.general.closeBehavior,
+        launchAtLogin: defaults.general.launchAtLogin,
+        mainWindowWidth: defaults.general.mainWindowWidth,
+        mainWindowHeight: defaults.general.mainWindowHeight,
+      };
+      break;
+    case "shortcuts":
+      next.general = { ...next.general, shortcuts: defaults.general.shortcuts };
+      break;
+    default:
+      break;
+  }
+  return next;
+}
+
+function settingsTree(section: SettingsSectionId) {
+  return (
+    <QueryClientProvider client={queryClient!}>
       <TooltipProvider>
         <PipelineProvider>
-          <SettingsPage focusSection={focusSection} />
+          <SettingsPage section={section} />
         </PipelineProvider>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
 }
 
-async function renderReady(focusSection?: SettingsFocusRequest | null) {
-  const view = renderPage(focusSection);
-  await waitFor(() => {
-    expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
+function renderPage(section: SettingsSectionId = "audio") {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
+  return render(settingsTree(section));
+}
+
+function rerenderPage(view: RenderResult, section: SettingsSectionId) {
+  view.rerender(settingsTree(section));
+}
+
+async function renderReady(section: SettingsSectionId = "audio") {
+  const view = renderPage(section);
+  await waitFor(() =>
+    expect(
+      screen.getByRole("region", { name: SETTINGS_SECTION_LABELS[section] }),
+    ).toBeInTheDocument(),
+  );
   await waitFor(() => {
-    expect(screen.getByRole("combobox", { name: "输入设备" })).toBeEnabled();
-  });
-  await waitFor(() => {
-    expect(screen.getByRole("listitem", { name: "Base · 142 MB" })).toBeInTheDocument();
-  });
-  await waitFor(() => {
-    expect(eventMocks.handlers.settingsChanged).toBeTypeOf("function");
-    expect(eventMocks.handlers.modelDownload).toBeTypeOf("function");
     expect(eventMocks.handlers.pipelineState).toBeTypeOf("function");
-    expect(eventMocks.handlers.updateProgress).toBeTypeOf("function");
   });
   return view;
 }
 
-function translationRegion() {
-  return screen.getByRole("region", { name: "翻译服务" });
-}
 
 beforeEach(() => {
-  eventMocks.handlers.settingsChanged = undefined;
-  eventMocks.handlers.modelDownload = undefined;
+  serverSettings = cloneSettings();
+  secretFlags = emptySecretStatus();
   eventMocks.handlers.pipelineState = undefined;
   eventMocks.handlers.updateProgress = undefined;
   for (const fn of Object.values(eventMocks.unlisten)) fn.mockClear();
 
-  vi.mocked(getSettings).mockReset().mockResolvedValue(cloneSettings());
-  vi.mocked(saveSettings)
-    .mockReset()
-    .mockImplementation(async (next) => next);
-  vi.mocked(resetSettings).mockReset().mockResolvedValue(cloneSettings());
+  vi.mocked(getSettings).mockReset().mockImplementation(async () => cloneSettings(serverSettings));
+  vi.mocked(patchSettings).mockReset().mockImplementation(async (patch) => {
+    serverSettings = applyPatch(serverSettings, patch);
+    return cloneSettings(serverSettings);
+  });
+  vi.mocked(resetSettings).mockReset().mockImplementation(async () => {
+    serverSettings = cloneSettings();
+    secretFlags = emptySecretStatus();
+    return cloneSettings(serverSettings);
+  });
+  vi.mocked(resetSettingsSection).mockReset().mockImplementation(async (section) => {
+    serverSettings = resetSectionState(serverSettings, section);
+    return cloneSettings(serverSettings);
+  });
+  vi.mocked(secretStatus).mockReset().mockImplementation(async () => ({ ...secretFlags }));
+  vi.mocked(clearApiKey).mockReset().mockImplementation(async (field) => {
+    secretFlags[field] = false;
+    return cloneSettings(serverSettings);
+  });
   vi.mocked(listAudioDevices)
     .mockReset()
     .mockImplementation(async (kind) => DEVICES[kind]);
   vi.mocked(getPipelineState).mockReset().mockResolvedValue(IDLE_STATE);
-  vi.mocked(startSession).mockReset().mockResolvedValue(RUNNING_STATE);
-  vi.mocked(stopSession).mockReset().mockResolvedValue(IDLE_STATE);
   vi.mocked(testAsr)
     .mockReset()
     .mockResolvedValue({ text: "hello world", detectedLanguage: "en" });
@@ -312,16 +465,16 @@ beforeEach(() => {
   vi.mocked(appInfo)
     .mockReset()
     .mockResolvedValue({ version: "0.1.0", dataDir: "C:\\Users\\demo\\.shio" });
+  vi.mocked(openDataDir).mockReset().mockResolvedValue(undefined);
+  vi.mocked(openLogsDir).mockReset().mockResolvedValue(undefined);
   vi.mocked(listWhisperModels).mockReset().mockResolvedValue(cloneModels());
   vi.mocked(downloadWhisperModel)
     .mockReset()
     .mockResolvedValue("C:\\Users\\demo\\.shio\\models\\ggml-base.bin");
   vi.mocked(deleteWhisperModel).mockReset().mockResolvedValue(undefined);
-  vi.mocked(engineReadiness).mockReset().mockResolvedValue({ ...READY_READINESS });
-  vi.mocked(openDataDir).mockReset().mockResolvedValue(undefined);
   vi.mocked(toggleOverlay).mockReset().mockResolvedValue(undefined);
   vi.mocked(setOverlayPreset).mockReset().mockImplementation(async (preset) => {
-    const next = cloneSettings();
+    const next = cloneSettings(serverSettings);
     if (preset === "top-center") {
       next.overlay.x = 580;
       next.overlay.y = 24;
@@ -332,7 +485,8 @@ beforeEach(() => {
       next.overlay.x = 1136;
       next.overlay.y = 24;
     }
-    return next;
+    serverSettings = next;
+    return cloneSettings(serverSettings);
   });
   vi.mocked(shortcutStatus).mockReset().mockResolvedValue([]);
   vi.mocked(checkUpdate).mockReset().mockResolvedValue(null);
@@ -340,6 +494,8 @@ beforeEach(() => {
   vi.mocked(exportDiagnostics)
     .mockReset()
     .mockResolvedValue("C:\\Users\\demo\\.shio\\shio-diagnostics.txt");
+  vi.mocked(dataStats).mockReset().mockResolvedValue({ ...DATA_STATS });
+  vi.mocked(clearHistory).mockReset().mockResolvedValue(undefined);
 
   vi.mocked(toast.error).mockReset();
   vi.mocked(toast.success).mockReset();
@@ -351,105 +507,47 @@ afterEach(() => {
   queryClient = undefined;
 });
 
-test("renders google provider by default without api key field", async () => {
-  await renderReady();
-  const translation = translationRegion();
+test("renders only the requested section without nav, save or dirty controls", async () => {
+  const view = await renderReady("audio");
 
-  expect(within(translation).getByRole("combobox", { name: "翻译服务" })).toHaveTextContent(
-    "Google 翻译",
-  );
-  expect(within(translation).getByRole("combobox", { name: "源语言" })).toHaveTextContent(
-    "自动检测",
-  );
-  expect(within(translation).getByRole("combobox", { name: "目标语言" })).toHaveTextContent(
-    "简体中文",
-  );
-  expect(within(translation).queryByLabelText("API Key")).not.toBeInTheDocument();
-  expect(screen.queryByText(RUNNING_NOTICE)).not.toBeInTheDocument();
+  expect(screen.queryByRole("navigation", { name: "设置分区" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "保存设置" })).not.toBeInTheDocument();
+  expect(screen.queryByText("未保存的更改")).not.toBeInTheDocument();
+
+  expect(screen.getByRole("region", { name: "音频" })).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "翻译服务" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "恢复本节默认" })).toBeInTheDocument();
+
+  rerenderPage(view, "translation");
+  expect(await screen.findByRole("region", { name: "翻译服务" })).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "音频" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "恢复本节默认" })).toBeInTheDocument();
+
+  rerenderPage(view, "about");
+  expect(await screen.findByRole("region", { name: "关于与数据" })).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "翻译服务" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "恢复本节默认" })).not.toBeInTheDocument();
 });
 
-test("switching translation provider reveals its fields", async () => {
-  await renderReady();
+test("shows settings load error with retry", async () => {
+  vi.mocked(getSettings).mockRejectedValueOnce({ kind: "io", message: "读取设置文件失败" });
+  renderPage();
+
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("读取设置文件失败");
+  expect(screen.queryByRole("navigation", { name: "设置分区" })).not.toBeInTheDocument();
+
   const user = userEvent.setup();
-
-  await user.click(within(translationRegion()).getByRole("combobox", { name: "翻译服务" }));
-  await user.click(await screen.findByRole("option", { name: "DeepL" }));
-
-  expect(within(translationRegion()).getByLabelText("DeepL API Key")).toBeInTheDocument();
-  expect(within(translationRegion()).getByRole("switch", { name: "使用 DeepL Pro" })).toBeInTheDocument();
-  expect(within(translationRegion()).queryByLabelText("API Key")).not.toBeInTheDocument();
-
-  await user.click(within(translationRegion()).getByRole("combobox", { name: "翻译服务" }));
-  await user.click(await screen.findByRole("option", { name: "Microsoft Translator" }));
-  expect(within(translationRegion()).getByLabelText("API Key")).toBeInTheDocument();
-  expect(within(translationRegion()).getByLabelText("区域")).toBeInTheDocument();
-  expect(within(translationRegion()).queryByLabelText("DeepL API Key")).not.toBeInTheDocument();
-
-  await user.click(within(translationRegion()).getByRole("combobox", { name: "翻译服务" }));
-  await user.click(await screen.findByRole("option", { name: "LLM (OpenAI 兼容)" }));
-  expect(within(translationRegion()).getByLabelText("Base URL")).toBeInTheDocument();
-  expect(within(translationRegion()).getByLabelText("模型")).toBeInTheDocument();
-  expect(within(translationRegion()).getByLabelText("API Key")).toBeInTheDocument();
-
-  await user.click(within(translationRegion()).getByRole("combobox", { name: "翻译服务" }));
-  await user.click(await screen.findByRole("option", { name: "LibreTranslate" }));
-  expect(within(translationRegion()).getByLabelText("Base URL")).toBeInTheDocument();
-  expect(within(translationRegion()).getByLabelText("API Key")).toBeInTheDocument();
-  expect(within(translationRegion()).queryByLabelText("模型")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "重试" }));
+  await waitFor(() => expect(getSettings).toHaveBeenCalledTimes(2));
+  expect(await screen.findByRole("region", { name: "音频" })).toBeInTheDocument();
 });
 
-test("save sends updated provider and target language", async () => {
-  await renderReady();
-  const user = userEvent.setup();
-
-  await user.click(within(translationRegion()).getByRole("combobox", { name: "目标语言" }));
-  await user.click(await screen.findByRole("option", { name: "日本語" }));
-
-  await user.click(within(translationRegion()).getByRole("combobox", { name: "翻译服务" }));
-  await user.click(await screen.findByRole("option", { name: "DeepL" }));
-
-  await user.click(screen.getByRole("button", { name: "保存设置" }));
-
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  const next = vi.mocked(saveSettings).mock.calls[0][0];
-  expect(next.translation.provider).toBe("deepl");
-  expect(next.translation.targetLanguage).toBe("ja");
-  expect(next.translation.sourceLanguage).toBe("auto");
-  expect(next.audio).toEqual(DEFAULT_SETTINGS.audio);
-  await waitFor(() =>
-    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("设置已保存")),
-  );
-});
-
-test("save button is disabled while clean and re-disables after saving", async () => {
-  await renderReady();
-  const user = userEvent.setup();
-  const saveButton = () => screen.getByRole("button", { name: "保存设置" });
-  const nav = screen.getByRole("navigation", { name: "设置分区" });
-  const generalNav = within(nav).getByRole("button", { name: "通用" });
-  const translationNav = within(nav).getByRole("button", { name: "翻译服务" });
-
-  expect(saveButton()).toBeDisabled();
-  expect(generalNav).not.toHaveAttribute("data-dirty", "true");
-
-  const themeGroup = screen.getByRole("group", { name: "外观主题" });
-  await user.click(within(themeGroup).getByRole("button", { name: "深色" }));
-  expect(saveButton()).toBeEnabled();
-  expect(generalNav).toHaveAttribute("data-dirty", "true");
-  expect(translationNav).not.toHaveAttribute("data-dirty", "true");
-
-  await user.click(saveButton());
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  await waitFor(() => expect(saveButton()).toBeDisabled());
-  expect(generalNav).not.toHaveAttribute("data-dirty", "true");
-});
-
-test("shows notice when session is running and follows pipeline-state events", async () => {
+test("running notice follows pipeline state events", async () => {
   vi.mocked(getPipelineState).mockResolvedValue(RUNNING_STATE);
   await renderReady();
 
-  await waitFor(() => expect(screen.getByText(RUNNING_NOTICE)).toBeInTheDocument());
-  // 初始状态由共享 PipelineProvider 同步一次，SettingsPage 不再额外调用 pipeline_state。
+  expect(await screen.findByText(RUNNING_NOTICE)).toBeInTheDocument();
   expect(getPipelineState).toHaveBeenCalledTimes(1);
 
   await act(async () => {
@@ -463,212 +561,142 @@ test("shows notice when session is running and follows pipeline-state events", a
   expect(screen.getByText(RUNNING_NOTICE)).toBeInTheDocument();
 });
 
-test("renders settings when initial pipeline_state sync fails", async () => {
-  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-  vi.mocked(getPipelineState).mockRejectedValueOnce({ kind: "io", message: "状态读取失败" });
-  try {
-    await renderReady();
-
-    expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
-    expect(screen.queryByText(RUNNING_NOTICE)).not.toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(getPipelineState).toHaveBeenCalledTimes(1);
-    expect(consoleError).toHaveBeenCalled();
-  } finally {
-    consoleError.mockRestore();
-  }
-});
-
-test("save validation error surfaces message", async () => {
+test("audio source, device and VAD numeric input auto-save patches", async () => {
   await renderReady();
-  vi.mocked(saveSettings).mockRejectedValueOnce({
-    kind: "validation",
-    message: "不透明度必须在 0.2 到 1.0 之间",
-  });
   const user = userEvent.setup();
+  const region = () => screen.getByRole("region", { name: "音频" });
 
-  const themeGroup = screen.getByRole("group", { name: "外观主题" });
-  await user.click(within(themeGroup).getByRole("button", { name: "深色" }));
-  await user.click(screen.getByRole("button", { name: "保存设置" }));
-
+  const sourceGroup = within(region()).getByRole("group", { name: "音频来源" });
+  await user.click(within(sourceGroup).getByRole("button", { name: "麦克风" }));
   await waitFor(() =>
-    expect(toast.error).toHaveBeenCalledWith(
-      expect.stringContaining("不透明度必须在 0.2 到 1.0 之间"),
-    ),
-  );
-  const alert = await screen.findByRole("alert");
-  expect(alert).toHaveTextContent("不透明度必须在 0.2 到 1.0 之间");
-  expect(screen.getByRole("button", { name: "保存设置" })).toBeEnabled();
-});
-
-test("test translation button shows result", async () => {
-  await renderReady();
-  const user = userEvent.setup();
-  const glossary = within(translationRegion()).getByLabelText("术语表");
-  await user.type(glossary, "Hello = 你好");
-  vi.mocked(testTranslation).mockResolvedValueOnce({ text: "你好世界", detectedSource: "en" });
-
-  await user.click(screen.getByRole("button", { name: "测试翻译" }));
-
-  await waitFor(() => expect(testTranslation).toHaveBeenCalledTimes(1));
-  const [text, passed] = vi.mocked(testTranslation).mock.calls[0];
-  expect(text).toBe("Hello, how are you?");
-  expect(passed?.translation.glossary).toBe("Hello = 你好");
-  expect(passed?.translation.provider).toBe("google");
-  expect(await screen.findByText("你好世界")).toBeInTheDocument();
-});
-
-test("test translation failure shows toast and inline error", async () => {
-  await renderReady();
-  vi.mocked(testTranslation).mockRejectedValueOnce({
-    kind: "provider",
-    message: "deepl: HTTP 403",
-  });
-  const user = userEvent.setup();
-
-  await user.click(screen.getByRole("button", { name: "测试翻译" }));
-
-  await waitFor(() =>
-    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("deepl: HTTP 403")),
-  );
-  expect(await screen.findByText(/deepl: HTTP 403/)).toBeInTheDocument();
-});
-
-test("reset defaults confirms in dialog before calling resetSettings", async () => {
-  await renderReady();
-  await waitFor(() => expect(shortcutStatus).toHaveBeenCalledTimes(1));
-  const user = userEvent.setup();
-
-  const themeGroup = screen.getByRole("group", { name: "外观主题" });
-  await user.click(within(themeGroup).getByRole("button", { name: "深色" }));
-  expect(within(themeGroup).getByRole("button", { name: "深色" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-
-  await user.click(screen.getByRole("button", { name: "恢复默认" }));
-  const dialog = await screen.findByRole("dialog");
-  expect(within(dialog).getByText("恢复默认设置")).toBeInTheDocument();
-  expect(within(dialog).getByText(/API 密钥/)).toBeInTheDocument();
-  expect(within(dialog).getByText(/模型路径/)).toBeInTheDocument();
-  expect(within(dialog).getByText(/悬浮窗位置/)).toBeInTheDocument();
-  expect(within(dialog).getByText(/快捷键/)).toBeInTheDocument();
-  expect(resetSettings).not.toHaveBeenCalled();
-
-  await user.click(within(dialog).getByRole("button", { name: "取消" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  expect(resetSettings).not.toHaveBeenCalled();
-
-  await user.click(screen.getByRole("button", { name: "恢复默认" }));
-  const confirmDialog = await screen.findByRole("dialog");
-  await user.click(within(confirmDialog).getByRole("button", { name: "确认恢复" }));
-
-  await waitFor(() => expect(resetSettings).toHaveBeenCalledTimes(1));
-  await waitFor(() =>
-    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("恢复默认")),
-  );
-  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  await waitFor(() => expect(shortcutStatus).toHaveBeenCalledTimes(2));
-  expect(
-    within(screen.getByRole("group", { name: "外观主题" })).getByRole("button", {
-      name: "跟随系统",
+    expect(patchSettings).toHaveBeenCalledWith({
+      audio: { source: "microphone", deviceId: null },
     }),
-  ).toHaveAttribute("aria-pressed", "true");
-
-  expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
-});
-
-test("shows error state with retry when settings fail to load", async () => {
-  vi.mocked(getSettings).mockRejectedValueOnce({ kind: "io", message: "读取设置文件失败" });
-  renderPage();
-
-  const alert = await screen.findByRole("alert");
-  expect(alert).toHaveTextContent("读取设置文件失败");
-  expect(screen.queryByRole("button", { name: "保存设置" })).not.toBeInTheDocument();
-
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "重试" }));
-
-  await waitFor(() => expect(getSettings).toHaveBeenCalledTimes(2));
-  expect(await screen.findByRole("button", { name: "保存设置" })).toBeDisabled();
-});
-
-test("external settings-changed event updates draft", async () => {
-  await renderReady();
-  const next = cloneSettings();
-  next.general.theme = "dark";
-
-  await act(async () => {
-    eventMocks.handlers.settingsChanged?.(next);
-  });
-
-  const themeGroup = screen.getByRole("group", { name: "外观主题" });
+  );
+  await waitFor(() => expect(listAudioDevices).toHaveBeenCalledWith("microphone"));
   await waitFor(() =>
-    expect(within(themeGroup).getByRole("button", { name: "深色" })).toHaveAttribute(
+    expect(within(sourceGroup).getByRole("button", { name: "麦克风" })).toHaveAttribute(
       "aria-pressed",
       "true",
     ),
   );
 
-  expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
-  expect(screen.queryByText("未保存的更改")).not.toBeInTheDocument();
+  const device = within(region()).getByRole("combobox", { name: "输入设备" });
+  await waitFor(() => expect(device).toBeEnabled());
+  await user.click(device);
+  await user.click(await screen.findByRole("option", { name: /麦克风阵列/ }));
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledWith({ audio: { deviceId: "mic-1" } }));
+
+  const silence = within(region()).getByRole("spinbutton", { name: "静音结束时长" });
+  await user.clear(silence);
+  await user.type(silence, "900");
+  await user.tab();
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledWith({ audio: { silenceMs: 900 } }));
+
+  const threshold = within(region()).getByRole("spinbutton", { name: "语音检测阈值" });
+  await user.clear(threshold);
+  await user.type(threshold, "0.55");
+  await user.tab();
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledWith({ audio: { threshold: 0.2 } }));
+  expect(threshold).toHaveValue(0.2);
 });
 
-test("external main-window resize updates draft sizes without losing other unsaved edits", async () => {
-  await renderReady();
-  const user = userEvent.setup();
-  const themeGroup = screen.getByRole("group", { name: "外观主题" });
-  await user.click(within(themeGroup).getByRole("button", { name: "深色" }));
-
-  const next = cloneSettings();
-  next.general.mainWindowWidth = 1200;
-  next.general.mainWindowHeight = 760;
-
-  await act(async () => {
-    eventMocks.handlers.settingsChanged?.(next);
-  });
-
-  expect(within(themeGroup).getByRole("button", { name: "深色" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
+test("asr provider, download source and model selection auto-save with ModelManager", async () => {
+  vi.mocked(listWhisperModels).mockResolvedValue(
+    cloneModels().map((model) => (model.id === "base" ? { ...model, downloaded: true } : model)),
   );
-  const width = screen.getByRole("slider", { name: "主窗口宽度" });
-  const height = screen.getByRole("slider", { name: "主窗口高度" });
-  expect(width).toHaveAttribute("aria-valuenow", "1200");
-  expect(height).toHaveAttribute("aria-valuenow", "760");
-  expect(queryClient!.getQueryData<Settings>(["settings"])?.general.mainWindowWidth).toBe(1200);
+  await renderReady("asr");
+  const user = userEvent.setup();
+  const region = screen.getByRole("region", { name: "语音识别" });
 
-  await user.click(screen.getByRole("button", { name: "保存设置" }));
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  const saved = vi.mocked(saveSettings).mock.calls[0][0];
-  expect(saved.general.theme).toBe("dark");
-  expect(saved.general.mainWindowWidth).toBe(1200);
-  expect(saved.general.mainWindowHeight).toBe(760);
+  await screen.findByRole("listitem", { name: "Base · 142 MB" });
+  const sourceGroup = within(region).getByRole("group", { name: "模型下载源" });
+  await user.click(within(sourceGroup).getByRole("button", { name: "国内镜像 hf-mirror" }));
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({
+      asr: { local: { downloadSource: "mirror" } },
+    }),
+  );
+
+  await user.click(screen.getByRole("button", { name: "设为当前 Base · 142 MB" }));
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({
+      asr: { local: { modelPath: "C:\\Users\\demo\\.shio\\models\\ggml-base.bin" } },
+    }),
+  );
+  await waitFor(() =>
+    expect(within(region).getByLabelText("当前模型路径")).toHaveValue(
+      "C:\\Users\\demo\\.shio\\models\\ggml-base.bin",
+    ),
+  );
+
+  const providerGroup = within(region).getByRole("group", { name: "识别后端" });
+  await user.click(within(providerGroup).getByRole("button", { name: "OpenAI 兼容" }));
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledWith({ asr: { provider: "openai" } }));
+  expect(await within(region).findByLabelText("Base URL")).toBeInTheDocument();
+  expect(within(region).getByLabelText("API Key")).toBeInTheDocument();
+  expect(within(region).getByLabelText("模型")).toBeInTheDocument();
 });
 
-test("external main-window resize keeps locally edited size sliders", async () => {
-  await renderReady();
+test("asr secret field commits new key, shows configured state, clears key, and tests merged settings", async () => {
+  await renderReady("asr");
   const user = userEvent.setup();
-  const width = screen.getByRole("slider", { name: "主窗口宽度" });
-  const height = screen.getByRole("slider", { name: "主窗口高度" });
-  width.focus();
-  await user.keyboard("{ArrowRight}");
+  const region = screen.getByRole("region", { name: "语音识别" });
+  const providerGroup = within(region).getByRole("group", { name: "识别后端" });
+  await user.click(within(providerGroup).getByRole("button", { name: "OpenAI 兼容" }));
+  await within(region).findByLabelText("API Key");
+  await waitFor(() => expect(within(region).getByText("未配置")).toBeInTheDocument());
 
-  const next = cloneSettings();
-  next.general.mainWindowWidth = 1200;
-  next.general.mainWindowHeight = 760;
+  const baseUrl = within(region).getByLabelText("Base URL");
+  await user.clear(baseUrl);
+  await user.type(baseUrl, "https://asr.example.test/v1");
+  await user.tab();
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({
+      asr: { openai: { baseUrl: "https://asr.example.test/v1" } },
+    }),
+  );
 
-  await act(async () => {
-    eventMocks.handlers.settingsChanged?.(next);
-  });
+  const apiKey = within(region).getByLabelText("API Key");
+  await user.type(apiKey, "sk-secret");
+  await user.keyboard("{Enter}");
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({ asr: { openai: { apiKey: "sk-secret" } } }),
+  );
+  await waitFor(() => expect(apiKey).toHaveValue(""));
+  await waitFor(() => expect(within(region).getByText("已保存")).toBeInTheDocument());
 
-  expect(width).toHaveAttribute("aria-valuenow", "1000");
-  expect(height).toHaveAttribute("aria-valuenow", "680");
+  vi.mocked(testAsr).mockResolvedValueOnce({ text: "merged result", detectedLanguage: "en" });
+  await user.click(screen.getByRole("button", { name: "测试识别" }));
+  await waitFor(() => expect(testAsr).toHaveBeenCalledTimes(1));
+  const passed = vi.mocked(testAsr).mock.calls[0][0];
+  expect(passed?.asr.openai.baseUrl).toBe("https://asr.example.test/v1");
+  expect(passed?.asr.openai.apiKey).toBe("");
+  expect(await within(region).findByText("merged result")).toBeInTheDocument();
+
+  await user.click(within(region).getByRole("button", { name: "清除" }));
+  await waitFor(() => expect(clearApiKey).toHaveBeenCalledWith("asrOpenai"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已清除 API Key"));
+  await waitFor(() => expect(within(region).getByText("未配置")).toBeInTheDocument());
+
+  await user.click(within(providerGroup).getByRole("button", { name: "本地 Whisper" }));
+  expect(within(region).queryByText("merged result")).not.toBeInTheDocument();
 });
 
-test("downloads whisper model with progress, refreshes list and toasts", async () => {
-  await renderReady();
+test("model download uses current source, reads progress from cache, disables duplicates and survives navigation", async () => {
+  const view = await renderReady("asr");
   const user = userEvent.setup();
+  const region = screen.getByRole("region", { name: "语音识别" });
+  await screen.findByRole("listitem", { name: "Base · 142 MB" });
+
+  const sourceGroup = within(region).getByRole("group", { name: "模型下载源" });
+  await user.click(within(sourceGroup).getByRole("button", { name: "国内镜像 hf-mirror" }));
+  await waitFor(() =>
+    expect(within(sourceGroup).getByRole("button", { name: "国内镜像 hf-mirror" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    ),
+  );
 
   let resolveDownload!: (path: string) => void;
   vi.mocked(downloadWhisperModel).mockReturnValueOnce(
@@ -677,403 +705,325 @@ test("downloads whisper model with progress, refreshes list and toasts", async (
     }),
   );
 
-  const tinyRow = screen.getByRole("listitem", { name: "Tiny · 75 MB" });
-  expect(within(tinyRow).getByText("已下载", { exact: true })).toBeInTheDocument();
-  expect(within(tinyRow).queryByRole("button", { name: /下载/ })).not.toBeInTheDocument();
-
-  const downloadButton = screen.getByRole("button", { name: "下载 Base · 142 MB" });
-  await user.click(downloadButton);
-
-  await waitFor(() => expect(downloadWhisperModel).toHaveBeenCalledWith("base"));
+  await user.click(screen.getByRole("button", { name: "下载 Base · 142 MB" }));
+  await waitFor(() =>
+    expect(downloadWhisperModel).toHaveBeenCalledWith("base", "mirror"),
+  );
   expect(screen.getByRole("button", { name: "下载 Small · 466 MB" })).toBeDisabled();
 
   await act(async () => {
-    eventMocks.handlers.modelDownload?.({
-      name: "base",
-      downloaded: 50 * 1024 * 1024,
-      total: 142 * 1024 * 1024,
-      done: false,
+    queryClient!.setQueryData<Record<string, ModelDownloadPayload>>(MODEL_DOWNLOADS_QUERY_KEY, {
+      base: { name: "base", downloaded: 50 * 1024 * 1024, total: 142 * 1024 * 1024, done: false },
     });
   });
 
-  const progress = screen.getByRole("progressbar", { name: "Base · 142 MB 下载进度" });
-  expect(progress).toHaveAttribute("aria-valuenow", "35");
+  const progress = await screen.findByRole("progressbar", { name: "Base · 142 MB 下载进度" });
+  await waitFor(() => expect(progress).toHaveAttribute("aria-valuenow", "35"));
+  expect(screen.getByText("该模型正在下载中")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "下载 Small · 466 MB" })).toBeDisabled();
+
+  // 切换分区后再回来，进度仍来自查询缓存。
+  rerenderPage(view, "audio");
+  expect(await screen.findByRole("region", { name: "音频" })).toBeInTheDocument();
+  rerenderPage(view, "asr");
+  expect(await screen.findByRole("region", { name: "语音识别" })).toBeInTheDocument();
+  expect(screen.getByRole("progressbar", { name: "Base · 142 MB 下载进度" })).toHaveAttribute(
+    "aria-valuenow",
+    "35",
+  );
+  expect(screen.getByRole("button", { name: "下载 Small · 466 MB" })).toBeDisabled();
 
   vi.mocked(listWhisperModels).mockResolvedValue(
-    cloneModels().map((model) =>
-      model.id === "base"
-        ? { ...model, downloaded: true, sizeBytes: 142 * 1024 * 1024 }
-        : model,
-    ),
+    cloneModels().map((model) => (model.id === "base" ? { ...model, downloaded: true } : model)),
   );
   await act(async () => {
     resolveDownload("C:\\Users\\demo\\.shio\\models\\ggml-base.bin");
   });
-
-  await waitFor(() => expect(listWhisperModels).toHaveBeenCalledTimes(2));
   await waitFor(() =>
     expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("Base · 142 MB")),
   );
-  await waitFor(() => {
-    const updatedRow = screen.getByRole("listitem", { name: "Base · 142 MB" });
-    expect(within(updatedRow).queryByRole("button", { name: /下载/ })).not.toBeInTheDocument();
-  });
-  expect(screen.getByRole("button", { name: "下载 Small · 466 MB" })).toBeEnabled();
+  await waitFor(() =>
+    expect(
+      queryClient!.getQueryData<Record<string, ModelDownloadPayload>>(MODEL_DOWNLOADS_QUERY_KEY),
+    ).toEqual({}),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "下载 Small · 466 MB" })).toBeEnabled(),
+  );
 });
 
-test("download failure shows toast and re-enables download", async () => {
-  await renderReady();
+test("download failure shows toast and re-enables download; delete model confirms", async () => {
   vi.mocked(downloadWhisperModel).mockRejectedValueOnce({
     kind: "provider",
     message: "whisper_download: HTTP 503",
   });
+  await renderReady("asr");
   const user = userEvent.setup();
+  await screen.findByRole("listitem", { name: "Base · 142 MB" });
 
   await user.click(screen.getByRole("button", { name: "下载 Base · 142 MB" }));
-
   await waitFor(() =>
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("whisper_download: HTTP 503")),
   );
   expect(screen.getByRole("button", { name: "下载 Base · 142 MB" })).toBeEnabled();
+
+  await user.click(screen.getByRole("button", { name: "删除 Tiny · 75 MB" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("删除模型")).toBeInTheDocument();
+  await user.click(within(dialog).getByRole("button", { name: "确认删除" }));
+  await waitFor(() => expect(deleteWhisperModel).toHaveBeenCalledWith("tiny"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 });
 
-test("overlay toggle button calls toggleOverlay", async () => {
-  await renderReady();
+test("translation provider, target language, glossary and test translation auto-save", async () => {
+  await renderReady("translation");
   const user = userEvent.setup();
+  const region = screen.getByRole("region", { name: "翻译服务" });
 
-  await user.click(screen.getByRole("button", { name: "显示/隐藏悬浮窗" }));
+  expect(within(region).getByRole("combobox", { name: "翻译服务" })).toHaveTextContent(
+    "Google 翻译",
+  );
+  expect(within(region).queryByLabelText("API Key")).not.toBeInTheDocument();
 
+  await user.click(within(region).getByRole("combobox", { name: "目标语言" }));
+  await user.click(await screen.findByRole("option", { name: "日本語" }));
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({ translation: { targetLanguage: "ja" } }),
+  );
+
+  await user.click(within(region).getByRole("combobox", { name: "翻译服务" }));
+  await user.click(await screen.findByRole("option", { name: "DeepL" }));
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({ translation: { provider: "deepl" } }),
+  );
+  expect(await within(region).findByLabelText("DeepL API Key")).toBeInTheDocument();
+  expect(within(region).getByRole("switch", { name: "使用 DeepL Pro" })).toBeInTheDocument();
+  expect(within(region).queryByText(/DeepL 不支持当前目标语言/)).not.toBeInTheDocument();
+
+  await user.click(within(region).getByRole("combobox", { name: "目标语言" }));
+  await user.click(await screen.findByRole("option", { name: "ไทย" }));
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledWith({ translation: { targetLanguage: "th" } }));
+  expect(await within(region).findByText(/DeepL 不支持当前目标语言/)).toBeInTheDocument();
+
+  const key = within(region).getByLabelText("DeepL API Key");
+  await user.type(key, "deepl-secret");
+  await user.keyboard("{Enter}");
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({
+      translation: { deepl: { apiKey: "deepl-secret" } },
+    }),
+  );
+  await waitFor(() => expect(key).toHaveValue(""));
+  await waitFor(() => expect(within(region).getByText("已保存")).toBeInTheDocument());
+
+  const glossary = within(region).getByLabelText("术语表");
+  await user.type(glossary, "Hello = 你好");
+  vi.mocked(testTranslation).mockResolvedValueOnce({ text: "你好世界", detectedSource: "en" });
+  await user.click(screen.getByRole("button", { name: "测试翻译" }));
+  await waitFor(() => expect(testTranslation).toHaveBeenCalledTimes(1));
+  const [text, passed] = vi.mocked(testTranslation).mock.calls[0];
+  expect(text).toBe("Hello, how are you?");
+  expect(passed?.translation.glossary).toBe("Hello = 你好");
+  expect(passed?.translation.provider).toBe("deepl");
+  expect(passed?.translation.targetLanguage).toBe("th");
+  expect(await within(region).findByText("你好世界")).toBeInTheDocument();
+
+  await user.click(within(region).getByRole("combobox", { name: "翻译服务" }));
+  await user.click(await screen.findByRole("option", { name: "Google 翻译" }));
+  await waitFor(() =>
+    expect(within(region).queryByText("你好世界")).not.toBeInTheDocument(),
+  );
+
+  vi.mocked(testTranslation).mockRejectedValueOnce({ kind: "provider", message: "deepl: HTTP 403" });
+  await user.click(screen.getByRole("button", { name: "测试翻译" }));
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("deepl: HTTP 403")),
+  );
+  expect(await within(region).findByText(/deepl: HTTP 403/)).toBeInTheDocument();
+});
+
+test("overlay numeric input, sliders, contrast, switches, presets and toggle auto-save", async () => {
+  await renderReady("overlay");
+  const user = userEvent.setup();
+  const region = screen.getByRole("region", { name: "悬浮窗" });
+
+  const width = within(region).getByRole("spinbutton", { name: "宽度" });
+  await user.clear(width);
+  await user.type(width, "900");
+  await user.tab();
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledWith({ overlay: { width: 900 } }));
+  await waitFor(() =>
+    expect(within(region).getByRole("slider", { name: "宽度" })).toHaveAttribute(
+      "aria-valuenow",
+      "900",
+    ),
+  );
+
+  const heightSlider = within(region).getByRole("slider", { name: "高度" });
+  expect(heightSlider).toHaveAttribute("aria-valuenow", "260");
+  heightSlider.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(heightSlider).toHaveAttribute("aria-valuenow", "270");
+  await waitFor(
+    () => expect(patchSettings).toHaveBeenCalledWith({ overlay: { height: 270 } }),
+    { timeout: 1500 },
+  );
+
+  const contrastGroup = within(region).getByRole("group", { name: "对比度" });
+  await user.click(within(contrastGroup).getByRole("button", { name: "高对比" }));
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({ overlay: { contrast: "high" } }),
+  );
+
+  const showOriginal = within(region).getByRole("switch", { name: "显示原文" });
+  expect(showOriginal).toBeChecked();
+  await user.click(showOriginal);
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({ overlay: { showOriginal: false } }),
+  );
+  await waitFor(() => expect(showOriginal).not.toBeChecked());
+
+  const presetGroup = within(region).getByRole("group", { name: "位置预设" });
+  for (const name of ["顶部居中", "底部居中", "右上角"]) {
+    expect(within(presetGroup).getByRole("button", { name })).toBeEnabled();
+  }
+  await user.click(within(presetGroup).getByRole("button", { name: "顶部居中" }));
+  await waitFor(() => expect(setOverlayPreset).toHaveBeenCalledWith("top-center"));
+  await waitFor(() =>
+    expect(queryClient!.getQueryData<Settings>(SETTINGS_QUERY_KEY)?.overlay.x).toBe(580),
+  );
+
+  await user.click(within(region).getByRole("button", { name: "显示/隐藏悬浮窗" }));
   await waitFor(() => expect(toggleOverlay).toHaveBeenCalledTimes(1));
 });
 
-test("test asr button shows recognized text and passes draft settings", async () => {
-  await renderReady();
+test("appearance theme, main window size external sync, close behavior and launch at login auto-save", async () => {
+  await renderReady("appearance");
   const user = userEvent.setup();
-  const asrRegion = () => screen.getByRole("region", { name: "语音识别" });
-  const sourceGroup = within(asrRegion()).getByRole("group", { name: "模型下载源" });
-  await user.click(within(sourceGroup).getByRole("button", { name: "国内镜像 hf-mirror" }));
-  expect(
-    within(sourceGroup).getByRole("button", { name: "国内镜像 hf-mirror" }),
-  ).toHaveAttribute("aria-pressed", "true");
-  vi.mocked(testAsr).mockResolvedValueOnce({ text: "nice to meet you", detectedLanguage: "en" });
+  const region = screen.getByRole("region", { name: "外观与行为" });
 
-  await user.click(screen.getByRole("button", { name: "测试识别" }));
-
-  await waitFor(() => expect(testAsr).toHaveBeenCalledTimes(1));
-  const passed = vi.mocked(testAsr).mock.calls[0][0];
-  expect(passed?.asr.local.downloadSource).toBe("mirror");
-  expect(passed?.translation.glossary).toBe("");
-  expect(await screen.findByText("nice to meet you")).toBeInTheDocument();
-  await waitFor(() =>
-    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("nice to meet you")),
-  );
-});
-
-test("switching asr provider clears previous test result", async () => {
-  await renderReady();
-  vi.mocked(testAsr)
-    .mockResolvedValueOnce({ text: "nice to meet you", detectedLanguage: "en" })
-    .mockRejectedValueOnce({ kind: "provider", message: "openai: HTTP 401" });
-  const user = userEvent.setup();
-  const asrRegion = () => screen.getByRole("region", { name: "语音识别" });
-
-  await user.click(screen.getByRole("button", { name: "测试识别" }));
-  expect(await screen.findByText("nice to meet you")).toBeInTheDocument();
-
-  await user.click(within(asrRegion()).getByRole("button", { name: "OpenAI 兼容" }));
-  expect(screen.queryByText("nice to meet you")).not.toBeInTheDocument();
-  expect(screen.queryByText(/识别结果/)).not.toBeInTheDocument();
-  expect(within(asrRegion()).queryByRole("alert")).not.toBeInTheDocument();
-
-  await user.click(screen.getByRole("button", { name: "测试识别" }));
-  expect(await within(asrRegion()).findByText(/openai: HTTP 401/)).toBeInTheDocument();
-
-  await user.click(within(asrRegion()).getByRole("button", { name: "本地 Whisper" }));
-  expect(within(asrRegion()).queryByText(/openai: HTTP 401/)).not.toBeInTheDocument();
-  expect(within(asrRegion()).queryByRole("alert")).not.toBeInTheDocument();
-});
-
-test("readiness card shows engine status and issues and refetches on refresh", async () => {
-  vi.mocked(engineReadiness)
-    .mockResolvedValueOnce({
-      asr: { ready: false, detail: "缺少本地 Whisper 模型，请在设置中下载" },
-      translation: { ready: true, detail: "Google 翻译（免费端点）" },
-      issues: ["语音识别：缺少本地 Whisper 模型，请在设置中下载"],
-    })
-    .mockResolvedValueOnce({
-      asr: { ready: true, detail: "本地 Whisper 模型已就绪" },
-      translation: { ready: true, detail: "Google 翻译（免费端点）" },
-      issues: [],
-    });
-  await renderReady();
-
-  const card = screen.getByTestId("readiness-card");
-  expect(card).not.toContainElement(screen.getByRole("heading", { name: "引擎就绪" }));
-  expect(within(card).getByText("本地 Whisper")).toBeInTheDocument();
-  expect(within(card).getByText("Google 翻译")).toBeInTheDocument();
-  await waitFor(() =>
-    expect(within(card).getByText("缺少本地 Whisper 模型，请在设置中下载")).toBeInTheDocument(),
-  );
-  expect(
-    within(card).getByText("语音识别：缺少本地 Whisper 模型，请在设置中下载"),
-  ).toBeInTheDocument();
-  expect(within(card).getByText("缺少本地 Whisper 模型，请在设置中下载")).toHaveClass(
-    "text-warning-text",
-  );
-
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "重新检测" }));
-
-  await waitFor(() => expect(engineReadiness).toHaveBeenCalledTimes(2));
-  await waitFor(() =>
-    expect(within(card).getByText("本地 Whisper 模型已就绪")).toBeInTheDocument(),
-  );
-  expect(
-    within(card).queryByText("语音识别：缺少本地 Whisper 模型，请在设置中下载"),
-  ).not.toBeInTheDocument();
-});
-
-test("save invalidates readiness, model and shortcut status queries", async () => {
-  await renderReady();
-  await waitFor(() => expect(engineReadiness).toHaveBeenCalledTimes(1));
-  expect(listWhisperModels).toHaveBeenCalledTimes(1);
-  await waitFor(() => expect(shortcutStatus).toHaveBeenCalledTimes(1));
-  const user = userEvent.setup();
-
-  const themeGroup = screen.getByRole("group", { name: "外观主题" });
+  const themeGroup = within(region).getByRole("group", { name: "外观主题" });
+  expect(screen.getAllByRole("group", { name: "外观主题" })).toHaveLength(1);
   await user.click(within(themeGroup).getByRole("button", { name: "深色" }));
-  await user.click(screen.getByRole("button", { name: "保存设置" }));
-
-  await waitFor(() => expect(engineReadiness).toHaveBeenCalledTimes(2));
-  await waitFor(() => expect(listWhisperModels).toHaveBeenCalledTimes(2));
-  await waitFor(() => expect(shortcutStatus).toHaveBeenCalledTimes(2));
-});
-
-test("set active model updates draft model path and saves it", async () => {
-  vi.mocked(listWhisperModels).mockResolvedValue(
-    cloneModels().map((model) =>
-      model.id === "base" ? { ...model, downloaded: true } : model,
-    ),
-  );
-  await renderReady();
-  const user = userEvent.setup();
-
-  const tinyRow = screen.getByRole("listitem", { name: "Tiny · 75 MB" });
-  expect(within(tinyRow).getByText("当前使用")).toBeInTheDocument();
-  expect(
-    within(tinyRow).queryByRole("button", { name: /设为当前/ }),
-  ).not.toBeInTheDocument();
-
-  await user.click(screen.getByRole("button", { name: "设为当前 Base · 142 MB" }));
-
-  expect(screen.getByLabelText("当前模型路径")).toHaveValue(
-    "C:\\Users\\demo\\.shio\\models\\ggml-base.bin",
-  );
-  expect(screen.getByText("未保存的更改")).toBeInTheDocument();
-
-  await user.click(screen.getByRole("button", { name: "保存设置" }));
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  expect(vi.mocked(saveSettings).mock.calls[0][0].asr.local.modelPath).toBe(
-    "C:\\Users\\demo\\.shio\\models\\ggml-base.bin",
-  );
-});
-
-test("delete model confirms in dialog, calls deleteWhisperModel and refreshes queries", async () => {
-  await renderReady();
-  const user = userEvent.setup();
-
-  await user.click(screen.getByRole("button", { name: "删除 Tiny · 75 MB" }));
-
-  const dialog = await screen.findByRole("dialog");
-  expect(within(dialog).getByText("删除模型")).toBeInTheDocument();
-  expect(within(dialog).getByText(/Tiny · 75 MB/)).toBeInTheDocument();
-  expect(deleteWhisperModel).not.toHaveBeenCalled();
-
-  await user.click(within(dialog).getByRole("button", { name: "确认删除" }));
-
-  await waitFor(() => expect(deleteWhisperModel).toHaveBeenCalledWith("tiny"));
-  await waitFor(() => expect(listWhisperModels).toHaveBeenCalledTimes(2));
-  await waitFor(() => expect(engineReadiness).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(patchSettings).toHaveBeenCalledWith({ general: { theme: "dark" } }));
   await waitFor(() =>
-    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("Tiny · 75 MB")),
-  );
-  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-});
-
-test("delete failure keeps dialog open with inline error", async () => {
-  vi.mocked(deleteWhisperModel).mockRejectedValueOnce({
-    kind: "validation",
-    message: "当前正在使用该模型，请先切换其他模型",
-  });
-  await renderReady();
-  const user = userEvent.setup();
-
-  await user.click(screen.getByRole("button", { name: "删除 Tiny · 75 MB" }));
-  const dialog = await screen.findByRole("dialog");
-  await user.click(within(dialog).getByRole("button", { name: "确认删除" }));
-
-  await waitFor(() =>
-    expect(toast.error).toHaveBeenCalledWith(
-      expect.stringContaining("当前正在使用该模型，请先切换其他模型"),
-    ),
-  );
-  expect(within(dialog).getByRole("alert")).toHaveTextContent(
-    "当前正在使用该模型，请先切换其他模型",
-  );
-  expect(screen.getByRole("dialog")).toBeInTheDocument();
-  await user.click(within(dialog).getByRole("button", { name: "取消" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-});
-
-test("general section lists shortcuts and opens data directory", async () => {
-  await renderReady();
-  const user = userEvent.setup();
-
-  expect(screen.getByText("快捷键")).toBeInTheDocument();
-  const toggleSessionRow = screen.getByRole("group", { name: "开始/停止翻译" });
-  expect(within(toggleSessionRow).getByText("Ctrl")).toBeInTheDocument();
-  expect(within(toggleSessionRow).getByText("Shift")).toBeInTheDocument();
-  expect(within(toggleSessionRow).getByText("Space")).toBeInTheDocument();
-  expect(screen.getByRole("group", { name: "暂停/继续翻译" })).toBeInTheDocument();
-  expect(screen.getByRole("group", { name: "显示/隐藏悬浮字幕窗" })).toBeInTheDocument();
-  expect(screen.getByRole("group", { name: "显示/隐藏原文" })).toBeInTheDocument();
-  expect(screen.getByRole("group", { name: "切换点击穿透" })).toBeInTheDocument();
-  expect(screen.getByText("Ctrl+K")).toBeInTheDocument();
-  expect(screen.getByText("Ctrl+1")).toBeInTheDocument();
-  expect(screen.getByText("Ctrl+2")).toBeInTheDocument();
-  expect(screen.getByText("Ctrl+3")).toBeInTheDocument();
-  expect(screen.getByText("C:\\Users\\demo\\.shio")).toBeInTheDocument();
-
-  await user.click(screen.getByRole("button", { name: "打开数据目录" }));
-  await waitFor(() => expect(openDataDir).toHaveBeenCalledTimes(1));
-
-  vi.mocked(openDataDir).mockRejectedValueOnce({ kind: "io", message: "无法打开文件管理器" });
-  await user.click(screen.getByRole("button", { name: "打开数据目录" }));
-  await waitFor(() =>
-    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("无法打开文件管理器")),
-  );
-});
-
-test("readiness labels follow persisted providers until save", async () => {
-  await renderReady();
-  const card = screen.getByTestId("readiness-card");
-  const user = userEvent.setup();
-
-  expect(within(card).getByText("本地 Whisper")).toBeInTheDocument();
-  expect(within(card).getByText("Google 翻译")).toBeInTheDocument();
-
-  await user.click(within(translationRegion()).getByRole("combobox", { name: "翻译服务" }));
-  await user.click(await screen.findByRole("option", { name: "DeepL" }));
-  const asrRegion = screen.getByRole("region", { name: "语音识别" });
-  await user.click(within(asrRegion).getByRole("button", { name: "OpenAI 兼容" }));
-
-  expect(within(card).getByText("Google 翻译")).toBeInTheDocument();
-  expect(within(card).queryByText("DeepL")).not.toBeInTheDocument();
-  expect(within(card).getByText("本地 Whisper")).toBeInTheDocument();
-  expect(within(card).queryByText("OpenAI 兼容")).not.toBeInTheDocument();
-
-  await user.click(screen.getByRole("button", { name: "保存设置" }));
-  await waitFor(() => expect(within(card).getByText("DeepL")).toBeInTheDocument());
-  expect(within(card).getByText("OpenAI 兼容")).toBeInTheDocument();
-});
-
-test("focusSection activates and scrolls the target settings section", async () => {
-  const scrollSpy = vi.spyOn(Element.prototype, "scrollIntoView");
-  try {
-    await renderReady({ section: "translation", nonce: 1 });
-
-    const nav = screen.getByRole("navigation", { name: "设置分区" });
-    await waitFor(() =>
-      expect(within(nav).getByRole("button", { name: "翻译服务" })).toHaveAttribute(
-        "aria-current",
-        "true",
-      ),
-    );
-    expect(scrollSpy).toHaveBeenCalledTimes(1);
-    expect(scrollSpy).toHaveBeenCalledWith({ block: "start" });
-  } finally {
-    scrollSpy.mockRestore();
-  }
-});
-
-test("repeating the same section jump scrolls again when the nonce changes", async () => {
-  const scrollSpy = vi.spyOn(Element.prototype, "scrollIntoView");
-  try {
-    const view = await renderReady({ section: "general", nonce: 1 });
-    await waitFor(() => expect(scrollSpy).toHaveBeenCalledTimes(1));
-    scrollSpy.mockClear();
-
-    view.rerender(
-      <QueryClientProvider client={queryClient!}>
-        <TooltipProvider>
-          <PipelineProvider>
-            <SettingsPage focusSection={{ section: "general", nonce: 2 }} />
-          </PipelineProvider>
-        </TooltipProvider>
-      </QueryClientProvider>,
-    );
-
-    await waitFor(() => expect(scrollSpy).toHaveBeenCalledTimes(1));
-    expect(scrollSpy).toHaveBeenCalledWith({ block: "start" });
-    const nav = screen.getByRole("navigation", { name: "设置分区" });
-    expect(within(nav).getByRole("button", { name: "通用" })).toHaveAttribute(
-      "aria-current",
+    expect(within(themeGroup).getByRole("button", { name: "深色" })).toHaveAttribute(
+      "aria-pressed",
       "true",
-    );
-  } finally {
-    scrollSpy.mockRestore();
-  }
+    ),
+  );
+
+  const closeGroup = within(region).getByRole("group", { name: "关闭主窗口时" });
+  await user.click(within(closeGroup).getByRole("button", { name: "退出程序" }));
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({ general: { closeBehavior: "quit" } }),
+  );
+
+  const launchSwitch = within(region).getByRole("switch", { name: "开机自动启动" });
+  expect(launchSwitch).not.toBeChecked();
+  await user.click(launchSwitch);
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({ general: { launchAtLogin: true } }),
+  );
+  await waitFor(() => expect(launchSwitch).toBeChecked());
+
+  const widthSlider = within(region).getByRole("slider", { name: "主窗口宽度" });
+  const heightSlider = within(region).getByRole("slider", { name: "主窗口高度" });
+  expect(within(region).getByText(/立即调整主窗口尺寸/)).toBeInTheDocument();
+
+  // 外部 settings-changed 写入缓存（非编辑状态）：同步本地显示。
+  const external = cloneSettings();
+  external.general.mainWindowWidth = 1200;
+  external.general.mainWindowHeight = 760;
+  act(() => {
+    queryClient!.setQueryData(SETTINGS_QUERY_KEY, external);
+  });
+  await waitFor(() => expect(widthSlider).toHaveAttribute("aria-valuenow", "1200"));
+  expect(heightSlider).toHaveAttribute("aria-valuenow", "760");
+
+  // 本地编辑进行中：外部尺寸变化不覆盖本地编辑。
+  widthSlider.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(widthSlider).toHaveAttribute("aria-valuenow", "1220");
+  const externalWhileEditing = cloneSettings(external);
+  externalWhileEditing.general.mainWindowWidth = 1400;
+  externalWhileEditing.general.mainWindowHeight = 800;
+  await act(async () => {
+    queryClient!.setQueryData(SETTINGS_QUERY_KEY, externalWhileEditing);
+  });
+  expect(widthSlider).toHaveAttribute("aria-valuenow", "1220");
+  await waitFor(() => expect(heightSlider).toHaveAttribute("aria-valuenow", "800"));
+  await waitFor(
+    () => expect(patchSettings).toHaveBeenCalledWith({ general: { mainWindowWidth: 1220 } }),
+    { timeout: 1500 },
+  );
+
+  const heightInput = within(region).getByRole("spinbutton", { name: "主窗口高度" });
+  await user.clear(heightInput);
+  await user.type(heightInput, "700");
+  await user.tab();
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({ general: { mainWindowHeight: 700 } }),
+  );
 });
 
-test("shortcut editor records, cancels and clears bindings", async () => {
-  await renderReady();
+test("shortcuts record, Esc cancel, Backspace clear, clear button, duplicate validation and window shortcuts", async () => {
+  await renderReady("shortcuts");
   const user = userEvent.setup();
-  const pauseRow = () => screen.getByRole("group", { name: "暂停/继续翻译" });
-  const originalRow = () => screen.getByRole("group", { name: "显示/隐藏原文" });
+  const region = screen.getByRole("region", { name: "快捷键" });
 
+  expect(within(region).getByRole("group", { name: "开始/停止翻译" })).toBeInTheDocument();
+  expect(within(region).getByRole("group", { name: "暂停/继续翻译" })).toBeInTheDocument();
+  expect(within(region).getByRole("group", { name: "显示/隐藏悬浮字幕窗" })).toBeInTheDocument();
+  expect(within(region).getByRole("group", { name: "显示/隐藏原文" })).toBeInTheDocument();
+  expect(within(region).getByRole("group", { name: "切换点击穿透" })).toBeInTheDocument();
+  expect(within(region).getByText("Ctrl+K")).toBeInTheDocument();
+  expect(within(region).getByText("Ctrl+1")).toBeInTheDocument();
+  expect(within(region).getByText("Ctrl+2")).toBeInTheDocument();
+  expect(within(region).getByText("Ctrl+3")).toBeInTheDocument();
+
+  const pauseRow = () => within(region).getByRole("group", { name: "暂停/继续翻译" });
   await user.click(within(pauseRow()).getByRole("button", { name: "修改" }));
   expect(within(pauseRow()).getByText(/请按下新的快捷键/)).toBeInTheDocument();
   await user.keyboard("{Escape}");
   expect(within(pauseRow()).queryByText(/请按下新的快捷键/)).not.toBeInTheDocument();
-  expect(within(pauseRow()).getByText("P")).toBeInTheDocument();
+  expect(patchSettings).not.toHaveBeenCalled();
 
   await user.click(within(pauseRow()).getByRole("button", { name: "修改" }));
-  await user.keyboard("{Backspace}");
-  expect(within(pauseRow()).getByText("未绑定")).toBeInTheDocument();
+  await user.keyboard("{Control>}{Shift>}h{/Shift}{/Control}");
+  const validation = await within(region).findByRole("alert");
+  expect(validation).toHaveTextContent("暂停/继续翻译");
+  expect(validation).toHaveTextContent("显示/隐藏悬浮字幕窗");
+  expect(validation).toHaveTextContent("快捷键冲突");
+  expect(patchSettings).not.toHaveBeenCalled();
 
   await user.click(within(pauseRow()).getByRole("button", { name: "修改" }));
   await user.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");
-  expect(within(pauseRow()).getByText("Ctrl")).toBeInTheDocument();
-  expect(within(pauseRow()).getByText("Shift")).toBeInTheDocument();
-  expect(within(pauseRow()).getByText("K")).toBeInTheDocument();
-  expect(within(pauseRow()).queryByText(/请按下新的快捷键/)).not.toBeInTheDocument();
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({
+      general: { shortcuts: { togglePause: "Ctrl+Shift+K" } },
+    }),
+  );
+  await waitFor(() => expect(within(pauseRow()).getByText("K")).toBeInTheDocument());
 
-  expect(within(originalRow()).getByText("O")).toBeInTheDocument();
-  await user.click(within(originalRow()).getByRole("button", { name: "清除" }));
-  expect(within(originalRow()).getByText("未绑定")).toBeInTheDocument();
+  const originalRow = () => within(region).getByRole("group", { name: "显示/隐藏原文" });
+  await user.click(within(originalRow()).getByRole("button", { name: "修改" }));
+  await user.keyboard("{Backspace}");
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({
+      general: { shortcuts: { toggleOriginal: "" } },
+    }),
+  );
+  await waitFor(() => expect(within(originalRow()).getByText("未绑定")).toBeInTheDocument());
 
-  await user.click(screen.getByRole("button", { name: "保存设置" }));
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  const next = vi.mocked(saveSettings).mock.calls[0][0];
-  expect(next.general.shortcuts.togglePause).toBe("Ctrl+Shift+K");
-  expect(next.general.shortcuts.toggleOriginal).toBe("");
-});
-
-test("duplicate shortcut shows inline validation error", async () => {
-  await renderReady();
-  const user = userEvent.setup();
-  const pauseRow = screen.getByRole("group", { name: "暂停/继续翻译" });
-
-  await user.click(within(pauseRow).getByRole("button", { name: "修改" }));
-  await user.keyboard("{Control>}{Shift>}h{/Shift}{/Control}");
-
-  const alert = await screen.findByRole("alert");
-  expect(alert).toHaveTextContent("暂停/继续翻译");
-  expect(alert).toHaveTextContent("显示/隐藏悬浮字幕窗");
-  expect(alert).toHaveTextContent("快捷键冲突");
-
-  await user.click(within(pauseRow).getByRole("button", { name: "清除" }));
-  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  const sessionRow = () => within(region).getByRole("group", { name: "开始/停止翻译" });
+  await user.click(within(sessionRow()).getByRole("button", { name: "清除" }));
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({
+      general: { shortcuts: { toggleSession: "" } },
+    }),
+  );
+  await waitFor(() => expect(within(sessionRow()).getByText("未绑定")).toBeInTheDocument());
 });
 
 test("shortcut registration failures show warning with accelerator and error", async () => {
@@ -1087,9 +1037,10 @@ test("shortcut registration failures show warning with accelerator and error", a
     { action: "toggleOverlay", accelerator: "Ctrl+Shift+H", registered: false, error: null },
     { action: "togglePause", accelerator: "Ctrl+Shift+P", registered: true, error: null },
   ]);
-  await renderReady();
+  await renderReady("shortcuts");
+  const region = screen.getByRole("region", { name: "快捷键" });
 
-  const alert = await screen.findByRole("alert");
+  const alert = await within(region).findByRole("alert");
   expect(alert).toHaveTextContent("Ctrl+Shift+Space");
   expect(alert).toHaveTextContent("HotKey already registered");
   expect(alert).toHaveTextContent("可能被其他程序占用");
@@ -1097,101 +1048,109 @@ test("shortcut registration failures show warning with accelerator and error", a
   expect(alert).not.toHaveTextContent("Ctrl+Shift+P");
 });
 
-test("close behavior and launch at login update draft and save", async () => {
-  await renderReady();
+test("per-section reset confirms in dialog and calls resetSettingsSection for the active section", async () => {
+  const view = await renderReady("translation");
   const user = userEvent.setup();
-  const closeGroup = screen.getByRole("group", { name: "关闭主窗口时" });
+  const region = screen.getByRole("region", { name: "翻译服务" });
 
-  expect(within(closeGroup).getByRole("button", { name: "最小化到托盘" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await user.click(within(closeGroup).getByRole("button", { name: "退出程序" }));
-  expect(within(closeGroup).getByRole("button", { name: "退出程序" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-
-  const launchSwitch = screen.getByRole("switch", { name: "开机自动启动" });
-  expect(launchSwitch).not.toBeChecked();
-  await user.click(launchSwitch);
-  expect(launchSwitch).toBeChecked();
-
-  await user.click(screen.getByRole("button", { name: "保存设置" }));
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  const next = vi.mocked(saveSettings).mock.calls[0][0];
-  expect(next.general.closeBehavior).toBe("quit");
-  expect(next.general.launchAtLogin).toBe(true);
-});
-
-test("reopen onboarding persists saved settings with onboarded false", async () => {
-  await renderReady();
-  const user = userEvent.setup();
-  const themeGroup = screen.getByRole("group", { name: "外观主题" });
-  await user.click(within(themeGroup).getByRole("button", { name: "深色" }));
-  expect(within(themeGroup).getByRole("button", { name: "深色" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-
-  await user.click(screen.getByRole("button", { name: "重新打开使用引导" }));
-
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  const next = vi.mocked(saveSettings).mock.calls[0][0];
-  expect(next.general.onboarded).toBe(false);
-  expect(next.general.theme).toBe("system");
+  await user.click(screen.getByRole("combobox", { name: "翻译服务" }));
+  await user.click(await screen.findByRole("option", { name: "DeepL" }));
   await waitFor(() =>
-    expect(queryClient!.getQueryData<Settings>(["settings"])?.general.onboarded).toBe(false),
+    expect(within(region).getByRole("combobox", { name: "翻译服务" })).toHaveTextContent("DeepL"),
+  );
+
+  await user.click(screen.getByRole("button", { name: "恢复本节默认" }));
+  let dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("恢复本节默认")).toBeInTheDocument();
+  expect(within(dialog).getByText(/翻译服务/)).toBeInTheDocument();
+  expect(resetSettingsSection).not.toHaveBeenCalled();
+
+  await user.click(within(dialog).getByRole("button", { name: "取消" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(resetSettingsSection).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole("button", { name: "恢复本节默认" }));
+  dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "确认恢复" }));
+  await waitFor(() => expect(resetSettingsSection).toHaveBeenCalledWith("translation"));
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("翻译服务")),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await waitFor(() =>
+    expect(within(region).getByRole("combobox", { name: "翻译服务" })).toHaveTextContent(
+      "Google 翻译",
+    ),
+  );
+
+  rerenderPage(view, "appearance");
+  expect(await screen.findByRole("region", { name: "外观与行为" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "恢复本节默认" }));
+  dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "确认恢复" }));
+  await waitFor(() => expect(resetSettingsSection).toHaveBeenCalledWith("appearance"));
+});
+
+test("about section shows app info, data stats, opens directories, exports diagnostics and reopens onboarding", async () => {
+  await renderReady("about");
+  const user = userEvent.setup();
+  const region = screen.getByRole("region", { name: "关于与数据" });
+
+  expect(await within(region).findByText("v0.1.0")).toBeInTheDocument();
+  expect(within(region).getByText("C:\\Users\\demo\\.shio")).toBeInTheDocument();
+
+  const stats = await within(region).findByTestId("data-stats");
+  expect(within(stats).getByText("2.0 MB")).toBeInTheDocument();
+  expect(within(stats).getByText("500.0 MB")).toBeInTheDocument();
+  expect(within(stats).getByText("5")).toBeInTheDocument();
+  expect(within(stats).getByText("120")).toBeInTheDocument();
+
+  await user.click(within(region).getByRole("button", { name: "打开数据目录" }));
+  await waitFor(() => expect(openDataDir).toHaveBeenCalledTimes(1));
+
+  await user.click(within(region).getByRole("button", { name: "打开日志目录" }));
+  await waitFor(() => expect(openLogsDir).toHaveBeenCalledTimes(1));
+
+  await user.click(within(region).getByRole("button", { name: "导出诊断信息" }));
+  await waitFor(() => expect(exportDiagnostics).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith(
+      expect.stringContaining("C:\\Users\\demo\\.shio\\shio-diagnostics.txt"),
+    ),
+  );
+  vi.mocked(exportDiagnostics).mockResolvedValueOnce(null);
+  await user.click(within(region).getByRole("button", { name: "导出诊断信息" }));
+  await waitFor(() => expect(toast.message).toHaveBeenCalledWith(expect.stringContaining("取消")));
+
+  await user.click(within(region).getByRole("button", { name: "重新打开使用引导" }));
+  await waitFor(() =>
+    expect(patchSettings).toHaveBeenCalledWith({ general: { onboarded: false } }),
   );
   await waitFor(() =>
-    expect(
-      within(screen.getByRole("group", { name: "外观主题" })).getByRole("button", {
-        name: "跟随系统",
-      }),
-    ).toHaveAttribute("aria-pressed", "true"),
+    expect(toast.success).toHaveBeenCalledWith("已重新打开使用引导"),
+  );
+  await waitFor(() =>
+    expect(queryClient!.getQueryData<Settings>(SETTINGS_QUERY_KEY)?.general.onboarded).toBe(false),
   );
 });
 
-test("check update shows latest toast and loading state", async () => {
-  await renderReady();
-  const user = userEvent.setup();
-  let resolveCheck!: (value: null) => void;
-  vi.mocked(checkUpdate).mockReturnValueOnce(
-    new Promise<null>((resolve) => {
-      resolveCheck = resolve;
-    }),
-  );
-
-  await user.click(screen.getByRole("button", { name: "检查更新" }));
-  const checking = screen.getByRole("button", { name: "检查更新" });
-  expect(checking).toBeDisabled();
-  expect(checking).toHaveAttribute("aria-busy", "true");
-
-  await act(async () => {
-    resolveCheck(null);
-  });
-
-  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已是最新版本"));
-  expect(screen.getByRole("button", { name: "检查更新" })).toBeEnabled();
-  expect(screen.queryByRole("button", { name: "立即更新" })).not.toBeInTheDocument();
-});
-
-test("available update shows panel and installs with progress", async () => {
+test("about section checks and installs updates with progress", async () => {
   vi.mocked(checkUpdate).mockResolvedValueOnce({
     version: "0.2.0",
     currentVersion: "0.1.0",
     date: "2026-12-26",
     body: "修复若干问题",
   });
-  await renderReady();
+  await renderReady("about");
   const user = userEvent.setup();
+  const region = screen.getByRole("region", { name: "关于与数据" });
+  await within(region).findByText("v0.1.0");
 
-  await user.click(screen.getByRole("button", { name: "检查更新" }));
-  const panel = await screen.findByTestId("update-panel");
+  await user.click(within(region).getByRole("button", { name: "检查更新" }));
+  const panel = await within(region).findByTestId("update-panel");
   expect(within(panel).getByText("发现新版本 v0.2.0")).toBeInTheDocument();
   expect(within(panel).getByText(/2026-12-26/)).toBeInTheDocument();
   expect(within(panel).getByText("修复若干问题")).toBeInTheDocument();
-  expect(within(panel).getByText(/更新完成后应用会自动重启/)).toBeInTheDocument();
 
   let resolveInstall!: () => void;
   vi.mocked(installUpdate).mockReturnValueOnce(
@@ -1201,9 +1160,7 @@ test("available update shows panel and installs with progress", async () => {
   );
   await user.click(within(panel).getByRole("button", { name: "立即更新" }));
   await waitFor(() => expect(installUpdate).toHaveBeenCalledTimes(1));
-  const installButton = within(panel).getByRole("button", { name: "立即更新" });
-  expect(installButton).toBeDisabled();
-  expect(installButton).toHaveAttribute("aria-busy", "true");
+  expect(within(panel).getByRole("button", { name: "立即更新" })).toBeDisabled();
 
   await act(async () => {
     eventMocks.handlers.updateProgress?.({ downloaded: 50, total: 100 });
@@ -1217,169 +1174,72 @@ test("available update shows panel and installs with progress", async () => {
     resolveInstall();
   });
   await waitFor(() => expect(within(panel).getByText(/更新已安装/)).toBeInTheDocument());
-  expect(within(panel).getByRole("progressbar", { name: "更新下载进度" })).toHaveAttribute(
-    "aria-valuenow",
-    "100",
-  );
-});
 
-test("update check and install failures toast errors", async () => {
-  vi.mocked(checkUpdate)
-    .mockRejectedValueOnce({ kind: "network", message: "无法连接更新服务" })
-    .mockResolvedValueOnce({
-      version: "0.2.0",
-      currentVersion: "0.1.0",
-      date: null,
-      body: null,
-    });
-  vi.mocked(installUpdate).mockRejectedValueOnce({ kind: "io", message: "更新包写入失败" });
-  await renderReady();
-  const user = userEvent.setup();
-
-  await user.click(screen.getByRole("button", { name: "检查更新" }));
+  vi.mocked(checkUpdate).mockRejectedValueOnce({ kind: "network", message: "无法连接更新服务" });
+  await user.click(within(region).getByRole("button", { name: "检查更新" }));
   await waitFor(() =>
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("无法连接更新服务")),
   );
-  expect(screen.queryByTestId("update-panel")).not.toBeInTheDocument();
-
-  await user.click(screen.getByRole("button", { name: "检查更新" }));
-  const panel = await screen.findByTestId("update-panel");
-  await user.click(within(panel).getByRole("button", { name: "立即更新" }));
-  await waitFor(() =>
-    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("更新包写入失败")),
-  );
-  expect(within(panel).getByRole("button", { name: "立即更新" })).toBeEnabled();
+  vi.mocked(checkUpdate).mockResolvedValueOnce(null);
+  await user.click(within(region).getByRole("button", { name: "检查更新" }));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已是最新版本"));
+  expect(within(region).queryByTestId("update-panel")).not.toBeInTheDocument();
 });
 
-test("diagnostics export toasts saved path or cancel", async () => {
-  await renderReady();
+test("about section clears history with confirm, disabled while running, and global reset confirms", async () => {
+  await renderReady("about");
   const user = userEvent.setup();
+  const region = screen.getByRole("region", { name: "关于与数据" });
 
-  await user.click(screen.getByRole("button", { name: "导出诊断信息" }));
-  await waitFor(() => expect(exportDiagnostics).toHaveBeenCalledTimes(1));
-  await waitFor(() =>
-    expect(toast.success).toHaveBeenCalledWith(
-      expect.stringContaining("C:\\Users\\demo\\.shio\\shio-diagnostics.txt"),
-    ),
-  );
+  const invalidateSpy = vi.spyOn(queryClient!, "invalidateQueries");
+  await user.click(within(region).getByRole("button", { name: "清空历史" }));
+  let dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("清空历史记录")).toBeInTheDocument();
+  expect(clearHistory).not.toHaveBeenCalled();
+  await user.click(within(dialog).getByRole("button", { name: "取消" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
-  vi.mocked(exportDiagnostics).mockResolvedValueOnce(null);
-  await user.click(screen.getByRole("button", { name: "导出诊断信息" }));
-  await waitFor(() => expect(toast.message).toHaveBeenCalledWith(expect.stringContaining("取消")));
-});
+  await user.click(within(region).getByRole("button", { name: "清空历史" }));
+  dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "确认清空" }));
+  await waitFor(() => expect(clearHistory).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("历史记录已清空"));
+  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["sessions"] });
+  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["history-search"] });
+  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["session-segments"] });
 
-test("overlay contrast and position presets update draft and cache", async () => {
-  await renderReady();
-  const user = userEvent.setup();
-  const overlayRegion = () => screen.getByRole("region", { name: "悬浮窗" });
-  const contrastGroup = within(overlayRegion()).getByRole("group", { name: "对比度" });
-  const presetGroup = within(overlayRegion()).getByRole("group", { name: "位置预设" });
-
-  expect(within(contrastGroup).getByRole("button", { name: "标准" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await user.click(within(contrastGroup).getByRole("button", { name: "高对比" }));
-  expect(within(contrastGroup).getByRole("button", { name: "高对比" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-
-  for (const name of ["顶部居中", "底部居中", "右上角"]) {
-    expect(within(presetGroup).getByRole("button", { name })).toBeDisabled();
-  }
-  expect(within(overlayRegion()).getByText("保存或撤销修改后调整位置")).toBeInTheDocument();
-  expect(setOverlayPreset).not.toHaveBeenCalled();
-
-  await user.click(screen.getByRole("button", { name: "保存设置" }));
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  expect(vi.mocked(saveSettings).mock.calls[0][0].overlay.contrast).toBe("high");
-  await waitFor(() =>
-    expect(within(presetGroup).getByRole("button", { name: "顶部居中" })).toBeEnabled(),
-  );
-
-  const returned = cloneSettings();
-  returned.overlay.contrast = "high";
-  returned.overlay.x = 580;
-  returned.overlay.y = 24;
-  vi.mocked(setOverlayPreset).mockResolvedValueOnce(returned);
-
-  await user.click(within(presetGroup).getByRole("button", { name: "顶部居中" }));
-  await waitFor(() => expect(setOverlayPreset).toHaveBeenCalledWith("top-center"));
-  await waitFor(() =>
-    expect(queryClient!.getQueryData<Settings>(["settings"])?.overlay.x).toBe(580),
-  );
-  expect(screen.queryByText("未保存的更改")).not.toBeInTheDocument();
-});
-
-test("overlay width and height sliders update draft and save", async () => {
-  await renderReady();
-  const user = userEvent.setup();
-  const width = within(screen.getByRole("region", { name: "悬浮窗" })).getByRole("slider", {
-    name: "宽度",
+  await act(async () => {
+    eventMocks.handlers.pipelineState?.(RUNNING_STATE);
   });
-  const height = within(screen.getByRole("region", { name: "悬浮窗" })).getByRole("slider", {
-    name: "高度",
+  await waitFor(() =>
+    expect(within(region).getByRole("button", { name: "清空历史" })).toBeDisabled(),
+  );
+  await act(async () => {
+    eventMocks.handlers.pipelineState?.(IDLE_STATE);
   });
+  await waitFor(() =>
+    expect(within(region).getByRole("button", { name: "清空历史" })).toBeEnabled(),
+  );
 
-  expect(width).toHaveAttribute("aria-valuenow", "760");
-  expect(height).toHaveAttribute("aria-valuenow", "260");
+  await user.click(within(region).getByRole("button", { name: "恢复默认设置" }));
+  dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("恢复默认设置")).toBeInTheDocument();
+  expect(within(dialog).getByText(/API 密钥/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/模型路径/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/悬浮窗位置/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/主窗口尺寸/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/快捷键/)).toBeInTheDocument();
+  expect(resetSettings).not.toHaveBeenCalled();
+  await user.click(within(dialog).getByRole("button", { name: "取消" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
-  width.focus();
-  await user.keyboard("{ArrowRight}");
-  height.focus();
-  await user.keyboard("{ArrowRight}");
-
-  expect(width).toHaveAttribute("aria-valuenow", "780");
-  expect(height).toHaveAttribute("aria-valuenow", "270");
-
-  await user.click(screen.getByRole("button", { name: "保存设置" }));
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  const next = vi.mocked(saveSettings).mock.calls[0][0];
-  expect(next.overlay.width).toBe(780);
-  expect(next.overlay.height).toBe(270);
-});
-
-test("main window width and height sliders update draft and save", async () => {
-  await renderReady();
-  const user = userEvent.setup();
-  const width = screen.getByRole("slider", { name: "主窗口宽度" });
-  const height = screen.getByRole("slider", { name: "主窗口高度" });
-
-  expect(width).toHaveAttribute("aria-valuenow", "980");
-  expect(height).toHaveAttribute("aria-valuenow", "680");
-  expect(screen.getByText(/保存后立即调整主窗口尺寸/)).toBeInTheDocument();
-
-  width.focus();
-  await user.keyboard("{ArrowRight}");
-  height.focus();
-  await user.keyboard("{ArrowRight}");
-
-  expect(width).toHaveAttribute("aria-valuenow", "1000");
-  expect(height).toHaveAttribute("aria-valuenow", "690");
-
-  await user.click(screen.getByRole("button", { name: "保存设置" }));
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  const next = vi.mocked(saveSettings).mock.calls[0][0];
-  expect(next.general.mainWindowWidth).toBe(1000);
-  expect(next.general.mainWindowHeight).toBe(690);
-});
-
-test("glossary textarea updates draft and saves", async () => {
-  await renderReady();
-  const user = userEvent.setup();
-  const glossary = within(translationRegion()).getByLabelText("术语表");
-
-  expect(glossary).toHaveAttribute("placeholder", "原文 = 译文");
-  expect(
-    within(translationRegion()).getByText(/每行一条，用于 LLM 翻译与本地语音识别提示/),
-  ).toBeInTheDocument();
-
-  await user.type(glossary, "OpenAI = 开放人工智能");
-  await user.click(screen.getByRole("button", { name: "保存设置" }));
-  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
-  expect(vi.mocked(saveSettings).mock.calls[0][0].translation.glossary).toBe(
-    "OpenAI = 开放人工智能",
+  await user.click(within(region).getByRole("button", { name: "恢复默认设置" }));
+  dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "确认恢复" }));
+  await waitFor(() => expect(resetSettings).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已恢复默认设置"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await waitFor(() =>
+    expect(queryClient!.getQueryData<Settings>(SETTINGS_QUERY_KEY)?.general.theme).toBe("system"),
   );
 });
-
