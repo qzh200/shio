@@ -1,7 +1,7 @@
 use crate::commands::settings::resolve_draft_settings;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::Settings;
-use crate::domain::stats::{AudioCaptureTestResult, MediaImportTask, MediaProgressPayload, ProviderStatus};
+use crate::domain::stats::{AudioCaptureTestResult, MediaImportTask, MediaProgressPayload};
 use crate::domain::subtitle::{PipelinePhase, PipelineState};
 use crate::frontend_events::{PipelineErrorPayload, EVENT_MEDIA_PROGRESS, EVENT_PIPELINE_ERROR};
 use crate::paths;
@@ -135,25 +135,7 @@ pub async fn test_audio_capture(state: State<'_, AppState>) -> AppResult<AudioCa
 pub fn app_info() -> Res<AppInfo> {
     Ok(AppInfo { version: env!("CARGO_PKG_VERSION").to_string(), data_dir: paths::data_dir().display().to_string() })
 }
-fn kind_name<T: Serialize>(value: &T) -> String {
-    match serde_json::to_value(value) {
-        Ok(serde_json::Value::String(name)) => name,
-        _ => String::new(),
-    }
-}
-/// 当前识别/翻译服务商与运行时健康（降级次数、失败次数、最近成功服务商）。
-#[tauri::command]
-pub fn provider_status(state: St<'_>) -> Res<ProviderStatus> {
-    let settings = state.settings.read().unwrap().clone();
-    let snapshot = state.runtime_stats.snapshot(0, 0, 0);
-    Ok(ProviderStatus {
-        asr: kind_name(&settings.asr.provider),
-        translation: if settings.translation.enabled { kind_name(&settings.translation.provider) } else { "off".to_string() },
-        last_provider: snapshot.last_provider,
-        fallbacks: snapshot.fallbacks,
-        failures: snapshot.provider_failures,
-    })
-}
+
 /// 导出会话录音（另存为 WAV）；会话没有录音时返回编码错误 `audio.no_audio`。
 #[tauri::command]
 pub async fn export_session_audio(app: H, session_id: i64) -> Res<Option<String>> {

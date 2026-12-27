@@ -1,7 +1,6 @@
 use super::settings::{persist_settings, resolve_draft_settings};
-use crate::audio::pcm;
 use crate::domain::error::{AppError, AppResult};
-use crate::domain::model::{BenchmarkResult, ModelRecommendation, SpeechModelKind, SpeechModelSpec, SpeechModelStatus};
+use crate::domain::model::{ModelRecommendation, SpeechModelKind, SpeechModelSpec, SpeechModelStatus};
 use crate::domain::settings::*;
 use crate::frontend_events::{ModelDownloadPayload, EVENT_MODEL_DOWNLOAD};
 use crate::paths;
@@ -14,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 use tokio::io::AsyncWriteExt;
@@ -450,48 +449,7 @@ pub async fn download_speech_model(app: H, state: St<'_>, id: Str, source: OptSr
     prog(&app, &id, progress.done, progress.total.max(progress.done), true);
     Ok(path_str)
 }
-fn active_model_id(settings: &Settings) -> String {
-    match settings.asr.provider {
-        AsrProviderKind::WhisperLocal => {
-            let active = expand_tilde(&settings.asr.local.model_path);
-            let found = model_catalog::specs().iter().find(|s| {
-                s.kind == SpeechModelKind::Whisper && s.files.iter().any(|f| model_catalog::model_file_path(s, &f.file_name) == active)
-            });
-            found.map(|s| s.id.clone()).unwrap_or_else(|| "whisper_local".into())
-        }
-        AsrProviderKind::Sherpa => {
-            let dir = expand_tilde(&settings.asr.sherpa.model_dir);
-            let found = model_catalog::specs().iter().find(|s| s.kind == SpeechModelKind::SherpaStreaming && model_catalog::model_dir(s) == dir);
-            found.map(|s| s.id.clone()).unwrap_or_else(|| "sherpa".into())
-        }
-        AsrProviderKind::OpenAi => "openai".into(),
-    }
-}
-#[tauri::command]
-pub async fn benchmark_asr(state: St<'_>, model_id: Option<String>) -> Res<BenchmarkResult> {
-    let mut settings = state.settings.read().unwrap().clone();
-    let reported_id = match model_id.as_deref() {
-        Some(id) => {
-            let spec = model_catalog::find_spec(id).ok_or_else(|| AppError::Validation(format!("未知的模型：{id}")))?;
-            if spec.kind == SpeechModelKind::Whisper {
-                let file = spec.files.first().ok_or_else(|| AppError::Validation(format!("模型 {id} 缺少文件定义")))?;
-                settings.asr.provider = AsrProviderKind::WhisperLocal;
-                settings.asr.local.model_path = model_catalog::model_file_path(spec, &file.file_name).to_string_lossy().into_owned();
-            }
-            spec.id.clone()
-        }
-        None => active_model_id(&settings),
-    };
-    let asr = providers::build_asr_provider(&settings.asr, &settings.proxy)?;
-    let (samples, rate) = pcm::decode_wav_mono(providers::TEST_SPEECH_WAV)?;
-    let samples = if rate == pcm::TARGET_SAMPLE_RATE { samples } else { pcm::resample(&samples, rate, pcm::TARGET_SAMPLE_RATE) };
-    let wav = pcm::encode_wav_16k_mono(&samples);
-    let input = providers::AsrInput { wav, language: None, prompt: providers::asr_glossary_prompt(&settings.translation.glossary) };
-    let started = Instant::now();
-    let output = asr.transcribe(input).await?;
-    let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-    Ok(BenchmarkResult { model_id: reported_id, elapsed_ms, text: output.text, detected_language: output.detected_language })
-}
+
 #[tauri::command]
 pub fn engine_readiness(state: St<'_>, settings: OptSet) -> Res<EngineReadiness> {
     let resolved = resolve_draft_settings(&state, settings);

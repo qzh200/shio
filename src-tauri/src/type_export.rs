@@ -7,13 +7,13 @@
 mod tests {
     use crate::audio::{AudioDeviceInfo, AudioProcessInfo};
     use crate::commands::{
-        ApiKeyField, AppInfo, AsrTestOutput, DataStats, EngineReadiness, OverlayPreset, ReadinessIssue, ReadinessItem, SecretStatus,
+        ApiKeyField, AppInfo, AsrTestOutput, DataStats, EngineReadiness, ReadinessIssue, ReadinessItem, SecretStatus,
         SettingsResetSection, TranslationTestOutput, UpdateInfo,
     };
-    use crate::domain::model::{BenchmarkResult, ModelFileSpec, ModelRecommendation, SpeechModelKind, SpeechModelSpec, SpeechModelStatus};
+    use crate::domain::model::{ModelFileSpec, ModelRecommendation, SpeechModelKind, SpeechModelSpec, SpeechModelStatus};
     use crate::domain::settings::Settings;
     use crate::domain::stats::{
-        AudioCaptureTestResult, DailyUsage, ExportVariant, GlossaryCandidate, HistoryFilter, MediaImportTask, MediaProgressPayload, ProviderStatus,
+        AudioCaptureTestResult, DailyUsage, ExportVariant, GlossaryCandidate, HistoryFilter, MediaImportTask, MediaProgressPayload,
         ProviderUsage, RuntimeStatsSnapshot, SessionDiagnostics, SessionPage, SummaryResult, SyncConflict, SyncResult, TranslationMemoryEntry,
         UsageDay, UsageReport, UsageStats, VoiceprintInfo, WebOverlayInfo,
     };
@@ -66,7 +66,6 @@ mod tests {
         export::<ModelFileSpec>(&cfg);
         export::<SpeechModelSpec>(&cfg);
         export::<SpeechModelStatus>(&cfg);
-        export::<BenchmarkResult>(&cfg);
         export::<ModelRecommendation>(&cfg);
 
         // 历史、统计与同步。
@@ -90,7 +89,6 @@ mod tests {
         export::<TranslationMemoryEntry>(&cfg);
         export::<AudioCaptureTestResult>(&cfg);
         export::<WebOverlayInfo>(&cfg);
-        export::<ProviderStatus>(&cfg);
 
         // 前端事件负载。
         export::<PipelineDroppedPayload>(&cfg);
@@ -117,11 +115,10 @@ mod tests {
         export::<AudioDeviceInfo>(&cfg);
         export::<AudioProcessInfo>(&cfg);
         export::<ShortcutRegistration>(&cfg);
-        export::<OverlayPreset>(&cfg);
         export::<ExportFormat>(&cfg);
 
         // 关键契约文件必须存在，防止导出静默失效。
-        for expected in ["Settings.ts", "SubtitleSegment.ts", "PipelineState.ts", "ExportFormat.ts", "OverlayPreset.ts"] {
+        for expected in ["Settings.ts", "SubtitleSegment.ts", "PipelineState.ts", "ExportFormat.ts"] {
             let path = cfg.out_dir().join(expected);
             assert!(path.is_file(), "缺少生成文件：{}", path.display());
         }

@@ -36,14 +36,7 @@ pub struct SpeechModelStatus {
     pub size_bytes: u64,
     pub active: bool,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct BenchmarkResult {
-    pub model_id: String,
-    pub elapsed_ms: u32,
-    pub text: String,
-    pub detected_language: Option<String>,
-}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRecommendation {

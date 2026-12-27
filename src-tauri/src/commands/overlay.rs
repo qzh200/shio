@@ -5,7 +5,6 @@ use crate::domain::stats::WebOverlayInfo;
 use crate::domain::subtitle::SubtitleSegment;
 use crate::frontend_events::{OverlayPinPayload, EVENT_OVERLAY_PIN};
 use crate::state::AppState;
-use ts_rs::TS;
 use crate::storage::history_store::HistoryStore;
 use crate::storage::secrets;
 use std::sync::atomic::Ordering;
@@ -35,23 +34,7 @@ const SECONDARY_GAP: f64 = 12.0;
 const SNAP_TOLERANCE: i32 = 2;
 pub(crate) const PRIMARY_OVERLAY_LABEL: &str = "overlay";
 pub(crate) const SECONDARY_OVERLAY_LABEL: &str = "overlay-secondary";
-#[derive(Clone, Copy, Debug, PartialEq, Eq, TS)]
-#[ts(rename_all = "kebab-case")]
-pub(crate) enum OverlayPreset {
-    TopCenter,
-    BottomCenter,
-    TopRight,
-}
-impl OverlayPreset {
-    pub(crate) fn parse(v: &str) -> AppResult<Self> {
-        match v {
-            "top-center" => Ok(Self::TopCenter),
-            "bottom-center" => Ok(Self::BottomCenter),
-            "top-right" => Ok(Self::TopRight),
-            _ => Err(AppError::Validation(format!("不支持的悬浮窗位置预设：{v}"))),
-        }
-    }
-}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MonitorArea {
     pub x: f64,
@@ -94,14 +77,7 @@ pub(crate) fn secondary_snap_position(snap: OverlaySnap, primary: (i32, i32), w:
 fn default_secondary_position(primary: (i32, i32), h: f64) -> (i32, i32) {
     (primary.0, primary.1 + h.round() as i32 + SECONDARY_GAP as i32)
 }
-pub(crate) fn preset_overlay_position(p: OverlayPreset, w: f64, h: f64, a: MA) -> (i32, i32) {
-    let snap = match p {
-        OverlayPreset::TopCenter => OverlaySnap::TopCenter,
-        OverlayPreset::BottomCenter => OverlaySnap::BottomCenter,
-        OverlayPreset::TopRight => OverlaySnap::TopRight,
-    };
-    snap_overlay_position(snap, w, h, a)
-}
+
 fn parse_snap(slot: &str) -> AppResult<OverlaySnap> {
     serde_json::from_value(serde_json::Value::String(slot.to_string()))
         .map_err(|_| AppError::Validation(format!("不支持的贴靠位置：{slot}")))
@@ -601,29 +577,7 @@ pub fn toggle_overlay_show_translation(app: H) -> Res<Settings> {
     let next = !state.settings.read().unwrap().overlay.show_translation;
     upd(&app, &state, |o| o.show_translation = next)
 }
-#[tauri::command]
-pub fn set_overlay_preset(app: H, state: St<'_>, preset: Str) -> Res<Settings> {
-    let preset = OverlayPreset::parse(&preset)?;
-    let (w, h) = {
-        let s = state.settings.read().unwrap();
-        (s.overlay.width as f64, s.overlay.height as f64)
-    };
-    let Some(win) = app.get_webview_window(PRIMARY_OVERLAY_LABEL) else {
-        return Ok(secrets::redact(&state.settings.read().unwrap()));
-    };
-    let Some(area) = win_area!(win) else {
-        return Ok(secrets::redact(&state.settings.read().unwrap()));
-    };
-    let (x, y) = preset_overlay_position(preset, w, h, area);
-    let monitor = overlay_monitor_key(&win);
-    upd(&app, &state, |o| {
-        o.snap_position = OverlaySnap::None;
-        (o.x, o.y) = (x, y);
-        if let Some(name) = monitor {
-            o.per_monitor_positions.insert(name, OverlayPosition { x, y });
-        }
-    })
-}
+
 #[tauri::command]
 pub fn show_overlay(app: H) -> Res<()> {
     let win = owin(&app)?;
@@ -731,14 +685,6 @@ mod tests {
 
     fn single_monitor() -> Vec<MonitorArea> {
         vec![MonitorArea { x: 0.0, y: 0.0, width: 1920.0, height: 1040.0 }]
-    }
-
-    #[test]
-    fn preset_parse_accepts_known_positions_and_rejects_unknown() {
-        assert_eq!(OverlayPreset::parse("top-center").unwrap(), OverlayPreset::TopCenter);
-        assert_eq!(OverlayPreset::parse("bottom-center").unwrap(), OverlayPreset::BottomCenter);
-        assert_eq!(OverlayPreset::parse("top-right").unwrap(), OverlayPreset::TopRight);
-        assert!(matches!(OverlayPreset::parse("middle"), Err(AppError::Validation(_))));
     }
 
     #[test]
@@ -868,17 +814,4 @@ mod tests {
         assert_eq!(logical_overlay_position(PhysicalPosition::new(10, 20), 0.0), (10, 20));
     }
 
-    #[test]
-    fn preset_positions_use_work_area_with_24px_margin() {
-        let area = MonitorArea { x: 0.0, y: 0.0, width: 1920.0, height: 1040.0 };
-        assert_eq!(preset_overlay_position(OverlayPreset::TopCenter, 760.0, 260.0, area), (580, 24));
-        assert_eq!(preset_overlay_position(OverlayPreset::BottomCenter, 760.0, 260.0, area), (580, 756));
-        assert_eq!(preset_overlay_position(OverlayPreset::TopRight, 760.0, 260.0, area), (1136, 24));
-        let left = MonitorArea { x: -1920.0, y: 0.0, width: 1920.0, height: 1040.0 };
-        assert_eq!(preset_overlay_position(OverlayPreset::BottomCenter, 760.0, 260.0, left), (-1340, 756));
-        assert_eq!(preset_overlay_position(OverlayPreset::TopRight, 760.0, 260.0, left), (-784, 24));
-        let tiny = MonitorArea { x: 0.0, y: 0.0, width: 500.0, height: 200.0 };
-        assert_eq!(preset_overlay_position(OverlayPreset::TopCenter, 760.0, 260.0, tiny), (24, 24));
-        assert_eq!(preset_overlay_position(OverlayPreset::BottomCenter, 760.0, 260.0, tiny), (24, 24));
-    }
 }

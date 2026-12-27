@@ -83,6 +83,9 @@ pub enum SettingsResetSection {
     Overlay,
     Appearance,
     Shortcuts,
+    Presets,
+    Privacy,
+    Sync,
 }
 impl SettingsResetSection {
     pub fn parse(section: &str) -> AppResult<Self> {
@@ -95,6 +98,9 @@ impl SettingsResetSection {
             "overlay" => Ok(Self::Overlay),
             "appearance" => Ok(Self::Appearance),
             "shortcuts" => Ok(Self::Shortcuts),
+            "presets" => Ok(Self::Presets),
+            "privacy" => Ok(Self::Privacy),
+            "sync" => Ok(Self::Sync),
             _ => Err(bad()),
         }
     }
@@ -186,6 +192,9 @@ pub(crate) fn patch_settings_in_state(state: &AppState, patch: &Value, prepare: 
     Ok((previous, secrets::redact(&saved)))
 }
 pub(crate) fn reset_section_in_state(state: &AppState, section: SettingsResetSection) -> AppResult<Settings> {
+    if section == SettingsResetSection::Sync {
+        secrets::set_sync_passphrase(state.secrets.as_ref(), None)?;
+    }
     let (_, saved) = state.update_settings(|current| {
         let mut next = current.clone();
         match section {
@@ -203,6 +212,24 @@ pub(crate) fn reset_section_in_state(state: &AppState, section: SettingsResetSec
                 next.general.main_window_width = d.main_window_width;
                 next.general.main_window_height = d.main_window_height;
             }
+            SettingsResetSection::Presets => {
+                let d = GeneralSettings::default();
+                next.general.presets = d.presets;
+                next.general.app_rules = d.app_rules;
+                next.general.auto_switch_presets = d.auto_switch_presets;
+            }
+            SettingsResetSection::Privacy => {
+                let h = HistorySettings::default();
+                next.history.enabled = h.enabled;
+                next.history.retention_days = h.retention_days;
+                next.history.retention_max_sessions = h.retention_max_sessions;
+                next.history.keep_audio = h.keep_audio;
+                // history.encrypt 必须与数据库实际加密状态一致；切换加密需走 set_history_encryption 的 SQLCipher 迁移。
+                let d = GeneralSettings::default();
+                next.general.auto_summary = d.auto_summary;
+                next.general.diagnostics_include_content = d.diagnostics_include_content;
+            }
+            SettingsResetSection::Sync => next.sync = SyncSettings::default(),
         }
         Ok(next)
     })?;
@@ -538,8 +565,7 @@ pub async fn import_presets(app: H, state: St<'_>) -> Res<Option<Vec<ScenePreset
     .await
     .map_err(|err| AppError::Io(format!("导入场景预设任务异常终止：{err}")))?
 }
-#[tauri::command]
-pub fn cycle_scene_preset(app: H, state: St<'_>) -> Res<Settings> {
+pub(crate) fn cycle_scene_preset(app: H, state: St<'_>) -> Res<Settings> {
     let (presets, current) = {
         let s = state.settings.read().unwrap();
         (s.general.presets.clone(), s.clone())
@@ -803,7 +829,7 @@ mod tests {
             assert!(ApiKeyField::parse(field).is_ok(), "应接受密钥字段 {field}");
         }
         assert!(matches!(ApiKeyField::parse("unknown"), Err(AppError::Validation(_))));
-        for section in ["audio", "asr", "translation", "network", "overlay", "appearance", "shortcuts"] {
+        for section in ["audio", "asr", "translation", "network", "overlay", "appearance", "shortcuts", "presets", "privacy", "sync"] {
             assert!(SettingsResetSection::parse(section).is_ok(), "应接受分区 {section}");
         }
         assert!(matches!(SettingsResetSection::parse("about"), Err(AppError::Validation(_))));
@@ -975,6 +1001,60 @@ mod tests {
         assert_eq!(saved.general.shortcuts.toggle_session, "Ctrl+Alt+S", "外观重置不应重置快捷键");
         let saved = reset_section_in_state(&state, SettingsResetSection::Shortcuts).unwrap();
         assert_eq!(saved.general.shortcuts.toggle_session, "Ctrl+Shift+Space");
+    }
+
+    #[test]
+    fn reset_presets_restores_presets_rules_and_auto_switch() {
+        let (_dir, _store, state) = state_with_secrets(&[]);
+        let patch = serde_json::json!({
+            "general": {
+                "presets": [],
+                "appRules": [{"processName": "game.exe", "presetId": "gaming"}],
+                "autoSwitchPresets": true,
+                "theme": "dark"
+            }
+        });
+        patch_settings_in_state(&state, &patch, |_| {}).unwrap();
+        let saved = reset_section_in_state(&state, SettingsResetSection::Presets).unwrap();
+        assert_eq!(saved.general.presets, default_presets());
+        assert!(saved.general.app_rules.is_empty());
+        assert!(!saved.general.auto_switch_presets);
+        assert_eq!(saved.general.theme, ThemeMode::Dark, "预设重置不应重置外观");
+    }
+
+    #[test]
+    fn reset_privacy_restores_fields_but_keeps_encryption() {
+        let (_dir, _store, state) = state_with_secrets(&[]);
+        let patch = serde_json::json!({
+            "history": {"enabled": false, "retentionDays": 30, "retentionMaxSessions": 100, "keepAudio": true},
+            "general": {"autoSummary": true, "diagnosticsIncludeContent": true}
+        });
+        patch_settings_in_state(&state, &patch, |_| {}).unwrap();
+        state
+            .update_settings(|current| {
+                let mut next = current.clone();
+                next.history.encrypt = true;
+                Ok(next)
+            })
+            .unwrap();
+        let saved = reset_section_in_state(&state, SettingsResetSection::Privacy).unwrap();
+        assert!(saved.history.enabled);
+        assert_eq!(saved.history.retention_days, 0);
+        assert_eq!(saved.history.retention_max_sessions, 0);
+        assert!(!saved.history.keep_audio);
+        assert!(saved.history.encrypt, "隐私重置必须保留数据库加密状态");
+        assert!(!saved.general.auto_summary);
+        assert!(!saved.general.diagnostics_include_content);
+    }
+
+    #[test]
+    fn reset_sync_restores_sync_settings_and_clears_passphrase() {
+        let (_dir, store, state) = state_with_secrets(&[(secrets::ACCOUNT_SYNC_PASSPHRASE, "secret-pass")]);
+        let patch = serde_json::json!({"sync": {"enabled": true, "dir": "D:/sync", "autoSyncIntervalMin": 15}});
+        patch_settings_in_state(&state, &patch, |_| {}).unwrap();
+        let saved = reset_section_in_state(&state, SettingsResetSection::Sync).unwrap();
+        assert_eq!(saved.sync, SyncSettings::default());
+        assert_eq!(store.get(secrets::ACCOUNT_SYNC_PASSPHRASE).unwrap(), None);
     }
 
     #[test]

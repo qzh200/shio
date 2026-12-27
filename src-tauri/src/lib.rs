@@ -263,18 +263,18 @@ pub fn run() {
             delete_segment usage_stats session_diagnostics prune_history backup_data restore_backup
             session_audio_path last_open_session end_open_session set_history_encryption show_overlay
             hide_overlay toggle_overlay toggle_overlay_show_original toggle_overlay_show_translation
-            set_overlay_preset show_main_window set_overlay_click_through reset_overlay_position test_asr
-            test_translation list_speech_models download_speech_model delete_speech_model benchmark_asr
+            show_main_window set_overlay_click_through reset_overlay_position test_asr
+            test_translation list_speech_models download_speech_model delete_speech_model
             engine_readiness open_data_dir open_logs_dir data_stats app_info import_glossary
             export_glossary clear_translation_cache detect_docker runtime_stats notify_user
-            toggle_mic_mute apply_scene_preset cycle_scene_preset cycle_target_language
+            toggle_mic_mute apply_scene_preset cycle_target_language
             retranslate_segments cancel_retranslate update_segment list_tags set_session_tags list_bookmarks
             add_bookmark delete_bookmark rename_speaker list_voiceprints register_voiceprint delete_voiceprint
             glossary_candidates merge_sessions split_session import_subtitles summarize_session usage_report
             export_usage_report sync_export sync_import sync_now set_sync_passphrase snap_overlay
             set_overlay_window_mode set_overlay_pin get_overlay_pin get_web_overlay_info import_speech_model
             recommend_speech_model reset_runtime_stats export_presets import_presets pick_directory
-            provider_status export_session_audio import_media_file cancel_media_import
+            export_session_audio import_media_file cancel_media_import
             delete_sessions delete_segments set_sessions_tags replace_in_session update_segment_speaker
             list_translation_memory delete_translation_memory clear_translation_memory export_sessions
             sync_status test_audio_capture

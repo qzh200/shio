@@ -1,5 +1,4 @@
 import type {
-  BenchmarkResult,
   EngineReadiness,
   GlossaryProfile,
   ModelDownloadSource,
@@ -20,10 +19,6 @@ export const importSpeechModel = (path?: string) =>
     ? invoke<SpeechModelStatus | null>("import_speech_model")
     : invoke<SpeechModelStatus | null>("import_speech_model", { path });
 export const recommendSpeechModel = () => invoke<ModelRecommendation>("recommend_speech_model");
-export const benchmarkAsr = (modelId?: string) =>
-  modelId === undefined
-    ? invoke<BenchmarkResult>("benchmark_asr")
-    : invoke<BenchmarkResult>("benchmark_asr", { modelId });
 export const engineReadiness = (settings?: Settings) =>
   settings === undefined
     ? invoke<EngineReadiness>("engine_readiness")

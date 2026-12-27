@@ -33,13 +33,11 @@ import {
   usageStats,
 } from "./history";
 import {
-  cycleScenePreset,
   cycleTargetLanguage,
   hideOverlay,
   notifyUser,
   resetOverlayPosition,
   setOverlayClickThrough,
-  setOverlayPreset,
   showMainWindow,
   showOverlay,
   toggleOverlay,
@@ -47,7 +45,6 @@ import {
   toggleOverlayShowTranslation,
 } from "./overlay";
 import {
-  benchmarkAsr,
   clearTranslationCache,
   deleteSpeechModel,
   detectDocker,
@@ -222,8 +219,6 @@ describe("overlay api", () => {
     expect(invoke).toHaveBeenLastCalledWith("set_overlay_click_through", { enabled: true });
     await resetOverlayPosition();
     expect(invoke).toHaveBeenLastCalledWith("reset_overlay_position");
-    await setOverlayPreset("top-center");
-    expect(invoke).toHaveBeenLastCalledWith("set_overlay_preset", { preset: "top-center" });
     await toggleOverlayShowOriginal();
     expect(invoke).toHaveBeenLastCalledWith("toggle_overlay_show_original");
     await toggleOverlayShowTranslation();
@@ -232,8 +227,6 @@ describe("overlay api", () => {
     expect(invoke).toHaveBeenLastCalledWith("notify_user", { title: "标题", body: "正文" });
     await cycleTargetLanguage();
     expect(invoke).toHaveBeenLastCalledWith("cycle_target_language");
-    await cycleScenePreset();
-    expect(invoke).toHaveBeenLastCalledWith("cycle_scene_preset");
   });
 });
 
@@ -247,10 +240,6 @@ describe("providers api", () => {
     expect(invoke).toHaveBeenLastCalledWith("download_speech_model", { id: "base", source: "mirror" });
     await deleteSpeechModel("tiny");
     expect(invoke).toHaveBeenLastCalledWith("delete_speech_model", { id: "tiny" });
-    await benchmarkAsr();
-    expect(invoke).toHaveBeenLastCalledWith("benchmark_asr");
-    await benchmarkAsr("base");
-    expect(invoke).toHaveBeenLastCalledWith("benchmark_asr", { modelId: "base" });
     await engineReadiness();
     expect(invoke).toHaveBeenLastCalledWith("engine_readiness");
     const draft = { general: { theme: "dark" } } as never;

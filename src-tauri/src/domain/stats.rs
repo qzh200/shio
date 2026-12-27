@@ -194,12 +194,3 @@ pub struct WebOverlayInfo {
     pub url: String,
     pub remote_url: String,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ProviderStatus {
-    pub asr: String,
-    pub translation: String,
-    pub last_provider: Option<String>,
-    pub fallbacks: u64,
-    pub failures: u64,
-}
