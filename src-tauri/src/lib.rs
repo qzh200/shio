@@ -200,6 +200,11 @@ pub fn run() {
                 Ok(counters) => managed.runtime_stats.seed(&counters),
                 Err(err) => log::warn!("加载持久化运行时计数失败：{err}"),
             }
+            match managed.history.purge_ephemeral_sessions() {
+                Ok(count) if count > 0 => log::info!("已清理 {count} 个临时导入会话"),
+                Ok(_) => {}
+                Err(err) => log::warn!("清理临时导入会话失败：{err}"),
+            }
             tray::setup_tray(&handle)?;
             apply_overlay_settings(&handle, &settings.overlay);
             adopt_main_window_size(&handle, &managed);
@@ -210,6 +215,7 @@ pub fn run() {
             }
             automation::sync(&handle);
             commands::spawn_auto_start_watcher(&handle);
+            commands::spawn_auto_sync(&handle);
             if !launched_minimized(std::env::args()) {
                 show_main(&handle);
             }
@@ -269,6 +275,9 @@ pub fn run() {
             set_overlay_window_mode set_overlay_pin get_overlay_pin get_web_overlay_info import_speech_model
             recommend_speech_model reset_runtime_stats export_presets import_presets pick_directory
             provider_status export_session_audio import_media_file cancel_media_import
+            delete_sessions delete_segments set_sessions_tags replace_in_session update_segment_speaker
+            list_translation_memory delete_translation_memory clear_translation_memory export_sessions
+            sync_status test_audio_capture
         ])
         .run(tauri::generate_context!())
         .expect("error while running Shio");

@@ -147,12 +147,43 @@ pub struct MediaProgressPayload {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase", default)]
+pub struct SyncConflict {
+    pub sync_id: String,
+    pub title: String,
+    pub local_segments: u32,
+    pub remote_segments: u32,
+    pub merged_segments: u32,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SyncResult {
     pub imported_sessions: u32,
     pub skipped_sessions: u32,
     pub imported_segments: u32,
     pub exported_sessions: u32,
     pub path: String,
+    pub conflicts: Vec<SyncConflict>,
+    pub merged_segments: u32,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TranslationMemoryEntry {
+    pub id: i64,
+    pub source: String,
+    pub target_lang: String,
+    pub translated: String,
+    pub updated_at: String,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AudioCaptureTestResult {
+    pub text: String,
+    pub detected_language: Option<String>,
+    pub rms: f32,
+    pub peak: f32,
+    pub threshold: f32,
+    pub voiced_ms: u32,
+    pub duration_ms: u32,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase", default)]

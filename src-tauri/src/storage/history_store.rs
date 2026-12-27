@@ -1,8 +1,8 @@
 //! SQLite 历史存储：会话与字幕段的增删查、搜索、分页、统计、清理、多格式导出、标签/书签/声纹/用量与同步。
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::stats::{
-    DailyUsage, ExportVariant, GlossaryCandidate, HistoryFilter, SessionDiagnostics, SessionPage, SyncResult,
-    UsageReport, UsageStats, VoiceprintInfo,
+    DailyUsage, ExportVariant, GlossaryCandidate, HistoryFilter, SessionDiagnostics, SessionPage, SyncConflict, SyncResult,
+    TranslationMemoryEntry, UsageReport, UsageStats, VoiceprintInfo,
 };
 use crate::domain::subtitle::{Bookmark, NewSegment, SessionSearchResult, SessionSummary, SubtitleSegment};
 use crate::paths;
@@ -108,6 +108,18 @@ pub trait HistoryStore: Send + Sync {
     fn import_subtitles(&self, format: &str, content: &str) -> AppResult<i64>;
     fn sync_bundle(&self) -> AppResult<SyncBundle>;
     fn sync_apply(&self, bundle: &SyncBundle) -> AppResult<SyncResult>;
+    fn delete_sessions(&self, ids: &[i64]) -> AppResult<u32>;
+    fn delete_segments(&self, ids: &[i64]) -> AppResult<u32>;
+    fn set_sessions_tags(&self, ids: &[i64], tags: &[String]) -> AppResult<u32>;
+    fn replace_in_session(&self, session_id: i64, query: &str, replacement: &str, fields: &str) -> AppResult<u32>;
+    fn update_segment_speaker(&self, segment_id: i64, speaker: Option<&str>) -> AppResult<SubtitleSegment>;
+    fn remember_translation(&self, source: &str, target_lang: &str, translated: &str) -> AppResult<()>;
+    fn lookup_translation_memory(&self, source: &str, target_lang: &str) -> AppResult<Option<String>>;
+    fn list_translation_memory(&self) -> AppResult<Vec<TranslationMemoryEntry>>;
+    fn delete_translation_memory(&self, id: i64) -> AppResult<()>;
+    fn clear_translation_memory(&self) -> AppResult<u32>;
+    fn mark_session_ephemeral(&self, session_id: i64) -> AppResult<()>;
+    fn purge_ephemeral_sessions(&self) -> AppResult<u32>;
 }
 pub struct SqliteHistoryStore {
     conn: Mutex<Connection>,
@@ -121,7 +133,7 @@ impl SqliteHistoryStore {
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA journal_mode = WAL;
-             CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, ended_at TEXT, source_lang TEXT NOT NULL, target_lang TEXT NOT NULL, title TEXT, favorite INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]', summary TEXT, sync_id TEXT);
+             CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, ended_at TEXT, source_lang TEXT NOT NULL, target_lang TEXT NOT NULL, title TEXT, favorite INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]', summary TEXT, sync_id TEXT, ephemeral INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS segments (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, ts_ms INTEGER NOT NULL, original TEXT NOT NULL, translated TEXT, translated_secondary TEXT, detected_lang TEXT, target_lang TEXT, speaker TEXT, duration_ms INTEGER NOT NULL, latency_ms INTEGER NOT NULL, translated_extra TEXT NOT NULL DEFAULT '[]', edited INTEGER NOT NULL DEFAULT 0, translation_skipped INTEGER NOT NULL DEFAULT 0, asr_ms INTEGER NOT NULL DEFAULT 0, translate_ms INTEGER NOT NULL DEFAULT 0, speaker_embedding BLOB);
              CREATE INDEX IF NOT EXISTS idx_segments_session ON segments(session_id);
              CREATE TABLE IF NOT EXISTS session_tags (session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, tag TEXT NOT NULL, PRIMARY KEY (session_id, tag));
@@ -132,6 +144,7 @@ impl SqliteHistoryStore {
              CREATE TABLE IF NOT EXISTS usage_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, provider TEXT NOT NULL, chars INTEGER NOT NULL, tokens_in INTEGER, tokens_out INTEGER, latency_ms INTEGER NOT NULL, success INTEGER NOT NULL);
              CREATE INDEX IF NOT EXISTS idx_usage_events_ts ON usage_events(ts);
              CREATE TABLE IF NOT EXISTS runtime_counters (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS translation_memory (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, target_lang TEXT NOT NULL, translated TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(source, target_lang));
              CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(original, translated, tokenize = 'trigram');
              CREATE TRIGGER IF NOT EXISTS segments_fts_ai AFTER INSERT ON segments BEGIN INSERT INTO segments_fts(rowid, original, translated) VALUES (new.id, new.original, COALESCE(new.translated, '')); END;
              CREATE TRIGGER IF NOT EXISTS segments_fts_ad AFTER DELETE ON segments BEGIN DELETE FROM segments_fts WHERE rowid = old.id; END;
@@ -141,7 +154,7 @@ impl SqliteHistoryStore {
         if !table_has_column(&conn, "sessions", "favorite")? {
             conn.execute_batch("ALTER TABLE sessions ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;")?;
         }
-        for (column, ddl) in [("tags", "TEXT NOT NULL DEFAULT '[]'"), ("summary", "TEXT"), ("sync_id", "TEXT")] {
+        for (column, ddl) in [("tags", "TEXT NOT NULL DEFAULT '[]'"), ("summary", "TEXT"), ("sync_id", "TEXT"), ("ephemeral", "INTEGER NOT NULL DEFAULT 0")] {
             if !table_has_column(&conn, "sessions", column)? {
                 conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} {ddl};"))?;
             }
@@ -405,7 +418,7 @@ impl HistoryStore for SqliteHistoryStore {
     }
     fn list_sessions(&self) -> AppResult<Vec<SessionSummary>> {
         let conn = self.lock()?;
-        let mut stmt = conn.prepare(&format!("{SESSION_SELECT} {SESSION_FROM} ORDER BY s.id DESC"))?;
+        let mut stmt = conn.prepare(&format!("{SESSION_SELECT} {SESSION_FROM} WHERE s.ephemeral = 0 ORDER BY s.id DESC"))?;
         let sessions = stmt.query_map([], session_summary_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(sessions)
     }
@@ -554,7 +567,7 @@ impl HistoryStore for SqliteHistoryStore {
     }
     fn last_open_session(&self) -> AppResult<Option<SessionSummary>> {
         let conn = self.lock()?;
-        let mut stmt = conn.prepare(&format!("{SESSION_SELECT} {SESSION_FROM} WHERE s.ended_at IS NULL ORDER BY s.id DESC LIMIT 1"))?;
+        let mut stmt = conn.prepare(&format!("{SESSION_SELECT} {SESSION_FROM} WHERE s.ended_at IS NULL AND s.ephemeral = 0 ORDER BY s.id DESC LIMIT 1"))?;
         Ok(stmt.query_row([], session_summary_from_row).optional()?)
     }
     fn failed_segments(&self, session_id: i64) -> AppResult<Vec<SubtitleSegment>> {
@@ -569,7 +582,7 @@ impl HistoryStore for SqliteHistoryStore {
         }
         let mut conn = self.lock()?;
         let rows = {
-            let mut stmt = conn.prepare("SELECT id, started_at, favorite, ended_at IS NULL FROM sessions ORDER BY id DESC")?;
+            let mut stmt = conn.prepare("SELECT id, started_at, favorite, ended_at IS NULL FROM sessions WHERE ephemeral = 0 ORDER BY id DESC")?;
             let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)? != 0, row.get::<_, bool>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
@@ -606,8 +619,8 @@ impl HistoryStore for SqliteHistoryStore {
         let start_date = (days > 0).then(|| today - Duration::days(i64::from(days) - 1));
         let start_day = start_date.map(|date| date.format("%Y-%m-%d").to_string());
         let (where_clause, date_params) = match &start_day {
-            Some(day) => ("WHERE substr(s.started_at, 1, 10) >= ?1", vec![Value::Text(day.clone())]),
-            None => ("", Vec::new()),
+            Some(day) => ("WHERE s.ephemeral = 0 AND substr(s.started_at, 1, 10) >= ?1", vec![Value::Text(day.clone())]),
+            None => ("WHERE s.ephemeral = 0", Vec::new()),
         };
         let total_sessions: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM sessions s {where_clause}"), params_from_iter(date_params.iter()), |row| row.get(0))?;
         let (segments, chars, duration_ms, latency_sum, failed): (i64, i64, i64, i64, i64) = conn.query_row(
@@ -702,6 +715,42 @@ impl HistoryStore for SqliteHistoryStore {
     }
     fn search_sessions_filtered(&self, query: &str, filter: &HistoryFilter) -> AppResult<Vec<SessionSearchResult>> {
         SqliteHistoryStore::search_sessions_filtered(self, query, filter)
+    }
+    fn delete_sessions(&self, ids: &[i64]) -> AppResult<u32> {
+        SqliteHistoryStore::delete_sessions(self, ids)
+    }
+    fn delete_segments(&self, ids: &[i64]) -> AppResult<u32> {
+        SqliteHistoryStore::delete_segments(self, ids)
+    }
+    fn set_sessions_tags(&self, ids: &[i64], tags: &[String]) -> AppResult<u32> {
+        SqliteHistoryStore::set_sessions_tags(self, ids, tags)
+    }
+    fn replace_in_session(&self, session_id: i64, query: &str, replacement: &str, fields: &str) -> AppResult<u32> {
+        SqliteHistoryStore::replace_in_session(self, session_id, query, replacement, fields)
+    }
+    fn update_segment_speaker(&self, segment_id: i64, speaker: Option<&str>) -> AppResult<SubtitleSegment> {
+        SqliteHistoryStore::update_segment_speaker(self, segment_id, speaker)
+    }
+    fn remember_translation(&self, source: &str, target_lang: &str, translated: &str) -> AppResult<()> {
+        SqliteHistoryStore::remember_translation(self, source, target_lang, translated)
+    }
+    fn lookup_translation_memory(&self, source: &str, target_lang: &str) -> AppResult<Option<String>> {
+        SqliteHistoryStore::lookup_translation_memory(self, source, target_lang)
+    }
+    fn list_translation_memory(&self) -> AppResult<Vec<TranslationMemoryEntry>> {
+        SqliteHistoryStore::list_translation_memory(self)
+    }
+    fn delete_translation_memory(&self, id: i64) -> AppResult<()> {
+        SqliteHistoryStore::delete_translation_memory(self, id)
+    }
+    fn clear_translation_memory(&self) -> AppResult<u32> {
+        SqliteHistoryStore::clear_translation_memory(self)
+    }
+    fn mark_session_ephemeral(&self, session_id: i64) -> AppResult<()> {
+        SqliteHistoryStore::mark_session_ephemeral(self, session_id)
+    }
+    fn purge_ephemeral_sessions(&self) -> AppResult<u32> {
+        SqliteHistoryStore::purge_ephemeral_sessions(self)
     }
     fn session_export(&self, session_id: i64, format: ExportFormat, variant: ExportVariant, start_ms: Option<i64>, end_ms: Option<i64>) -> AppResult<String> {
         SqliteHistoryStore::session_export(self, session_id, format, variant, start_ms, end_ms)

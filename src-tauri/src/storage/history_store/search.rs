@@ -52,10 +52,12 @@ fn filter_sql(filter: &HistoryFilter, first_placeholder: usize) -> FilterSql {
 
 fn where_clause(filter: &HistoryFilter) -> FilterSql {
     let built = filter_sql(filter, 1);
-    FilterSql {
-        clause: if built.clause.is_empty() { String::new() } else { format!("WHERE {}", built.clause.trim_start_matches(" AND ")) },
-        params: built.params,
-    }
+    let clause = if built.clause.is_empty() {
+        "WHERE s.ephemeral = 0".to_string()
+    } else {
+        format!("WHERE s.ephemeral = 0 AND {}", built.clause.trim_start_matches(" AND "))
+    };
+    FilterSql { clause, params: built.params }
 }
 
 fn fts_phrase(query: &str) -> String {
@@ -112,7 +114,7 @@ impl SqliteHistoryStore {
         let char_count = trimmed.chars().count();
         if char_count < FTS_BIGRAM_QUERY_CHARS {
             let sessions_sql = format!(
-                "{SESSION_SELECT} {SESSION_FROM} WHERE ({title} OR EXISTS (SELECT 1 FROM segments seg WHERE seg.session_id = s.id AND (seg.original LIKE ?{pattern_index} ESCAPE '\\' OR seg.translated LIKE ?{pattern_index} ESCAPE '\\'))){} ORDER BY s.id DESC",
+                "{SESSION_SELECT} {SESSION_FROM} WHERE s.ephemeral = 0 AND ({title} OR EXISTS (SELECT 1 FROM segments seg WHERE seg.session_id = s.id AND (seg.original LIKE ?{pattern_index} ESCAPE '\\' OR seg.translated LIKE ?{pattern_index} ESCAPE '\\'))){} ORDER BY s.id DESC",
                 session_filter.clause
             );
             let match_filter = filter_sql(filter, 2);
@@ -131,7 +133,7 @@ impl SqliteHistoryStore {
         let match_index = pattern_index + 1;
         sessions_params.push(Value::Text(fts_query.clone()));
         let sessions_sql = format!(
-            "{SESSION_SELECT} {SESSION_FROM} WHERE ({title} OR EXISTS (SELECT 1 FROM {fts_table} JOIN segments seg ON seg.id = {fts_table}.rowid WHERE seg.session_id = s.id AND {fts_table} MATCH ?{match_index})){} ORDER BY s.id DESC",
+            "{SESSION_SELECT} {SESSION_FROM} WHERE s.ephemeral = 0 AND ({title} OR EXISTS (SELECT 1 FROM {fts_table} JOIN segments seg ON seg.id = {fts_table}.rowid WHERE seg.session_id = s.id AND {fts_table} MATCH ?{match_index})){} ORDER BY s.id DESC",
             session_filter.clause
         );
         let match_filter = filter_sql(filter, 2);

@@ -33,8 +33,16 @@ const CUSTOM_MODEL_PREFIX: &str = "ggml-";
 const WHISPER_RECOMMEND_ORDER: [&str; 5] = ["large-v3-turbo", "medium", "small", "base", "tiny"];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub struct ReadinessIssue {
+    pub section: String,
+    pub code: String,
+    pub detail: String,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct ReadinessItem {
     pub ready: bool,
+    pub code: String,
     pub detail: String,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -42,7 +50,7 @@ pub struct ReadinessItem {
 pub struct EngineReadiness {
     pub asr: ReadinessItem,
     pub translation: ReadinessItem,
-    pub issues: Vec<String>,
+    pub issues: Vec<ReadinessIssue>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -489,34 +497,35 @@ pub fn engine_readiness(state: St<'_>, settings: OptSet) -> Res<EngineReadiness>
     let resolved = resolve_draft_settings(&state, settings);
     Ok(evaluate_readiness(&resolved))
 }
-fn ri(ready: bool, ok: &str, no: &str) -> ReadinessItem {
-    let detail = if ready { ok } else { no };
-    ReadinessItem { ready, detail: detail.into() }
+fn ri(ready: bool, ok_code: &str, ok_detail: &str, no_code: &str, no_detail: &str) -> ReadinessItem {
+    let (code, detail) = if ready { (ok_code, ok_detail) } else { (no_code, no_detail) };
+    ReadinessItem { ready, code: code.into(), detail: detail.into() }
 }
-const ASR_DETAILS: [(&str, &str); 3] = [
-    ("模型已就绪", "尚未下载模型，请在设置中下载"),
-    ("服务已配置", "请填写服务地址与 API Key"),
-    ("流式模型已就绪", "尚未下载流式识别模型，请在设置中下载"),
+const ASR_READINESS: [(&str, &str, &str, &str); 3] = [
+    ("asr.model_ready", "模型已就绪", "asr.model_missing", "尚未下载模型，请在设置中下载"),
+    ("asr.config_ready", "服务已配置", "asr.config_missing", "请填写服务地址与 API Key"),
+    ("asr.sherpa_ready", "流式模型已就绪", "asr.sherpa_missing", "尚未下载流式识别模型，请在设置中下载"),
 ];
 fn translation_readiness(t: &TranslationSettings) -> ReadinessItem {
     if !t.enabled {
-        return ReadinessItem { ready: true, detail: "翻译已关闭（仅识别）".into() };
+        return ReadinessItem { ready: true, code: "translation.disabled".into(), detail: "翻译已关闭（仅识别）".into() };
     }
     let has = |v: &str| !v.trim().is_empty();
-    let (ready, ok, no) = match t.provider {
-        TranslationProviderKind::Google => (true, "可直接使用", ""),
-        TranslationProviderKind::DeepL => (has(&t.deepl.api_key), "密钥已配置", "请填写 DeepL API Key"),
-        TranslationProviderKind::Microsoft => (has(&t.microsoft.api_key) && has(&t.microsoft.region), "密钥与区域已配置", "请填写 API Key 与区域"),
-        TranslationProviderKind::Llm => (has(&t.llm.base_url) && has(&t.llm.model), "服务地址与模型已配置", "请填写服务地址与模型"),
-        TranslationProviderKind::LibreTranslate => (has(&t.libretranslate.base_url), "服务地址已配置", "请填写服务地址"),
-        TranslationProviderKind::Baidu => (has(&t.baidu.app_id) && has(&t.baidu.secret_key), "App ID 与密钥已配置", "请填写百度翻译 App ID 与密钥"),
-        TranslationProviderKind::Youdao => (has(&t.youdao.app_key) && has(&t.youdao.app_secret), "应用 ID 与密钥已配置", "请填写有道翻译应用 ID 与密钥"),
-        TranslationProviderKind::Tencent => (has(&t.tencent.secret_id) && has(&t.tencent.secret_key), "SecretId 与密钥已配置", "请填写腾讯云 SecretId 与密钥"),
-        TranslationProviderKind::Azure => (has(&t.azure.api_key) && has(&t.azure.region), "密钥与区域已配置", "请填写 Azure API Key 与区域"),
-        TranslationProviderKind::Volcengine => (has(&t.volcengine.access_key) && has(&t.volcengine.secret_key), "Access Key 与密钥已配置", "请填写火山翻译 Access Key 与密钥"),
-        TranslationProviderKind::Custom => (has(&t.custom.url), "服务地址已配置", "请填写自定义服务地址"),
+    let (ready, ok, missing_code, no) = match t.provider {
+        TranslationProviderKind::Google => (true, "可直接使用", "", ""),
+        TranslationProviderKind::DeepL => (has(&t.deepl.api_key), "密钥已配置", "translation.deepl_key_missing", "请填写 DeepL API Key"),
+        TranslationProviderKind::Microsoft => (has(&t.microsoft.api_key) && has(&t.microsoft.region), "密钥与区域已配置", "translation.microsoft_config_missing", "请填写 API Key 与区域"),
+        TranslationProviderKind::Llm => (has(&t.llm.base_url) && has(&t.llm.model), "服务地址与模型已配置", "translation.llm_config_missing", "请填写服务地址与模型"),
+        TranslationProviderKind::LibreTranslate => (has(&t.libretranslate.base_url), "服务地址已配置", "translation.libretranslate_config_missing", "请填写服务地址"),
+        TranslationProviderKind::Baidu => (has(&t.baidu.app_id) && has(&t.baidu.secret_key), "App ID 与密钥已配置", "translation.baidu_config_missing", "请填写百度翻译 App ID 与密钥"),
+        TranslationProviderKind::Youdao => (has(&t.youdao.app_key) && has(&t.youdao.app_secret), "应用 ID 与密钥已配置", "translation.youdao_config_missing", "请填写有道翻译应用 ID 与密钥"),
+        TranslationProviderKind::Tencent => (has(&t.tencent.secret_id) && has(&t.tencent.secret_key), "SecretId 与密钥已配置", "translation.tencent_config_missing", "请填写腾讯云 SecretId 与密钥"),
+        TranslationProviderKind::Azure => (has(&t.azure.api_key) && has(&t.azure.region), "密钥与区域已配置", "translation.azure_config_missing", "请填写 Azure API Key 与区域"),
+        TranslationProviderKind::Volcengine => (has(&t.volcengine.access_key) && has(&t.volcengine.secret_key), "Access Key 与密钥已配置", "translation.volcengine_config_missing", "请填写火山翻译 Access Key 与密钥"),
+        TranslationProviderKind::Custom => (has(&t.custom.url), "服务地址已配置", "translation.custom_url_missing", "请填写自定义服务地址"),
     };
-    ri(ready, ok, no)
+    let code = if ready { "translation.ready" } else { missing_code };
+    ReadinessItem { ready, code: code.into(), detail: if ready { ok } else { no }.into() }
 }
 pub(crate) fn evaluate_readiness(settings: &Settings) -> EngineReadiness {
     let has = |v: &str| !v.trim().is_empty();
@@ -528,10 +537,14 @@ pub(crate) fn evaluate_readiness(settings: &Settings) -> EngineReadiness {
         AsrProviderKind::OpenAi => (has(&oa.base_url) && has(&oa.api_key), 1),
         AsrProviderKind::Sherpa => (sherpa_ready, 2),
     };
-    let (ok, no) = ASR_DETAILS[idx];
-    let asr = ri(ready, ok, no);
+    let (ok_code, ok_detail, no_code, no_detail) = ASR_READINESS[idx];
+    let asr = ri(ready, ok_code, ok_detail, no_code, no_detail);
     let translation = translation_readiness(&settings.translation);
-    let issues = [("语音识别", &asr), ("翻译服务", &translation)].into_iter().filter(|(_, item)| !item.ready).map(|(label, item)| format!("{label}：{}", item.detail)).collect();
+    let issues = [("asr", &asr), ("translation", &translation)]
+        .into_iter()
+        .filter(|(_, item)| !item.ready)
+        .map(|(section, item)| ReadinessIssue { section: section.into(), code: item.code.clone(), detail: item.detail.clone() })
+        .collect();
     EngineReadiness { asr, translation, issues }
 }
 #[tauri::command]
@@ -611,6 +624,10 @@ mod tests {
         (dir, settings)
     }
 
+    fn issue(section: &str, code: &str, detail: &str) -> ReadinessIssue {
+        ReadinessIssue { section: section.into(), code: code.into(), detail: detail.into() }
+    }
+
     #[test]
     fn readiness_whisper_local_requires_usable_model() {
         let dir = tempfile::tempdir().unwrap();
@@ -619,10 +636,12 @@ mod tests {
         settings.asr.local.model_path = dir.path().join("missing.bin").to_string_lossy().into_owned();
         let report = evaluate_readiness(&settings);
         assert!(!report.asr.ready);
+        assert_eq!(report.asr.code, "asr.model_missing");
         assert_eq!(report.asr.detail, "尚未下载模型，请在设置中下载");
         assert!(report.translation.ready);
+        assert_eq!(report.translation.code, "translation.ready");
         assert_eq!(report.translation.detail, "可直接使用");
-        assert_eq!(report.issues, vec!["语音识别：尚未下载模型，请在设置中下载"]);
+        assert_eq!(report.issues, vec![issue("asr", "asr.model_missing", "尚未下载模型，请在设置中下载")]);
 
         settings.asr.local.model_path = model_file(&dir, 1024).to_string_lossy().into_owned();
         assert!(!evaluate_readiness(&settings).asr.ready);
@@ -632,6 +651,7 @@ mod tests {
         settings.asr.local.model_path = enough.to_string_lossy().into_owned();
         let report = evaluate_readiness(&settings);
         assert!(report.asr.ready);
+        assert_eq!(report.asr.code, "asr.model_ready");
         assert_eq!(report.asr.detail, "模型已就绪");
         assert!(report.issues.is_empty());
     }
@@ -643,12 +663,14 @@ mod tests {
         settings.asr.openai.api_key = "  ".into();
         let report = evaluate_readiness(&settings);
         assert!(!report.asr.ready);
+        assert_eq!(report.asr.code, "asr.config_missing");
         assert_eq!(report.asr.detail, "请填写服务地址与 API Key");
-        assert_eq!(report.issues.len(), 1);
+        assert_eq!(report.issues, vec![issue("asr", "asr.config_missing", "请填写服务地址与 API Key")]);
         settings.asr.openai.base_url = "https://example.com/v1".into();
         settings.asr.openai.api_key = "sk-test".into();
         let report = evaluate_readiness(&settings);
         assert!(report.asr.ready);
+        assert_eq!(report.asr.code, "asr.config_ready");
         assert_eq!(report.asr.detail, "服务已配置");
         assert!(report.issues.is_empty());
     }
@@ -659,33 +681,43 @@ mod tests {
         settings.translation.provider = TranslationProviderKind::DeepL;
         let report = evaluate_readiness(&settings);
         assert!(!report.translation.ready);
+        assert_eq!(report.translation.code, "translation.deepl_key_missing");
         assert_eq!(report.translation.detail, "请填写 DeepL API Key");
-        assert_eq!(report.issues, vec!["翻译服务：请填写 DeepL API Key"]);
+        assert_eq!(report.issues, vec![issue("translation", "translation.deepl_key_missing", "请填写 DeepL API Key")]);
         settings.translation.deepl.api_key = " key ".into();
-        assert!(evaluate_readiness(&settings).translation.ready);
+        let report = evaluate_readiness(&settings);
+        assert!(report.translation.ready);
+        assert_eq!(report.translation.code, "translation.ready");
 
         settings.translation.provider = TranslationProviderKind::Microsoft;
         settings.translation.microsoft.api_key = "key".into();
-        assert_eq!(evaluate_readiness(&settings).translation.detail, "请填写 API Key 与区域");
+        let report = evaluate_readiness(&settings);
+        assert_eq!(report.translation.code, "translation.microsoft_config_missing");
+        assert_eq!(report.translation.detail, "请填写 API Key 与区域");
         settings.translation.microsoft.region = "eastasia".into();
         assert!(evaluate_readiness(&settings).translation.ready);
 
         settings.translation.provider = TranslationProviderKind::Llm;
         settings.translation.llm.base_url = " ".into();
         settings.translation.llm.model = "model".into();
-        assert_eq!(evaluate_readiness(&settings).translation.detail, "请填写服务地址与模型");
+        let report = evaluate_readiness(&settings);
+        assert_eq!(report.translation.code, "translation.llm_config_missing");
+        assert_eq!(report.translation.detail, "请填写服务地址与模型");
         settings.translation.llm.base_url = "http://localhost:11434/v1".into();
         assert!(evaluate_readiness(&settings).translation.ready);
 
         settings.translation.provider = TranslationProviderKind::LibreTranslate;
         settings.translation.libretranslate.base_url = "  ".into();
-        assert_eq!(evaluate_readiness(&settings).translation.detail, "请填写服务地址");
+        let report = evaluate_readiness(&settings);
+        assert_eq!(report.translation.code, "translation.libretranslate_config_missing");
+        assert_eq!(report.translation.detail, "请填写服务地址");
         settings.translation.libretranslate.base_url = "https://libretranslate.com".into();
         assert!(evaluate_readiness(&settings).translation.ready);
 
         settings.translation.provider = TranslationProviderKind::Google;
         let report = evaluate_readiness(&settings);
         assert!(report.translation.ready);
+        assert_eq!(report.translation.code, "translation.ready");
         assert!(report.issues.is_empty());
     }
 
@@ -694,7 +726,9 @@ mod tests {
         let (_dir, settings) = ready_asr_settings();
         let value = serde_json::to_value(evaluate_readiness(&settings)).unwrap();
         assert_eq!(value["asr"]["ready"], true);
+        assert_eq!(value["asr"]["code"], "asr.model_ready");
         assert_eq!(value["translation"]["ready"], true);
+        assert_eq!(value["translation"]["code"], "translation.ready");
         assert_eq!(value["issues"], serde_json::json!([]));
         assert_eq!(value["asr"]["detail"], "模型已就绪");
     }
@@ -768,41 +802,43 @@ mod tests {
     #[test]
     fn readiness_covers_new_translation_providers() {
         let (_dir, mut settings) = ready_asr_settings();
-        type ProviderCase = (TranslationProviderKind, &'static str, fn(&mut Settings));
+        type ProviderCase = (TranslationProviderKind, &'static str, &'static str, fn(&mut Settings));
         let cases: [ProviderCase; 6] = [
-            (TranslationProviderKind::Baidu, "请填写百度翻译 App ID 与密钥", |s| {
+            (TranslationProviderKind::Baidu, "translation.baidu_config_missing", "请填写百度翻译 App ID 与密钥", |s| {
                 s.translation.baidu.app_id = "app".into();
                 s.translation.baidu.secret_key = "secret".into();
             }),
-            (TranslationProviderKind::Youdao, "请填写有道翻译应用 ID 与密钥", |s| {
+            (TranslationProviderKind::Youdao, "translation.youdao_config_missing", "请填写有道翻译应用 ID 与密钥", |s| {
                 s.translation.youdao.app_key = "key".into();
                 s.translation.youdao.app_secret = "secret".into();
             }),
-            (TranslationProviderKind::Tencent, "请填写腾讯云 SecretId 与密钥", |s| {
+            (TranslationProviderKind::Tencent, "translation.tencent_config_missing", "请填写腾讯云 SecretId 与密钥", |s| {
                 s.translation.tencent.secret_id = "id".into();
                 s.translation.tencent.secret_key = "secret".into();
             }),
-            (TranslationProviderKind::Azure, "请填写 Azure API Key 与区域", |s| {
+            (TranslationProviderKind::Azure, "translation.azure_config_missing", "请填写 Azure API Key 与区域", |s| {
                 s.translation.azure.api_key = "key".into();
                 s.translation.azure.region = "eastasia".into();
             }),
-            (TranslationProviderKind::Volcengine, "请填写火山翻译 Access Key 与密钥", |s| {
+            (TranslationProviderKind::Volcengine, "translation.volcengine_config_missing", "请填写火山翻译 Access Key 与密钥", |s| {
                 s.translation.volcengine.access_key = "ak".into();
                 s.translation.volcengine.secret_key = "sk".into();
             }),
-            (TranslationProviderKind::Custom, "请填写自定义服务地址", |s| {
+            (TranslationProviderKind::Custom, "translation.custom_url_missing", "请填写自定义服务地址", |s| {
                 s.translation.custom.url = "https://example.com/translate".into();
             }),
         ];
-        for (kind, missing_detail, fill) in cases {
+        for (kind, missing_code, missing_detail, fill) in cases {
             settings.translation.provider = kind;
             let report = evaluate_readiness(&settings);
             assert!(!report.translation.ready, "{kind:?}");
+            assert_eq!(report.translation.code, missing_code, "{kind:?}");
             assert_eq!(report.translation.detail, missing_detail, "{kind:?}");
-            assert_eq!(report.issues, vec![format!("翻译服务：{missing_detail}")]);
+            assert_eq!(report.issues, vec![issue("translation", missing_code, missing_detail)], "{kind:?}");
             fill(&mut settings);
             let report = evaluate_readiness(&settings);
             assert!(report.translation.ready, "{kind:?}");
+            assert_eq!(report.translation.code, "translation.ready", "{kind:?}");
             assert!(report.issues.is_empty(), "{kind:?}");
         }
     }
@@ -814,6 +850,7 @@ mod tests {
         settings.translation.provider = TranslationProviderKind::DeepL;
         let report = evaluate_readiness(&settings);
         assert!(report.translation.ready);
+        assert_eq!(report.translation.code, "translation.disabled");
         assert_eq!(report.translation.detail, "翻译已关闭（仅识别）");
         assert!(report.issues.is_empty());
     }

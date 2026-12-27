@@ -348,20 +348,86 @@ pub fn shortcut_status(state: St<'_>) -> Vec<ShortcutRegistration> {
     state.shortcut_status.lock().unwrap().clone()
 }
 pub(crate) fn preset_patch(preset: &ScenePreset, glossary: Option<&str>) -> Value {
-    let mut translation = serde_json::json!({
-        "provider": preset.translation_provider,
-        "targetLanguage": preset.target_language,
-        "fallbackProviders": preset.fallback_providers,
-        "llm": { "domainPreset": preset.llm_domain_preset },
-    });
-    if let Some(content) = glossary {
-        translation["glossary"] = Value::String(content.to_string());
+    let mut audio = serde_json::Map::new();
+    audio.insert("source".into(), serde_json::json!(preset.audio_source));
+    if let Some(value) = &preset.audio_device_id {
+        audio.insert("deviceId".into(), Value::String(value.clone()));
     }
+    if let Some(value) = &preset.audio_mic_device_id {
+        audio.insert("micDeviceId".into(), Value::String(value.clone()));
+    }
+    if !preset.audio_process_names.is_empty() {
+        audio.insert("processNames".into(), serde_json::json!(preset.audio_process_names));
+    }
+    if let Some(value) = preset.noise_suppression {
+        audio.insert("noiseSuppression".into(), Value::Bool(value));
+    }
+    if let Some(value) = preset.auto_gain {
+        audio.insert("autoGain".into(), Value::Bool(value));
+    }
+    if let Some(value) = preset.echo_cancel {
+        audio.insert("echoCancel".into(), Value::Bool(value));
+    }
+    if let Some(value) = preset.silence_ms {
+        audio.insert("silenceMs".into(), serde_json::json!(value));
+    }
+    if let Some(value) = preset.max_segment_ms {
+        audio.insert("maxSegmentMs".into(), serde_json::json!(value));
+    }
+
+    let mut asr = serde_json::Map::new();
+    asr.insert("provider".into(), serde_json::json!(preset.asr_provider));
+    asr.insert("diarization".into(), serde_json::json!({ "enabled": preset.diarization_enabled }));
+    let mut local = serde_json::Map::new();
+    if let Some(value) = &preset.asr_model_path {
+        local.insert("modelPath".into(), Value::String(value.clone()));
+    }
+    if let Some(value) = preset.asr_use_gpu {
+        local.insert("useGpu".into(), Value::Bool(value));
+    }
+    if !local.is_empty() {
+        asr.insert("local".into(), Value::Object(local));
+    }
+    if let Some(value) = &preset.sherpa_model_dir {
+        asr.insert("sherpa".into(), serde_json::json!({ "modelDir": value }));
+    }
+
+    let mut translation = serde_json::Map::new();
+    translation.insert("provider".into(), serde_json::json!(preset.translation_provider));
+    translation.insert("targetLanguage".into(), Value::String(preset.target_language.clone()));
+    translation.insert("fallbackProviders".into(), serde_json::json!(preset.fallback_providers));
+    translation.insert("llm".into(), serde_json::json!({ "domainPreset": preset.llm_domain_preset }));
+    if let Some(value) = &preset.source_language {
+        translation.insert("sourceLanguage".into(), Value::String(value.clone()));
+    }
+    if let Some(content) = glossary {
+        translation.insert("glossary".into(), Value::String(content.to_string()));
+    }
+
+    let mut overlay = serde_json::Map::new();
+    overlay.insert("stylePreset".into(), serde_json::json!(preset.overlay_style));
+    overlay.insert("snapPosition".into(), serde_json::json!(preset.snap_position));
+    if let Some(value) = preset.overlay_font_size {
+        overlay.insert("fontSize".into(), serde_json::json!(value));
+    }
+    if let Some(value) = preset.overlay_opacity {
+        overlay.insert("opacity".into(), serde_json::json!(value));
+    }
+    if let Some(value) = preset.overlay_show_original {
+        overlay.insert("showOriginal".into(), Value::Bool(value));
+    }
+    if let Some(value) = preset.overlay_show_translation {
+        overlay.insert("showTranslation".into(), Value::Bool(value));
+    }
+    if let Some(value) = &preset.overlay_font_family {
+        overlay.insert("fontFamily".into(), Value::String(value.clone()));
+    }
+
     serde_json::json!({
-        "audio": { "source": preset.audio_source },
-        "asr": { "provider": preset.asr_provider, "diarization": { "enabled": preset.diarization_enabled } },
+        "audio": audio,
+        "asr": asr,
         "translation": translation,
-        "overlay": { "stylePreset": preset.overlay_style, "snapPosition": preset.snap_position },
+        "overlay": overlay,
     })
 }
 pub(crate) fn apply_preset_inner(app: &AppHandle, state: &AppState, preset_id: &str) -> AppResult<()> {
@@ -996,19 +1062,53 @@ mod tests {
             llm_domain_preset: LlmDomainPreset::Game,
             show_overlay: false,
             snap_position: OverlaySnap::BottomCenter,
+            audio_device_id: Some("dev-out".into()),
+            audio_mic_device_id: Some("dev-mic".into()),
+            audio_process_names: vec!["game.exe".into()],
+            noise_suppression: Some(false),
+            auto_gain: Some(true),
+            echo_cancel: Some(true),
+            silence_ms: Some(300),
+            max_segment_ms: Some(9_000),
+            source_language: Some("ja".into()),
+            asr_model_path: Some("models/ggml-base.bin".into()),
+            asr_use_gpu: Some(true),
+            sherpa_model_dir: Some("models/sherpa".into()),
+            overlay_font_size: Some(28),
+            overlay_opacity: Some(0.5),
+            overlay_show_original: Some(false),
+            overlay_show_translation: Some(true),
+            overlay_font_family: Some("Microsoft YaHei".into()),
         };
         let patch = preset_patch(&preset, Some(&profile.content));
         let (_, saved) = patch_settings_in_state(&state, &patch, |_| {}).unwrap();
         assert_eq!(saved.audio.source, AudioSourceKind::Process);
+        assert_eq!(saved.audio.device_id.as_deref(), Some("dev-out"));
+        assert_eq!(saved.audio.mic_device_id.as_deref(), Some("dev-mic"));
+        assert_eq!(saved.audio.process_names, vec!["game.exe".to_string()]);
+        assert!(!saved.audio.noise_suppression);
+        assert!(saved.audio.auto_gain);
+        assert!(saved.audio.echo_cancel);
+        assert_eq!(saved.audio.silence_ms, 300);
+        assert_eq!(saved.audio.max_segment_ms, 9_000);
         assert_eq!(saved.asr.provider, AsrProviderKind::Sherpa);
         assert!(saved.asr.diarization.enabled);
+        assert_eq!(saved.asr.local.model_path, "models/ggml-base.bin");
+        assert!(saved.asr.local.use_gpu);
+        assert_eq!(saved.asr.sherpa.model_dir, "models/sherpa");
         assert_eq!(saved.translation.provider, TranslationProviderKind::Llm);
+        assert_eq!(saved.translation.source_language, "ja");
         assert_eq!(saved.translation.target_language, "en");
         assert_eq!(saved.translation.glossary, "NPC=非玩家角色");
         assert_eq!(saved.translation.fallback_providers, vec![TranslationProviderKind::DeepL, TranslationProviderKind::Google]);
         assert_eq!(saved.translation.llm.domain_preset, LlmDomainPreset::Game);
         assert_eq!(saved.overlay.style_preset, OverlayStylePreset::Minimal);
         assert_eq!(saved.overlay.snap_position, OverlaySnap::BottomCenter);
+        assert_eq!(saved.overlay.font_size, 28);
+        assert!((saved.overlay.opacity - 0.5).abs() < 1e-6);
+        assert!(!saved.overlay.show_original);
+        assert!(saved.overlay.show_translation);
+        assert_eq!(saved.overlay.font_family, "Microsoft YaHei");
 
         // 预设未关联术语表配置时不覆盖当前术语表。
         let mut plain = preset.clone();
@@ -1016,6 +1116,36 @@ mod tests {
         let patch = preset_patch(&plain, None);
         let (_, saved) = patch_settings_in_state(&state, &patch, |_| {}).unwrap();
         assert_eq!(saved.translation.glossary, "NPC=非玩家角色");
+
+        // 快照字段为 None / 空时不出现在补丁中，保留当前设置。
+        let minimal = ScenePreset { audio_source: AudioSourceKind::Loopback, ..ScenePreset::default() };
+        let minimal_patch = preset_patch(&minimal, None);
+        assert!(minimal_patch["audio"].get("deviceId").is_none());
+        assert!(minimal_patch["audio"].get("processNames").is_none());
+        assert!(minimal_patch["asr"].get("local").is_none());
+        assert!(minimal_patch["asr"].get("sherpa").is_none());
+        assert!(minimal_patch["translation"].get("sourceLanguage").is_none());
+        assert!(minimal_patch["overlay"].get("fontSize").is_none());
+        let (_, saved) = patch_settings_in_state(&state, &minimal_patch, |_| {}).unwrap();
+        assert_eq!(saved.audio.source, AudioSourceKind::Loopback);
+        assert_eq!(saved.audio.device_id.as_deref(), Some("dev-out"));
+        assert_eq!(saved.audio.mic_device_id.as_deref(), Some("dev-mic"));
+        assert_eq!(saved.audio.process_names, vec!["game.exe".to_string()]);
+        assert!(!saved.audio.noise_suppression);
+        assert!(saved.audio.auto_gain);
+        assert!(saved.audio.echo_cancel);
+        assert_eq!(saved.audio.silence_ms, 300);
+        assert_eq!(saved.audio.max_segment_ms, 9_000);
+        assert_eq!(saved.asr.local.model_path, "models/ggml-base.bin");
+        assert!(saved.asr.local.use_gpu);
+        assert_eq!(saved.asr.sherpa.model_dir, "models/sherpa");
+        assert_eq!(saved.translation.source_language, "ja");
+        assert_eq!(saved.translation.glossary, "NPC=非玩家角色");
+        assert_eq!(saved.overlay.font_size, 28);
+        assert!((saved.overlay.opacity - 0.5).abs() < 1e-6);
+        assert!(!saved.overlay.show_original);
+        assert!(saved.overlay.show_translation);
+        assert_eq!(saved.overlay.font_family, "Microsoft YaHei");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use crate::commands::settings::resolve_draft_settings;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::Settings;
-use crate::domain::stats::{MediaImportTask, MediaProgressPayload, ProviderStatus};
+use crate::domain::stats::{AudioCaptureTestResult, MediaImportTask, MediaProgressPayload, ProviderStatus};
 use crate::domain::subtitle::{PipelinePhase, PipelineState};
 use crate::frontend_events::{PipelineErrorPayload, EVENT_MEDIA_PROGRESS, EVENT_PIPELINE_ERROR};
 use crate::paths;
@@ -127,6 +127,11 @@ pub async fn test_translation(state: St<'_>, text: Str, settings: OptSet) -> Res
     })
 }
 #[tauri::command]
+pub async fn test_audio_capture(state: State<'_, AppState>) -> AppResult<AudioCaptureTestResult> {
+    let settings = state.settings.read().unwrap().clone();
+    state.pipeline.test_audio_capture(&settings).await
+}
+#[tauri::command]
 pub fn app_info() -> Res<AppInfo> {
     Ok(AppInfo { version: env!("CARGO_PKG_VERSION").to_string(), data_dir: paths::data_dir().display().to_string() })
 }
@@ -174,26 +179,27 @@ pub async fn export_session_audio(app: H, session_id: i64) -> Res<Option<String>
     .map_err(|err| AppError::Io(format!("导出录音任务异常终止：{err}")))??;
     Ok(Some(target.to_string_lossy().into_owned()))
 }
-/// 选择并导入离线媒体文件（mp3/wav/flac/ogg/m4a/aac），后台解码、识别、翻译并写入新会话。
+/// 选择并导入离线媒体文件（mp3/wav/flac/ogg/m4a/aac/mp4），后台解码、识别、翻译并写入新会话；
+/// 隐私模式下导入为临时会话，不进入历史列表。
 #[tauri::command]
 pub async fn import_media_file(app: H, state: St<'_>) -> Res<Option<MediaImportTask>> {
     let picked = app
         .dialog()
         .file()
-        .add_filter("音频文件", &["mp3", "wav", "flac", "ogg", "m4a", "aac"])
+        .add_filter("音视频文件", &["mp3", "wav", "flac", "ogg", "m4a", "aac", "mp4"])
         .blocking_pick_file();
     let Some(file_path) = picked else {
         return Ok(None);
     };
     let path = file_path.into_path().map_err(|err| AppError::Io(format!("文件路径无效：{err}")))?;
     let settings = state.settings.read().unwrap().clone();
-    if !settings.history.enabled {
-        return Err(AppError::coded("history.disabled", "隐私模式已开启，无法导入媒体文件"));
-    }
     let file_name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "media".to_string());
     let session_id = state
         .history
         .create_session(&settings.translation.source_language, &settings.translation.target_language)?;
+    if !settings.history.enabled {
+        state.history.mark_session_ephemeral(session_id)?;
+    }
     if let Err(err) = state.history.rename_session(session_id, Some(&file_name)) {
         log::warn!("命名导入会话失败：{err}");
     }

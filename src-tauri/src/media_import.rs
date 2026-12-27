@@ -9,7 +9,7 @@ use std::path::Path;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{FormatOptions, Track};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
@@ -33,7 +33,15 @@ fn decode_error(message: impl Into<String>) -> AppError {
     AppError::coded("media.decode_failed", message)
 }
 
-/// 用 symphonia 解码音频文件为 16k 单声道 f32 采样（mp3/wav/flac/ogg/aac/m4a）。
+/// 优先选择首个带采样率的音频轨道；容器（如 mp4）的默认轨道可能是视频时避免误选。
+fn select_audio_track<'a>(tracks: &'a [Track], default: Option<&'a Track>) -> Option<&'a Track> {
+    tracks
+        .iter()
+        .find(|track| track.codec_params.sample_rate.map(|rate| rate > 0).unwrap_or(false))
+        .or(default)
+}
+
+/// 用 symphonia 解码音频文件为 16k 单声道 f32 采样（mp3/wav/flac/ogg/aac/m4a 以及 mp4 容器中的音频轨道）。
 pub fn decode_media(path: &Path) -> AppResult<DecodedMedia> {
     let file = File::open(path).map_err(|err| decode_error(format!("无法打开媒体文件：{err}")))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -45,7 +53,7 @@ pub fn decode_media(path: &Path) -> AppResult<DecodedMedia> {
         .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
         .map_err(|err| decode_error(format!("无法识别媒体格式：{err}")))?;
     let mut format = probed.format;
-    let track = format.default_track().ok_or_else(|| decode_error("媒体文件不包含音频轨道"))?;
+    let track = select_audio_track(format.tracks(), format.default_track()).ok_or_else(|| decode_error("媒体文件不包含音频轨道"))?;
     let track_id = track.id;
     let codec_params = track.codec_params.clone();
     let sample_rate = codec_params.sample_rate.filter(|rate| *rate > 0).ok_or_else(|| decode_error("媒体文件缺少采样率信息"))?;
@@ -195,6 +203,22 @@ mod tests {
         let fallback = segment_decoded(&silent, &settings);
         assert_eq!(fallback.len(), 1);
         assert_eq!(fallback[0].duration_ms, 1000);
+    }
+
+    #[test]
+    fn selects_first_audio_track_over_default_video_track() {
+        use symphonia::core::codecs::CodecParameters;
+        let video = Track::new(1, CodecParameters::new());
+        let mut audio_params = CodecParameters::new();
+        audio_params.with_sample_rate(48_000);
+        let audio = Track::new(2, audio_params);
+        let tracks = [video, audio];
+        let picked = select_audio_track(&tracks, tracks.first()).unwrap();
+        assert_eq!(picked.id, 2);
+
+        let video_only = [Track::new(1, CodecParameters::new())];
+        let fallback = select_audio_track(&video_only, video_only.first()).unwrap();
+        assert_eq!(fallback.id, 1);
     }
 
     #[test]

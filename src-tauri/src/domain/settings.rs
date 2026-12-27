@@ -109,6 +109,7 @@ impl Settings {
         if self.sync.enabled && self.sync.dir.trim().is_empty() {
             return Err(AppError::Validation("开启同步时必须设置同步目录".into()));
         }
+        ensure_range!(self.sync.auto_sync_interval_min, 0..=1440, "自动同步间隔", "分钟");
         ensure_range!(t.retry_base_delay_ms, 100..=5000, "重试基础间隔", "毫秒");
         ensure_range!(self.history.retention_days, 0..=3650, "历史保留天数", "天");
         ensure_range!(self.history.retention_max_sessions, 0..=100_000, "历史保留会话数", "");
@@ -123,6 +124,30 @@ impl Settings {
                 return Err(AppError::Validation(format!("术语表「{}」不能超过 {MAX_GLOSSARY_CHARS} 个字符", profile.name)));
             }
         }
+        for preset in &self.general.presets {
+            if let Some(silence_ms) = preset.silence_ms {
+                ensure_range!(silence_ms, 150..=3000, "预设静音结束时长", "毫秒");
+            }
+            if let Some(max_segment_ms) = preset.max_segment_ms {
+                ensure_range!(max_segment_ms, 1000..=15000, "预设最长分段时长", "毫秒");
+            }
+            if let Some(source_language) = preset.source_language.as_deref() {
+                if !is_valid_source_language(source_language) {
+                    return Err(AppError::Validation(format!("场景预设「{}」的源语言无效：{source_language}", preset.name)));
+                }
+            }
+            if let Some(font_size) = preset.overlay_font_size {
+                ensure_range!(font_size, 14..=48, "预设悬浮窗字号", "");
+            }
+            if let Some(opacity) = preset.overlay_opacity {
+                ensure_range!(opacity, 0.2..=1.0, "预设悬浮窗透明度", "");
+            }
+            if let Some(font_family) = preset.overlay_font_family.as_deref() {
+                if font_family.chars().count() > 120 {
+                    return Err(AppError::Validation("预设悬浮窗字体名称过长".into()));
+                }
+            }
+        }
         self.proxy.validate()?;
         ensure_range!(self.general.main_window_width, 720..=2400, "主窗口宽度", "");
         ensure_range!(self.general.main_window_height, 480..=1600, "主窗口高度", "");
@@ -134,6 +159,7 @@ impl Settings {
 pub struct SyncSettings {
     pub enabled: bool,
     pub dir: String,
+    pub auto_sync_interval_min: u32,
 }
 fn ensure_base_url(value: &str, label: &str) -> AppResult<()> {
     let raw = value.trim();
@@ -276,6 +302,7 @@ pub struct TranslationSettings {
     pub enabled: bool,
     pub extra_target_languages: Vec<String>,
     pub speculative_translation: bool,
+    pub memory_enabled: bool,
     pub speaker_languages: std::collections::BTreeMap<String, String>,
     pub baidu: BaiduConfig,
     pub youdao: YoudaoConfig,
@@ -306,6 +333,7 @@ impl Default for TranslationSettings {
             enabled: true,
             extra_target_languages: Vec::new(),
             speculative_translation: true,
+            memory_enabled: true,
             speaker_languages: std::collections::BTreeMap::new(),
             baidu: BaiduConfig::default(),
             youdao: YoudaoConfig::default(),
@@ -614,10 +642,33 @@ pub struct ScenePreset {
     pub llm_domain_preset: LlmDomainPreset,
     pub show_overlay: bool,
     pub snap_position: OverlaySnap,
+    // 完整快照字段：None 表示不覆盖当前设置，保持旧预设兼容。
+    pub audio_device_id: Option<String>,
+    pub audio_mic_device_id: Option<String>,
+    pub audio_process_names: Vec<String>,
+    pub noise_suppression: Option<bool>,
+    pub auto_gain: Option<bool>,
+    pub echo_cancel: Option<bool>,
+    pub silence_ms: Option<u32>,
+    pub max_segment_ms: Option<u32>,
+    pub source_language: Option<String>,
+    pub asr_model_path: Option<String>,
+    pub asr_use_gpu: Option<bool>,
+    pub sherpa_model_dir: Option<String>,
+    pub overlay_font_size: Option<u32>,
+    pub overlay_opacity: Option<f32>,
+    pub overlay_show_original: Option<bool>,
+    pub overlay_show_translation: Option<bool>,
+    pub overlay_font_family: Option<String>,
 }
 impl Default for ScenePreset {
     fn default() -> Self {
-        Self { id: String::new(), name: String::new(), audio_source: AudioSourceKind::Loopback, asr_provider: AsrProviderKind::WhisperLocal, translation_provider: TranslationProviderKind::Google, target_language: "zh-CN".into(), overlay_style: OverlayStylePreset::Classic, builtin: false, glossary_profile_id: String::new(), fallback_providers: Vec::new(), diarization_enabled: false, llm_domain_preset: LlmDomainPreset::General, show_overlay: true, snap_position: OverlaySnap::None }
+        Self {
+            id: String::new(), name: String::new(), audio_source: AudioSourceKind::Loopback, asr_provider: AsrProviderKind::WhisperLocal, translation_provider: TranslationProviderKind::Google, target_language: "zh-CN".into(), overlay_style: OverlayStylePreset::Classic, builtin: false, glossary_profile_id: String::new(), fallback_providers: Vec::new(), diarization_enabled: false, llm_domain_preset: LlmDomainPreset::General, show_overlay: true, snap_position: OverlaySnap::None,
+            audio_device_id: None, audio_mic_device_id: None, audio_process_names: Vec::new(), noise_suppression: None, auto_gain: None, echo_cancel: None, silence_ms: None, max_segment_ms: None,
+            source_language: None, asr_model_path: None, asr_use_gpu: None, sherpa_model_dir: None,
+            overlay_font_size: None, overlay_opacity: None, overlay_show_original: None, overlay_show_translation: None, overlay_font_family: None,
+        }
     }
 }
 pub fn default_presets() -> Vec<ScenePreset> {

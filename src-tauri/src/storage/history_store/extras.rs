@@ -39,7 +39,7 @@ fn write_session_tags(conn: &Connection, session_id: i64, tags: &[String]) -> Ap
 impl SqliteHistoryStore {
     pub(super) fn list_tags(&self) -> AppResult<Vec<String>> {
         let conn = self.lock()?;
-        let mut stmt = conn.prepare("SELECT DISTINCT tag FROM session_tags ORDER BY tag ASC")?;
+        let mut stmt = conn.prepare("SELECT DISTINCT st.tag FROM session_tags st JOIN sessions s ON s.id = st.session_id WHERE s.ephemeral = 0 ORDER BY st.tag ASC")?;
         let tags = stmt.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(tags)
     }
@@ -334,7 +334,7 @@ impl SqliteHistoryStore {
         let sql = if session_id.is_some() {
             "SELECT original, translated, edited FROM segments WHERE session_id = ?1 AND translated IS NOT NULL AND trim(original) <> '' AND trim(translated) <> ''"
         } else {
-            "SELECT original, translated, edited FROM segments WHERE translated IS NOT NULL AND trim(original) <> '' AND trim(translated) <> ''"
+            "SELECT original, translated, edited FROM segments WHERE translated IS NOT NULL AND trim(original) <> '' AND trim(translated) <> '' AND session_id IN (SELECT id FROM sessions WHERE ephemeral = 0)"
         };
         let mut stmt = conn.prepare(sql)?;
         let rows: Vec<(String, String, i64)> = match session_id {
@@ -530,7 +530,7 @@ impl SqliteHistoryStore {
         let conn = self.lock()?;
         type SessionRow = (i64, String, String, Option<String>, String, String, Option<String>, bool, String);
         let session_rows: Vec<SessionRow> = {
-            let mut stmt = conn.prepare("SELECT id, sync_id, started_at, ended_at, source_lang, target_lang, title, favorite, tags FROM sessions ORDER BY started_at ASC, id ASC")?;
+            let mut stmt = conn.prepare("SELECT id, sync_id, started_at, ended_at, source_lang, target_lang, title, favorite, tags FROM sessions WHERE ephemeral = 0 ORDER BY started_at ASC, id ASC")?;
             let rows = stmt
                 .query_map([], |row| {
                     Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get::<_, i64>(7)? != 0, row.get(8)?))
@@ -598,9 +598,56 @@ impl SqliteHistoryStore {
                 result.skipped_sessions = result.skipped_sessions.saturating_add(1);
                 continue;
             }
-            let exists = tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE sync_id = ?1)", params![sync_id], |row| row.get::<_, bool>(0))?;
-            if exists {
+            let existing: Option<(i64, Option<String>)> = tx
+                .query_row("SELECT id, title FROM sessions WHERE sync_id = ?1", params![sync_id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?;
+            if let Some((existing_id, existing_title)) = existing {
                 result.skipped_sessions = result.skipped_sessions.saturating_add(1);
+                let local_segments: i64 = tx.query_row("SELECT COUNT(*) FROM segments WHERE session_id = ?1", params![existing_id], |row| row.get(0))?;
+                let mut merged = 0u32;
+                for segment in &session.segments {
+                    let inserted = tx.execute(
+                        "INSERT INTO segments (session_id, ts_ms, original, translated, translated_secondary, detected_lang, target_lang, speaker, duration_ms, latency_ms, translated_extra, edited, translation_skipped, asr_ms, translate_ms) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15 WHERE NOT EXISTS (SELECT 1 FROM segments WHERE session_id = ?1 AND ts_ms = ?2 AND original = ?3)",
+                        params![
+                            existing_id,
+                            segment.ts_ms,
+                            segment.original,
+                            segment.translated,
+                            segment.translated_secondary,
+                            segment.detected_lang,
+                            segment.target_lang,
+                            segment.speaker,
+                            i64::from(segment.duration_ms),
+                            i64::from(segment.latency_ms),
+                            translated_extra_json(&segment.translated_extra),
+                            i64::from(segment.edited),
+                            i64::from(segment.translation_skipped),
+                            i64::from(segment.asr_ms),
+                            i64::from(segment.translate_ms),
+                        ],
+                    )?;
+                    if inserted > 0 {
+                        merged = merged.saturating_add(1);
+                    }
+                }
+                for bookmark in &session.bookmarks {
+                    let created_at = if bookmark.created_at.trim().is_empty() { now_rfc3339() } else { bookmark.created_at.clone() };
+                    tx.execute(
+                        "INSERT INTO session_bookmarks (session_id, ts_ms, label, created_at) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM session_bookmarks WHERE session_id = ?1 AND ts_ms = ?2 AND label = ?3)",
+                        params![existing_id, bookmark.ts_ms, bookmark.label.trim(), created_at],
+                    )?;
+                }
+                let mut merged_tags = session_tags(&tx, existing_id)?;
+                merged_tags.extend(session.tags.iter().cloned());
+                write_session_tags(&tx, existing_id, &normalize_tags(&merged_tags))?;
+                result.merged_segments = result.merged_segments.saturating_add(merged);
+                result.conflicts.push(SyncConflict {
+                    sync_id: sync_id.to_string(),
+                    title: existing_title.or_else(|| session.title.clone()).unwrap_or_default(),
+                    local_segments: to_u32(local_segments),
+                    remote_segments: to_u32(session.segments.len() as i64),
+                    merged_segments: merged,
+                });
                 continue;
             }
             let started_at = if session.started_at.trim().is_empty() { now_rfc3339() } else { session.started_at.clone() };
@@ -666,6 +713,206 @@ impl SqliteHistoryStore {
         }
         tx.commit()?;
         Ok(result)
+    }
+
+    pub(super) fn delete_sessions(&self, ids: &[i64]) -> AppResult<u32> {
+        let mut unique: Vec<i64> = Vec::new();
+        for id in ids {
+            if !unique.contains(id) {
+                unique.push(*id);
+            }
+        }
+        if unique.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let mut deleted = 0u32;
+        for id in &unique {
+            deleted = deleted.saturating_add(to_u32(tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])? as i64));
+        }
+        tx.commit()?;
+        drop(conn);
+        for id in &unique {
+            remove_audio_file(*id);
+        }
+        Ok(deleted)
+    }
+
+    pub(super) fn delete_segments(&self, ids: &[i64]) -> AppResult<u32> {
+        let mut unique: Vec<i64> = Vec::new();
+        for id in ids {
+            if !unique.contains(id) {
+                unique.push(*id);
+            }
+        }
+        if unique.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let mut deleted = 0u32;
+        for id in &unique {
+            deleted = deleted.saturating_add(to_u32(tx.execute("DELETE FROM segments WHERE id = ?1", params![id])? as i64));
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    pub(super) fn set_sessions_tags(&self, ids: &[i64], tags: &[String]) -> AppResult<u32> {
+        let mut unique: Vec<i64> = Vec::new();
+        for id in ids {
+            if !unique.contains(id) {
+                unique.push(*id);
+            }
+        }
+        if unique.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let mut updated = 0u32;
+        for id in &unique {
+            if !session_exists(&tx, *id)? {
+                continue;
+            }
+            write_session_tags(&tx, *id, tags)?;
+            updated = updated.saturating_add(1);
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub(super) fn replace_in_session(&self, session_id: i64, query: &str, replacement: &str, fields: &str) -> AppResult<u32> {
+        let needle = query.trim();
+        if needle.is_empty() {
+            return Err(AppError::Validation("查找内容不能为空".into()));
+        }
+        let mode = match fields.trim().to_ascii_lowercase().as_str() {
+            "original" => "original",
+            "translated" => "translated",
+            "both" => "both",
+            other => return Err(AppError::Validation(format!("不支持的替换范围：{other}"))),
+        };
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        if !session_exists(&tx, session_id)? {
+            return Err(not_found("会话", session_id));
+        }
+        let segments = query_segments(&tx, session_id)?;
+        let mut changed = 0u32;
+        for segment in segments {
+            let next_original = if mode == "original" || mode == "both" { segment.original.replace(needle, replacement) } else { segment.original.clone() };
+            let next_translated = if (mode == "translated" || mode == "both") && segment.translated.is_some() {
+                segment.translated.as_ref().map(|text| text.replace(needle, replacement))
+            } else {
+                segment.translated.clone()
+            };
+            let next_secondary = if (mode == "translated" || mode == "both") && segment.translated_secondary.is_some() {
+                segment.translated_secondary.as_ref().map(|text| text.replace(needle, replacement))
+            } else {
+                segment.translated_secondary.clone()
+            };
+            if next_original == segment.original && next_translated == segment.translated && next_secondary == segment.translated_secondary {
+                continue;
+            }
+            let skipped = if next_translated.is_some() { false } else { segment.translation_skipped };
+            tx.execute(
+                "UPDATE segments SET original = ?1, translated = ?2, translated_secondary = ?3, edited = 1, translation_skipped = ?4 WHERE id = ?5",
+                params![next_original, next_translated, next_secondary, i64::from(skipped), segment.id],
+            )?;
+            changed = changed.saturating_add(1);
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    pub(super) fn update_segment_speaker(&self, segment_id: i64, speaker: Option<&str>) -> AppResult<SubtitleSegment> {
+        let normalized = speaker.map(str::trim).filter(|value| !value.is_empty());
+        let conn = self.lock()?;
+        execute_existing(&conn, "UPDATE segments SET speaker = ?1 WHERE id = ?2", params![normalized, segment_id], "字幕段", segment_id)?;
+        conn.query_row(&format!("SELECT {SEGMENT_COLUMNS} FROM segments WHERE id = ?1"), params![segment_id], segment_from_row).map_err(Into::into)
+    }
+
+    pub(super) fn remember_translation(&self, source: &str, target_lang: &str, translated: &str) -> AppResult<()> {
+        let source = source.trim();
+        let target_lang = target_lang.trim();
+        let translated = translated.trim();
+        if source.is_empty() || target_lang.is_empty() || translated.is_empty() || source.chars().count() > 2000 || translated.chars().count() > 2000 {
+            return Ok(());
+        }
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO translation_memory (source, target_lang, translated, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(source, target_lang) DO UPDATE SET translated = excluded.translated, updated_at = excluded.updated_at",
+            params![source, target_lang, translated, now_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn lookup_translation_memory(&self, source: &str, target_lang: &str) -> AppResult<Option<String>> {
+        let source = source.trim();
+        let target_lang = target_lang.trim();
+        if source.is_empty() || target_lang.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.lock()?;
+        Ok(conn
+            .query_row("SELECT translated FROM translation_memory WHERE source = ?1 AND target_lang = ?2", params![source, target_lang], |row| row.get::<_, String>(0))
+            .optional()?)
+    }
+
+    pub(super) fn list_translation_memory(&self) -> AppResult<Vec<TranslationMemoryEntry>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare("SELECT id, source, target_lang, translated, updated_at FROM translation_memory ORDER BY updated_at DESC, id DESC LIMIT 500")?;
+        let entries = stmt
+            .query_map([], |row| {
+                Ok(TranslationMemoryEntry {
+                    id: row.get(0)?,
+                    source: row.get(1)?,
+                    target_lang: row.get(2)?,
+                    translated: row.get(3)?,
+                    updated_at: row.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(entries)
+    }
+
+    pub(super) fn delete_translation_memory(&self, id: i64) -> AppResult<()> {
+        let conn = self.lock()?;
+        execute_existing(&conn, "DELETE FROM translation_memory WHERE id = ?1", params![id], "译文偏好", id)
+    }
+
+    pub(super) fn clear_translation_memory(&self) -> AppResult<u32> {
+        let conn = self.lock()?;
+        Ok(to_u32(conn.execute("DELETE FROM translation_memory", [])? as i64))
+    }
+
+    pub(super) fn mark_session_ephemeral(&self, session_id: i64) -> AppResult<()> {
+        let conn = self.lock()?;
+        execute_existing(&conn, "UPDATE sessions SET ephemeral = 1 WHERE id = ?1", params![session_id], "会话", session_id)
+    }
+
+    pub(super) fn purge_ephemeral_sessions(&self) -> AppResult<u32> {
+        let mut conn = self.lock()?;
+        let ids: Vec<i64> = {
+            let mut stmt = conn.prepare("SELECT id FROM sessions WHERE ephemeral = 1")?;
+            let rows = stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = conn.transaction()?;
+        for id in &ids {
+            tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
+        }
+        tx.commit()?;
+        drop(conn);
+        for id in &ids {
+            remove_audio_file(*id);
+        }
+        Ok(to_u32(ids.len() as i64))
     }
 }
 
@@ -1412,5 +1659,67 @@ mod tests {
         let samples: Vec<i16> = pcm.chunks_exact(2).map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]])).collect();
         assert_eq!(samples, vec![1, 2, 3, 4, 5]);
         assert!(!concat_wav_files(&[dir.path().join("missing.wav")], &dir.path().join("none.wav")).unwrap());
+    }
+
+    #[test]
+    fn batch_memory_ephemeral_replace_and_speaker_operations() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let first = store.create_session("en", "zh-CN").unwrap();
+        let second = store.create_session("en", "zh-CN").unwrap();
+        let ephemeral = store.create_session("en", "zh-CN").unwrap();
+        let s1 = store.add_segment(first, seg(1_000, "hello world", Some("你好世界"))).unwrap();
+        let s2 = store.add_segment(first, seg(2_000, "hello there", Some("你好呀"))).unwrap();
+        let s3 = store.add_segment(second, seg(3_000, "other", Some("其他"))).unwrap();
+        store.add_segment(ephemeral, seg(4_000, "temp", Some("临时"))).unwrap();
+
+        // 临时会话不进入列表、搜索、标签与同步包，并在清理时删除
+        store.mark_session_ephemeral(ephemeral).unwrap();
+        store.set_session_tags(ephemeral, &["临时".into()]).unwrap();
+        store.set_session_tags(first, &["正式".into()]).unwrap();
+        assert_eq!(store.list_sessions().unwrap().len(), 2);
+        assert!(store.search_sessions("temp").unwrap().is_empty());
+        assert_eq!(store.list_tags().unwrap(), vec!["正式".to_string()]);
+        assert_eq!(store.sync_bundle().unwrap().sessions.len(), 2);
+        assert_eq!(store.purge_ephemeral_sessions().unwrap(), 1);
+        assert_eq!(store.list_sessions().unwrap().len(), 2);
+
+        // 批量标签、批量删除字幕与会话
+        assert_eq!(store.set_sessions_tags(&[first, second], &["批量".into()]).unwrap(), 2);
+        assert_eq!(store.list_sessions().unwrap().iter().find(|s| s.id == second).unwrap().tags, vec!["批量".to_string()]);
+        assert_eq!(store.delete_segments(&[s3]).unwrap(), 1);
+        assert_eq!(store.delete_sessions(&[second]).unwrap(), 1);
+        assert_eq!(store.list_sessions().unwrap().len(), 1);
+
+        // 查找替换：译文范围只改译文并标记人工编辑
+        let changed = store.replace_in_session(first, "你好", "您好", "translated").unwrap();
+        assert_eq!(changed, 2);
+        let segments = store.session_segments(first).unwrap();
+        assert_eq!(segments[0].translated.as_deref(), Some("您好世界"));
+        assert_eq!(segments[0].original, "hello world");
+        assert!(segments.iter().all(|segment| segment.edited));
+        assert_eq!(store.replace_in_session(first, "hello", "hi", "both").unwrap(), 2);
+        assert_eq!(store.session_segments(first).unwrap()[0].original, "hi world");
+
+        // 单段说话人修改
+        let updated = store.update_segment_speaker(s2, Some(" Alice ")).unwrap();
+        assert_eq!(updated.speaker.as_deref(), Some("Alice"));
+        let cleared = store.update_segment_speaker(s2, None).unwrap();
+        assert_eq!(cleared.speaker, None);
+
+        // 译文偏好记忆：upsert、查询、列表、删除、清空
+        store.remember_translation("hello", "zh-CN", "你好").unwrap();
+        store.remember_translation("hello", "zh-CN", "您好").unwrap();
+        assert_eq!(store.lookup_translation_memory("hello", "zh-CN").unwrap().as_deref(), Some("您好"));
+        assert_eq!(store.lookup_translation_memory("hello", "ja").unwrap(), None);
+        let entries = store.list_translation_memory().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].translated, "您好");
+        store.delete_translation_memory(entries[0].id).unwrap();
+        assert!(store.list_translation_memory().unwrap().is_empty());
+        store.remember_translation("a", "zh-CN", "甲").unwrap();
+        store.remember_translation("b", "zh-CN", "乙").unwrap();
+        assert_eq!(store.clear_translation_memory().unwrap(), 2);
+        let _ = s1;
     }
 }

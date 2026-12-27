@@ -7,15 +7,15 @@
 mod tests {
     use crate::audio::{AudioDeviceInfo, AudioProcessInfo};
     use crate::commands::{
-        ApiKeyField, AppInfo, AsrTestOutput, DataStats, EngineReadiness, OverlayPreset, ReadinessItem, SecretStatus,
+        ApiKeyField, AppInfo, AsrTestOutput, DataStats, EngineReadiness, OverlayPreset, ReadinessIssue, ReadinessItem, SecretStatus,
         SettingsResetSection, TranslationTestOutput, UpdateInfo,
     };
     use crate::domain::model::{BenchmarkResult, ModelFileSpec, ModelRecommendation, SpeechModelKind, SpeechModelSpec, SpeechModelStatus};
     use crate::domain::settings::Settings;
     use crate::domain::stats::{
-        DailyUsage, ExportVariant, GlossaryCandidate, HistoryFilter, MediaImportTask, MediaProgressPayload, ProviderStatus,
-        ProviderUsage, RuntimeStatsSnapshot, SessionDiagnostics, SessionPage, SummaryResult, SyncResult, UsageDay, UsageReport,
-        UsageStats, VoiceprintInfo, WebOverlayInfo,
+        AudioCaptureTestResult, DailyUsage, ExportVariant, GlossaryCandidate, HistoryFilter, MediaImportTask, MediaProgressPayload, ProviderStatus,
+        ProviderUsage, RuntimeStatsSnapshot, SessionDiagnostics, SessionPage, SummaryResult, SyncConflict, SyncResult, TranslationMemoryEntry,
+        UsageDay, UsageReport, UsageStats, VoiceprintInfo, WebOverlayInfo,
     };
     use crate::domain::subtitle::{Bookmark, InterimSubtitle, PipelinePhase, PipelineState, SessionSearchResult, SessionSummary, SubtitleSegment};
     use crate::frontend_events::{
@@ -86,6 +86,9 @@ mod tests {
         export::<MediaImportTask>(&cfg);
         export::<MediaProgressPayload>(&cfg);
         export::<SyncResult>(&cfg);
+        export::<SyncConflict>(&cfg);
+        export::<TranslationMemoryEntry>(&cfg);
+        export::<AudioCaptureTestResult>(&cfg);
         export::<WebOverlayInfo>(&cfg);
         export::<ProviderStatus>(&cfg);
 
@@ -101,6 +104,7 @@ mod tests {
 
         // 命令输入输出与设置元数据。
         export::<ReadinessItem>(&cfg);
+        export::<ReadinessIssue>(&cfg);
         export::<EngineReadiness>(&cfg);
         export::<DataStats>(&cfg);
         export::<AppInfo>(&cfg);

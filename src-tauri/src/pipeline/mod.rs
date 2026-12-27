@@ -14,6 +14,7 @@ use crate::audio::AudioSource;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::language::iso639_1;
 use crate::domain::settings::{AsrProviderKind, AsrSettings, AudioSettings, ProxySettings, Settings, TranslationSettings};
+use crate::domain::stats::AudioCaptureTestResult;
 use crate::domain::subtitle::{InterimSubtitle, PipelinePhase, PipelineState, SubtitleSegment};
 use crate::providers::cache::TranslationCache;
 use crate::providers::speaker::SpeakerTracker;
@@ -28,6 +29,8 @@ const RECONNECT_MAX_ATTEMPTS: u32 = 10;
 const RECONNECT_BASE_MS: u64 = 500;
 const RECONNECT_MAX_MS: u64 = 3000;
 const STREAM_FEED_SAMPLES: usize = TARGET_SAMPLE_RATE as usize / 10;
+/// 音频采集测试的最长采样数（16k 下 3 秒）。
+const CAPTURE_TEST_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 3;
 const PARTIAL_THROTTLE: Duration = Duration::from_millis(150);
 /// 流式 partial 推测翻译的防抖时长。
 const SPECULATIVE_DEBOUNCE_MS: u64 = 350;
@@ -293,6 +296,7 @@ impl Pipeline {
         *self.shared.secondary_target_lang.write().unwrap() = settings.translation.secondary_target_language.clone();
         self.shared.bidirectional.store(settings.translation.bidirectional, Ordering::SeqCst);
         self.shared.translation_enabled.store(settings.translation.enabled, Ordering::SeqCst);
+        self.shared.memory_enabled.store(settings.translation.memory_enabled, Ordering::SeqCst);
         self.shared.speculative.store(settings.translation.speculative_translation, Ordering::SeqCst);
         *self.shared.extra_target_langs.write().unwrap() = settings.translation.extra_target_languages.clone();
         *self.shared.speaker_languages.write().unwrap() = settings.translation.speaker_languages.clone();
@@ -947,6 +951,7 @@ impl PipelineService {
             bidirectional: AtomicBool::new(settings.translation.bidirectional),
             translator: RwLock::new(translator),
             translation_enabled: AtomicBool::new(settings.translation.enabled),
+            memory_enabled: AtomicBool::new(settings.translation.memory_enabled),
             extra_target_langs: RwLock::new(settings.translation.extra_target_languages.clone()),
             speculative: AtomicBool::new(settings.translation.speculative_translation),
             speaker_languages: RwLock::new(settings.translation.speaker_languages.clone()),
@@ -1028,7 +1033,11 @@ impl PipelineService {
             &settings.translation.extra_target_languages,
             speaker_lang.as_deref(),
         );
-        let usage = UsageSink { history: self.history.as_ref(), persist: settings.history.enabled };
+        let usage = UsageSink {
+            history: self.history.as_ref(),
+            persist: settings.history.enabled,
+            memory_enabled: settings.translation.memory_enabled,
+        };
         let outcome = worker::execute_translation(&translator, usage, &segment.original, &settings.translation.source_language, segment.detected_lang.as_deref(), &plan, &context).await;
         let primary = outcome.primary?;
         let secondary = match outcome.secondary {
@@ -1090,7 +1099,11 @@ impl PipelineService {
         let total = candidates.len() as u32;
         let translator = self.cached_translator(settings)?;
         (self.sink)(PipelineEvent::RetranslateProgress { session_id, done: 0, total });
-        let usage = UsageSink { history: self.history.as_ref(), persist: settings.history.enabled };
+        let usage = UsageSink {
+            history: self.history.as_ref(),
+            persist: settings.history.enabled,
+            memory_enabled: settings.translation.memory_enabled,
+        };
         let mut updated = 0u32;
         for (index, segment) in candidates.iter().enumerate() {
             let done = index as u32 + 1;
@@ -1167,6 +1180,67 @@ impl PipelineService {
         let simplified = matches!(settings.translation.source_language.as_str(), "zh-CN" | "auto");
         let prompt = worker::compose_asr_prompt(base_prompt.as_deref(), simplified, None);
         asr.transcribe(AsrInput { wav, language: asr_language(&settings.translation.source_language), prompt }).await
+    }
+    /// 音频采集测试：采样至多约 3 秒，统计电平与人声时长；有声音时调用识别服务。
+    pub async fn test_audio_capture(&self, settings: &Settings) -> AppResult<AudioCaptureTestResult> {
+        let mut source = (self.sources)(&settings.audio, &self.runtime_stats)?;
+        let threshold = settings.audio.threshold;
+        let samples = tokio::task::spawn_blocking(move || -> AppResult<Vec<f32>> {
+            let started = Instant::now();
+            let mut samples: Vec<f32> = Vec::new();
+            // 采集端每次回调的块大小因平台而异（约 10ms–100ms），按样本数与墙钟双上限收敛。
+            for _ in 0..600 {
+                if samples.len() >= CAPTURE_TEST_SAMPLES || started.elapsed() >= Duration::from_secs(5) {
+                    break;
+                }
+                match source.next_chunk() {
+                    Ok(Some(chunk)) => samples.extend_from_slice(&chunk),
+                    Ok(None) => break,
+                    Err(err) => {
+                        source.stop();
+                        return Err(err);
+                    }
+                }
+            }
+            source.stop();
+            Ok(samples)
+        })
+        .await
+        .map_err(|err| AppError::Io(format!("音频采集测试任务异常终止：{err}")))??;
+        let overall_rms = rms(&samples);
+        let peak = samples.iter().fold(0.0f32, |acc, &sample| acc.max(sample.abs()));
+        let voiced_ms = samples
+            .chunks_exact(TARGET_SAMPLE_RATE as usize / 100)
+            .filter(|window| rms(window) >= threshold)
+            .count() as u32
+            * 10;
+        let duration_ms = (samples.len() as u64 * 1000 / TARGET_SAMPLE_RATE as u64).min(u32::MAX as u64) as u32;
+        if samples.is_empty() || peak < 1e-5 {
+            return Ok(AudioCaptureTestResult {
+                text: String::new(),
+                detected_language: None,
+                rms: overall_rms,
+                peak,
+                threshold,
+                voiced_ms,
+                duration_ms,
+            });
+        }
+        let asr = self.cached_asr(settings)?;
+        let wav = encode_wav_16k_mono(&samples);
+        let base_prompt = providers::asr_glossary_prompt(&settings.translation.glossary);
+        let simplified = matches!(settings.translation.source_language.as_str(), "zh-CN" | "auto");
+        let prompt = worker::compose_asr_prompt(base_prompt.as_deref(), simplified, None);
+        let output = asr.transcribe(AsrInput { wav, language: asr_language(&settings.translation.source_language), prompt }).await?;
+        Ok(AudioCaptureTestResult {
+            text: output.text.trim().to_string(),
+            detected_language: output.detected_language,
+            rms: overall_rms,
+            peak,
+            threshold,
+            voiced_ms,
+            duration_ms,
+        })
     }
     async fn translate_text(&self, settings: &Settings, text: String, context: Vec<String>) -> AppResult<TranslateOutput> {
         let translation = &settings.translation;
@@ -1247,7 +1321,11 @@ impl PipelineService {
         let simplified = matches!(settings.translation.source_language.as_str(), "zh-CN" | "auto");
         let mut last_accepted: Option<String> = None;
         let mut context_pairs: VecDeque<(String, Option<String>)> = VecDeque::new();
-        let usage = worker::UsageSink { history: self.history.as_ref(), persist: true };
+        let usage = worker::UsageSink {
+            history: self.history.as_ref(),
+            persist: true,
+            memory_enabled: settings.translation.memory_enabled,
+        };
         let mut inserted = 0u32;
         let mut last_error: Option<AppError> = None;
         for (index, segment) in segments.iter().enumerate() {
@@ -1788,6 +1866,40 @@ mod tests {
         let events = h.events.lock().unwrap();
         assert!(events.iter().any(|event| matches!(event, PipelineEvent::Error { phase, message } if phase == "翻译" && message.contains("translate failed"))));
         assert!(events.iter().any(|event| matches!(event, PipelineEvent::Subtitle(seg) if seg.translated.is_none())));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn translation_memory_short_circuits_provider() {
+        let translator = FakeTranslator::failing();
+        let h = harness(FakeAsr::new("hello world", Some("en")), translator.clone(), speech_chunks());
+        h.history.remember_translation("hello world", "zh-CN", "记忆译文").unwrap();
+        let mut settings = test_settings();
+        settings.translation.memory_enabled = true;
+        h.service.start(&settings, false).await.unwrap();
+        wait_idle(&h.service).await;
+        h.service.stop().await.unwrap();
+
+        let sessions = h.history.list_sessions().unwrap();
+        let segments = h.history.session_segments(sessions[0].id).unwrap();
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].translated.as_deref(), Some("记忆译文"));
+        assert!(translator.calls.lock().unwrap().is_empty(), "记忆命中不应调用翻译服务商");
+        assert_eq!(h.history.usage_report(7, 0.0, 0.0).unwrap().total_requests, 0, "记忆命中不应记录用量");
+
+        // 隐私模式（persist=false）下仍可读取翻译记忆。
+        let provider: Arc<dyn TranslateProvider> = translator.clone();
+        let outcome = worker::execute_translation(
+            &provider,
+            UsageSink { history: h.history.as_ref(), persist: false, memory_enabled: true },
+            "hello world",
+            "en",
+            Some("en"),
+            &worker::plan_translation("zh-CN", None, &[], None),
+            &[],
+        )
+        .await;
+        assert_eq!(outcome.primary.unwrap(), "记忆译文");
+        assert!(translator.calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

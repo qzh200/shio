@@ -9,7 +9,8 @@ use crate::storage::sync::{decode_sync_bundle, encode_sync_bundle, merge_bundles
 use chrono::Local;
 use std::fs;
 use std::path::Path;
-use tauri::{AppHandle, State};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 fn validate_passphrase(passphrase: &str) -> AppResult<&str> {
@@ -54,6 +55,7 @@ fn sync_export_blocking(app: &AppHandle, bundle: &SyncBundle, passphrase: &str, 
         imported_segments: 0,
         exported_sessions: count_u32(bundle.sessions.len()),
         path: path.to_string_lossy().into_owned(),
+        ..Default::default()
     }))
 }
 
@@ -63,9 +65,14 @@ pub async fn sync_import(app: AppHandle, state: State<'_, AppState>, passphrase:
     let history = state.history.clone();
     let secrets = state.secrets.clone();
     let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || sync_import_blocking(&handle, history.as_ref(), &passphrase, secrets.as_ref()))
+    let state_ref: &AppState = state.inner();
+    let result = tauri::async_runtime::spawn_blocking(move || sync_import_blocking(&handle, history.as_ref(), &passphrase, secrets.as_ref()))
         .await
-        .map_err(|err| AppError::Io(format!("同步导入任务异常终止：{err}")))?
+        .map_err(|err| AppError::Io(format!("同步导入任务异常终止：{err}")))??;
+    if let Some(value) = &result {
+        *state_ref.last_sync.lock().unwrap() = Some(value.clone());
+    }
+    Ok(result)
 }
 
 fn sync_import_blocking(app: &AppHandle, history: &dyn HistoryStore, passphrase: &str, secrets: &dyn SecretStore) -> AppResult<Option<SyncResult>> {
@@ -99,6 +106,11 @@ pub fn set_sync_passphrase(state: State<'_, AppState>, passphrase: Option<String
 }
 
 #[tauri::command]
+pub fn sync_status(state: State<'_, AppState>) -> Option<SyncResult> {
+    state.last_sync.lock().unwrap().clone()
+}
+
+#[tauri::command]
 pub async fn sync_now(state: State<'_, AppState>) -> AppResult<SyncResult> {
     let (enabled, dir_raw) = {
         let settings = state.settings.read().unwrap();
@@ -114,9 +126,82 @@ pub async fn sync_now(state: State<'_, AppState>) -> AppResult<SyncResult> {
     let passphrase = secrets::sync_passphrase(state.secrets.as_ref())?.ok_or_else(|| AppError::coded("sync.passphrase_missing", "尚未设置同步口令，请先导出或导入一次同步文件"))?;
     let dir = expand_tilde(dir_trimmed);
     let history = state.history.clone();
-    tauri::async_runtime::spawn_blocking(move || sync_now_blocking(history.as_ref(), &dir, &passphrase))
+    let state_ref: &AppState = state.inner();
+    let result = tauri::async_runtime::spawn_blocking(move || sync_now_blocking(history.as_ref(), &dir, &passphrase))
         .await
-        .map_err(|err| AppError::Io(format!("同步任务异常终止：{err}")))?
+        .map_err(|err| AppError::Io(format!("同步任务异常终止：{err}")))??;
+    *state_ref.last_sync.lock().unwrap() = Some(result.clone());
+    Ok(result)
+}
+
+pub fn spawn_auto_sync(app: &AppHandle) {
+    let app = app.clone();
+    let spawned = std::thread::Builder::new().name("shio-auto-sync".into()).spawn(move || loop {
+        if let Some(state) = app.try_state::<AppState>() {
+            let (enabled, interval_min, dir_raw) = {
+                let settings = state.settings.read().unwrap();
+                (settings.sync.enabled, settings.sync.auto_sync_interval_min, settings.sync.dir.clone())
+            };
+            let dir_trimmed = dir_raw.trim();
+            if enabled && interval_min > 0 && !dir_trimmed.is_empty() {
+                let interval = Duration::from_secs(u64::from(interval_min) * 60);
+                let due = {
+                    let mut anchor = state.auto_sync_anchor.lock().unwrap();
+                    match *anchor {
+                        Some(last) if last.elapsed() < interval => false,
+                        _ => {
+                            *anchor = Some(Instant::now());
+                            true
+                        }
+                    }
+                };
+                if due {
+                    match secrets::sync_passphrase(state.secrets.as_ref()) {
+                        Ok(Some(passphrase)) => {
+                            let dir = expand_tilde(dir_trimmed);
+                            match sync_now_blocking(state.history.as_ref(), &dir, &passphrase) {
+                                Ok(result) => {
+                                    log::info!(
+                                        "自动同步完成：导入 {} 个会话，合并 {} 个片段，冲突 {} 个",
+                                        result.imported_sessions,
+                                        result.merged_segments,
+                                        result.conflicts.len()
+                                    );
+                                    *state.last_sync.lock().unwrap() = Some(result);
+                                }
+                                Err(err) => log::warn!("自动同步失败：{err}"),
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(err) => log::warn!("读取同步口令失败：{err}"),
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(30));
+    });
+    if let Err(err) = spawned {
+        log::warn!("启动自动同步线程失败：{err}");
+    }
+}
+
+fn merge_bundles_with_segments(local: &SyncBundle, remote: &SyncBundle) -> SyncBundle {
+    let mut merged = merge_bundles(local, remote);
+    for session in &mut merged.sessions {
+        let sync_id = session.sync_id.trim();
+        if sync_id.is_empty() {
+            continue;
+        }
+        let Some(remote_session) = remote.sessions.iter().find(|candidate| candidate.sync_id.trim() == sync_id) else {
+            continue;
+        };
+        for segment in &remote_session.segments {
+            if !session.segments.iter().any(|existing| existing.ts_ms == segment.ts_ms && existing.original == segment.original) {
+                session.segments.push(segment.clone());
+            }
+        }
+    }
+    merged
 }
 
 fn sync_now_blocking(history: &dyn HistoryStore, dir: &Path, passphrase: &str) -> AppResult<SyncResult> {
@@ -129,7 +214,7 @@ fn sync_now_blocking(history: &dyn HistoryStore, dir: &Path, passphrase: &str) -
     } else {
         SyncBundle::default()
     };
-    let union = merge_bundles(&local, &remote);
+    let union = merge_bundles_with_segments(&local, &remote);
     let bytes = encode_sync_bundle(&union, passphrase)?;
     let temp_path = dir.join(format!("{SYNC_FILE_NAME}.tmp"));
     fs::write(&temp_path, &bytes)?;
@@ -245,5 +330,64 @@ mod tests {
         let bytes = encode_sync_bundle(&future, "pass").unwrap();
         let err = decode_sync_bundle("pass", &bytes).unwrap_err();
         assert!(matches!(err, AppError::Validation(_)));
+    }
+
+    #[test]
+    fn sync_now_surfaces_conflicts_and_merges_remote_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync_dir = dir.path().join("sync");
+        let store_a_dir = tempfile::tempdir().unwrap();
+        let store_b_dir = tempfile::tempdir().unwrap();
+        let store_a = open_store(&store_a_dir);
+        let store_b = open_store(&store_b_dir);
+        let session_a = add_session(&store_a, "shared");
+        sync_now_blocking(&store_a, &sync_dir, "sync-pass").unwrap();
+
+        // B 先导入同一 sync_id 的会话（1 个片段）。
+        let second_dir = dir.path().join("sync-b");
+        fs::create_dir_all(&second_dir).unwrap();
+        fs::copy(sync_dir.join(SYNC_FILE_NAME), second_dir.join(SYNC_FILE_NAME)).unwrap();
+        let imported = sync_now_blocking(&store_b, &second_dir, "sync-pass").unwrap();
+        assert_eq!(imported.imported_sessions, 1);
+        let session_b = store_b.list_sessions().unwrap()[0].id;
+        assert_eq!(store_b.session_segments(session_b).unwrap().len(), 1);
+
+        // A 端新增片段后再次同步，文件包含 2 个片段。
+        store_a
+            .add_segment(
+                session_a,
+                crate::domain::subtitle::NewSegment {
+                    ts_ms: 2_000,
+                    original: "shared extra",
+                    translated: Some("额外译文"),
+                    translated_secondary: None,
+                    detected_lang: Some("en"),
+                    target_lang: Some("zh-CN"),
+                    speaker: None,
+                    duration_ms: 500,
+                    latency_ms: 10,
+                    translated_extra: &[],
+                    edited: false,
+                    translation_skipped: false,
+                    asr_ms: 0,
+                    translate_ms: 0,
+                },
+            )
+            .unwrap();
+        let pushed = sync_now_blocking(&store_a, &sync_dir, "sync-pass").unwrap();
+        assert_eq!(pushed.exported_sessions, 1);
+        fs::copy(sync_dir.join(SYNC_FILE_NAME), second_dir.join(SYNC_FILE_NAME)).unwrap();
+
+        // B 再次同步：应把远端新增片段合并进已有会话，并回报冲突信息。
+        let merged = sync_now_blocking(&store_b, &second_dir, "sync-pass").unwrap();
+        assert!(!merged.conflicts.is_empty(), "已有同 sync_id 会话应记录冲突");
+        assert!(merged.merged_segments >= 1, "应合并远端新增片段");
+        let conflict = &merged.conflicts[0];
+        assert_eq!(conflict.local_segments, 1);
+        assert_eq!(conflict.remote_segments, 2);
+        assert_eq!(conflict.merged_segments, 1);
+        let segments = store_b.session_segments(session_b).unwrap();
+        assert_eq!(segments.len(), 2);
+        assert!(segments.iter().any(|segment| segment.original == "shared extra"));
     }
 }

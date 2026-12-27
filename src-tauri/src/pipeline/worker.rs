@@ -29,6 +29,7 @@ pub(crate) struct SharedConfig {
     pub bidirectional: AtomicBool,
     pub translator: RwLock<Arc<dyn TranslateProvider>>,
     pub translation_enabled: AtomicBool,
+    pub memory_enabled: AtomicBool,
     pub extra_target_langs: RwLock<Vec<String>>,
     pub speculative: AtomicBool,
     pub speaker_languages: RwLock<BTreeMap<String, String>>,
@@ -318,6 +319,7 @@ pub(crate) fn plan_translation(
 pub(crate) struct UsageSink<'a> {
     pub history: &'a dyn HistoryStore,
     pub persist: bool,
+    pub memory_enabled: bool,
 }
 /// 单次真实翻译并记录用量（服务商、字符数、tokens、耗时、成功与否）。
 pub(crate) async fn translate_with_usage(
@@ -328,6 +330,21 @@ pub(crate) async fn translate_with_usage(
     target: &str,
     context: &[String],
 ) -> AppResult<TranslateOutput> {
+    if usage.memory_enabled {
+        match usage.history.lookup_translation_memory(text, target) {
+            Ok(Some(hit)) => {
+                return Ok(TranslateOutput {
+                    text: hit,
+                    detected_source: None,
+                    provider: Some("memory".into()),
+                    tokens_in: None,
+                    tokens_out: None,
+                });
+            }
+            Ok(None) => {}
+            Err(err) => log::warn!("查询翻译记忆失败，回退到翻译服务商：{err}"),
+        }
+    }
     let started = Instant::now();
     let result = translator
         .translate(TranslateRequest { text: text.to_string(), source: source_lang.to_string(), target: target.to_string(), context: context.to_vec() })
@@ -375,7 +392,16 @@ pub(crate) async fn execute_translation(
     }
     let futures: Vec<_> = targets
         .iter()
-        .map(|target| translate_with_usage(translator, UsageSink { history: usage.history, persist: usage.persist }, text, source_lang, target, context))
+        .map(|target| {
+            translate_with_usage(
+                translator,
+                UsageSink { history: usage.history, persist: usage.persist, memory_enabled: usage.memory_enabled },
+                text,
+                source_lang,
+                target,
+                context,
+            )
+        })
         .collect();
     // 错误以 (provider, message, retryable) 保存，便于相同目标的复用结果时重建错误（AppError 不实现 Clone）。
     type StoredError = (String, String, bool);
@@ -446,7 +472,11 @@ pub(crate) async fn translate_and_persist(
     let (translated, translated_secondary, translated_extra, translate_ms, translation_skipped) = if translation_enabled {
         let plan = plan_translation(&effective_target, bidirectional.then_some(secondary_target.as_str()), &extra_targets, speaker_lang.as_deref());
         let context = state.context_lines();
-        let usage = UsageSink { history: ctx.cfg.history.as_ref(), persist: ctx.cfg.persist };
+        let usage = UsageSink {
+            history: ctx.cfg.history.as_ref(),
+            persist: ctx.cfg.persist,
+            memory_enabled: ctx.cfg.shared.memory_enabled.load(Ordering::SeqCst),
+        };
         let outcome = execute_translation(&translator, usage, &segment.text, &ctx.cfg.source_lang, segment.detected_lang.as_deref(), &plan, &context).await;
         let translated = match outcome.primary {
             Ok(text) => Some(text),

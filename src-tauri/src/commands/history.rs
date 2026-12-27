@@ -4,7 +4,7 @@ use crate::commands::settings::emit_changed;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::Settings;
 use crate::domain::stats::{
-    ExportVariant, GlossaryCandidate, HistoryFilter, SessionDiagnostics, SessionPage, SummaryResult, UsageReport, UsageStats,
+    ExportVariant, GlossaryCandidate, HistoryFilter, SessionDiagnostics, SessionPage, SummaryResult, TranslationMemoryEntry, UsageReport, UsageStats,
     VoiceprintInfo,
 };
 use crate::domain::subtitle::{Bookmark, SessionSearchResult, SessionSummary, SubtitleSegment};
@@ -76,9 +76,88 @@ pub fn update_segment(
     });
     let translated_arg = normalize(translated);
     let secondary_arg = normalize(translated_secondary);
-    state
+    let updated = state
         .history
-        .update_segment(segment_id, original.as_deref(), translated_arg.as_ref().map(|value| value.as_deref()), secondary_arg.as_ref().map(|value| value.as_deref()), translated_extra.as_deref())
+        .update_segment(segment_id, original.as_deref(), translated_arg.as_ref().map(|value| value.as_deref()), secondary_arg.as_ref().map(|value| value.as_deref()), translated_extra.as_deref())?;
+    let memory_enabled = state.settings.read().unwrap().translation.memory_enabled;
+    if memory_enabled && translated_arg.is_some() {
+        if let (Some(translated), Some(target_lang)) = (updated.translated.as_deref(), updated.target_lang.as_deref()) {
+            if let Err(err) = state.history.remember_translation(&updated.original, target_lang, translated) {
+                log::warn!("保存译文偏好失败：{err}");
+            }
+        }
+    }
+    Ok(updated)
+}
+#[tauri::command]
+pub fn delete_sessions(state: State<'_, AppState>, ids: Vec<i64>) -> AppResult<u32> {
+    state.history.delete_sessions(&ids)
+}
+#[tauri::command]
+pub fn delete_segments(state: State<'_, AppState>, ids: Vec<i64>) -> AppResult<u32> {
+    state.history.delete_segments(&ids)
+}
+#[tauri::command]
+pub fn set_sessions_tags(state: State<'_, AppState>, ids: Vec<i64>, tags: Vec<String>) -> AppResult<u32> {
+    state.history.set_sessions_tags(&ids, &tags)
+}
+#[tauri::command]
+pub fn replace_in_session(state: State<'_, AppState>, session_id: i64, query: String, replacement: String, fields: String) -> AppResult<u32> {
+    state.history.replace_in_session(session_id, &query, &replacement, &fields)
+}
+#[tauri::command]
+pub fn update_segment_speaker(state: State<'_, AppState>, segment_id: i64, speaker: Option<String>) -> AppResult<SubtitleSegment> {
+    state.history.update_segment_speaker(segment_id, speaker.as_deref())
+}
+#[tauri::command]
+pub fn list_translation_memory(state: State<'_, AppState>) -> AppResult<Vec<TranslationMemoryEntry>> {
+    state.history.list_translation_memory()
+}
+#[tauri::command]
+pub fn delete_translation_memory(state: State<'_, AppState>, id: i64) -> AppResult<()> {
+    state.history.delete_translation_memory(id)
+}
+#[tauri::command]
+pub fn clear_translation_memory(state: State<'_, AppState>) -> AppResult<u32> {
+    state.history.clear_translation_memory()
+}
+#[tauri::command]
+pub async fn export_sessions(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+    format: String,
+    variant: Option<ExportVariant>,
+) -> AppResult<Option<String>> {
+    let format = ExportFormat::parse(&format)?;
+    let variant = variant.unwrap_or_default();
+    let history = state.history.clone();
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || export_sessions_blocking(&handle, history.as_ref(), &ids, format, variant))
+        .await
+        .map_err(|err| AppError::Io(format!("导出任务异常终止：{err}")))?
+}
+fn export_sessions_blocking(app: &AppHandle, history: &dyn HistoryStore, ids: &[i64], format: ExportFormat, variant: ExportVariant) -> AppResult<Option<String>> {
+    let picked = app.dialog().file().add_filter("ZIP", &["zip"]).set_file_name(format!("shio-sessions-{}.zip", timestamp_slug())).blocking_save_file();
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path = file_path.into_path().map_err(|err| AppError::Io(format!("保存路径无效：{err}")))?;
+    let mut entries = Vec::new();
+    for id in ids {
+        let content = history.session_export(*id, format, variant, None, None)?;
+        entries.push((format!("session-{id}.{}", format.extension()), content));
+    }
+    if entries.is_empty() {
+        return Err(AppError::Validation("没有可导出的会话".into()));
+    }
+    write_zip(&path, |zip| {
+        for (name, content) in &entries {
+            write_zip_text(zip, name, content)?;
+        }
+        Ok(())
+    })?;
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 #[tauri::command]
 pub fn delete_session(state: State<'_, AppState>, session_id: i64) -> AppResult<()> {

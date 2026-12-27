@@ -41,6 +41,8 @@ pub struct AppState {
     pub pinned_segment: Mutex<Option<SubtitleSegment>>,
     pub media_tasks: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub web_events: tokio::sync::broadcast::Sender<String>,
+    pub last_sync: Mutex<Option<crate::domain::stats::SyncResult>>,
+    pub auto_sync_anchor: Mutex<Option<std::time::Instant>>,
 }
 impl AppState {
     pub fn initialize(data_dir: PathBuf, sink: EventSink) -> AppResult<Self> {
@@ -97,6 +99,8 @@ impl AppState {
             pinned_segment: Mutex::new(None),
             media_tasks: Mutex::new(HashMap::new()),
             web_events: tokio::sync::broadcast::channel(256).0,
+            last_sync: Mutex::new(None),
+            auto_sync_anchor: Mutex::new(None),
         })
     }
     pub fn write_settings_file(&self, settings: &Settings) -> AppResult<()> {
