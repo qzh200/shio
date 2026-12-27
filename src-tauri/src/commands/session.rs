@@ -117,8 +117,13 @@ pub fn cancel_media_import(state: State<'_, AppState>, task_id: String) -> bool 
 /// 启动“检测到语音自动开始会话”后台监听线程；随 `audio.auto_start_on_voice` 设置动态启停。
 type AutoSourceOpener<'a> = &'a dyn Fn(&crate::domain::settings::AudioSettings) -> AppResult<Box<dyn crate::audio::AudioSource + Send>>;
 type AutoStartFn<'a, R> = &'a dyn Fn(&AppHandle<R>, &AppState) -> AppResult<()>;
+const AUTO_START_FAILURE_BACKOFF_MS: u64 = 5000;
 #[derive(Default)]
 struct AutoStartWatch { source: Option<Box<dyn crate::audio::AudioSource + Send>>, source_key: String, voiced_ms: u32, sleep_ms: u64 }
+/// 只有这些字段变化才需要重新打开采集源；阈值等参数每步实时读取，不触发重新打开设备。
+fn auto_start_source_key(audio: &crate::domain::settings::AudioSettings) -> String {
+    serde_json::to_string(&(&audio.source, &audio.device_id, &audio.mic_device_id, &audio.process_names, &audio.exclude_processes, audio.mic_gain, audio.echo_cancel)).unwrap_or_default()
+}
 /// 单步检测：返回 false 表示应用正在退出；`open` 与 `start` 允许注入以便测试。
 fn auto_start_step<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState, watch: &mut AutoStartWatch, open: AutoSourceOpener<'_>, start: AutoStartFn<'_, R>) -> bool {
     watch.sleep_ms = 0;
@@ -126,7 +131,7 @@ fn auto_start_step<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState, watc
     let settings = state.settings.read().unwrap().clone();
     let enabled = settings.audio.auto_start_on_voice && !state.pipeline.state().running;
     if !enabled { if let Some(mut opened) = watch.source.take() { opened.stop(); } watch.source_key.clear(); watch.voiced_ms = 0; return true; }
-    let key = serde_json::to_string(&(&settings.audio, &settings.proxy)).unwrap_or_default();
+    let key = auto_start_source_key(&settings.audio);
     if watch.source.is_none() || watch.source_key != key {
         if let Some(mut opened) = watch.source.take() { opened.stop(); } watch.source_key = key;
         match open(&settings.audio) {
@@ -144,7 +149,7 @@ fn auto_start_step<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState, watc
                     if let Some(mut done) = watch.source.take() { done.stop(); } watch.voiced_ms = 0;
                     match start(app, state) {
                         Ok(()) => log::info!("检测到语音，已自动开始会话"),
-                        Err(err) => log::warn!("自动开始会话失败：{err}"),
+                        Err(err) => { log::warn!("自动开始会话失败：{err}"); watch.sleep_ms = AUTO_START_FAILURE_BACKOFF_MS; }
                     }
                 }
             } else { watch.voiced_ms = 0; }
@@ -266,6 +271,7 @@ mod tests {
         assert!(auto_start_step(app.handle(), &st, &mut watch, &open, &fail_start));
         assert!(started.load(Ordering::SeqCst));
         assert!(watch.source.is_none());
+        assert_eq!(watch.sleep_ms, AUTO_START_FAILURE_BACKOFF_MS);
         // 成功启动分支
         let ok_open = |_: &crate::domain::settings::AudioSettings| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { Ok(fake_source(vec![Ok(Some(tone(400)))])) };
         let ok_start = |_: &AppHandle<tauri::test::MockRuntime>, _: &AppState| -> AppResult<()> { Ok(()) };
@@ -278,12 +284,17 @@ mod tests {
         let err_open = |_: &crate::domain::settings::AudioSettings| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { Ok(fake_source(vec![Err(AppError::Audio("read failed".into()))])) };
         assert!(auto_start_step(app.handle(), &st, &mut watch, &err_open, &ok_start));
         assert_eq!(watch.sleep_ms, 500);
-        // 设置变更后重新打开；关闭自动开始释放采集源
-        let _ = auto_start_step(app.handle(), &st, &mut watch, &ok_open, &ok_start);
-        let mut changed = settings.clone(); changed.audio.silence_ms = 999;
-        st.update_settings(|_| Ok(changed.clone())).unwrap();
+        // 阈值变化不重新打开采集源；影响采集源的设置变化才重新打开；关闭自动开始释放采集源
+        let silent_open = |_: &crate::domain::settings::AudioSettings| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { Ok(fake_source((0..4).map(|_| Ok(Some(vec![0.0; 1600]))).collect())) };
+        assert!(auto_start_step(app.handle(), &st, &mut watch, &silent_open, &ok_start));
+        let mut threshold_changed = settings.clone(); threshold_changed.audio.threshold = 0.05;
+        st.update_settings(|_| Ok(threshold_changed.clone())).unwrap();
         let reopen = Arc::new(AtomicBool::new(false)); let reopen_flag = reopen.clone();
         let reopen_open = move |_: &crate::domain::settings::AudioSettings| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { reopen_flag.store(true, Ordering::SeqCst); Ok(fake_source(vec![Ok(Some(vec![0.0; 1600]))])) };
+        assert!(auto_start_step(app.handle(), &st, &mut watch, &reopen_open, &ok_start));
+        assert!(!reopen.load(Ordering::SeqCst));
+        let mut changed = threshold_changed.clone(); changed.audio.device_id = Some("mic-2".into());
+        st.update_settings(|_| Ok(changed.clone())).unwrap();
         assert!(auto_start_step(app.handle(), &st, &mut watch, &reopen_open, &ok_start));
         assert!(reopen.load(Ordering::SeqCst));
         let mut off = changed.clone(); off.audio.auto_start_on_voice = false;

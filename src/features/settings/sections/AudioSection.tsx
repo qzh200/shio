@@ -15,10 +15,13 @@ const VAD_FIELDS: ReadonlyArray<{ key: "silenceMs" | "minSpeechMs" | "maxSegment
   { key: "silenceMs", label: "静音结束时长", min: 150, max: 3000, step: 50, unit: "ms", hint: "静音持续超过该时长后，判定一段语音结束。" }, { key: "minSpeechMs", label: "最短语音时长", min: 100, max: 3000, step: 50, unit: "ms", hint: "短于该时长的语音片段会被忽略，用于过滤噪声。" },
   { key: "maxSegmentMs", label: "最长分段时长", min: 1000, max: 15000, step: 100, unit: "ms", hint: "连续语音达到该时长会强制切分，避免字幕延迟过大。" }, { key: "threshold", label: "语音检测阈值", min: 0.001, max: 0.2, step: 0.001, decimals: 3, hint: "音量低于该阈值视为静音；环境噪声较大时可适当调高。" },
 ];
-export interface AudioSectionProps { value: AudioSettings; running?: boolean; provider?: AsrProviderKind }
+export interface AudioSectionProps { value: AudioSettings; running?: boolean; provider?: AsrProviderKind; keepAudio?: boolean }
 /** 音频输入与语音分段配置：系统声音 / 麦克风 / 混音 / 指定应用，修改自动保存。 */
-export function AudioSection({ value, running = false, provider }: AudioSectionProps) {
+export function AudioSection({ value, running = false, provider, keepAudio = false }: AudioSectionProps) {
   const { t } = useI18n(), patch = usePatchSettings(), [testing, setTesting] = useState(false), [testResult, setTestResult] = useState<AudioCaptureTestResult | null>(null), [testFailure, setTestFailure] = useState<string | null>(null);
+  const isWindows = typeof navigator === "undefined" || /Windows/i.test(navigator.userAgent);
+  const rawRecordingDisabled = !isWindows || value.source === "mix" || !keepAudio;
+  const rawRecordingHint = !isWindows ? "当前平台不支持原始质量录音。" : value.source === "mix" ? "混音模式按 16 kHz 混合，不支持原始质量录音。" : !keepAudio ? "需先在「数据与隐私」开启「保留会话音频」。" : "保存录音时保留采集设备的原始采样率与声道混合结果，而不是 16 kHz 识别音频。";
   const clearTestFeedback = () => { setTestResult(null); setTestFailure(null); };
   const handleSourceChange = (source: AudioSourceKind) => { if (source === value.source) return; clearTestFeedback(); void patch({ audio: { source } }); };
   const handleTestCapture = async () => {
@@ -41,18 +44,20 @@ export function AudioSection({ value, running = false, provider }: AudioSectionP
         <SwitchRow id="settings-audio-noise-suppression" label={t("噪声抑制")} description={t("启用自适应频谱门限抑制稳态背景噪声，改善识别准确度。")} checked={value.noiseSuppression} onCheckedChange={(noiseSuppression) => void patch({ audio: { noiseSuppression } })} />
         <SwitchRow id="settings-audio-auto-gain" label={t("自动增益")} description={t("平滑调节音量到舒适区间并限制峰值，声音过小或过大时自动补偿。")} checked={value.autoGain} onCheckedChange={(autoGain) => void patch({ audio: { autoGain } })} />
         {value.source === "mix" ? <SwitchRow id="settings-audio-echo-cancel" label={t("回声消除")} description={t("混音模式下以系统声音为参考抑制麦克风中的扬声器回声。")} checked={value.echoCancel} onCheckedChange={(echoCancel) => void patch({ audio: { echoCancel } })} /> : null}
-        <SwitchRow id="settings-audio-record-original" label={t("原始质量录音")} description={t("保存录音时保留采集设备的原始采样率与声道混合结果，而不是 16 kHz 识别音频。")} checked={value.recordOriginalQuality} onCheckedChange={(recordOriginalQuality) => void patch({ audio: { recordOriginalQuality } })} />
+        <SwitchRow id="settings-audio-record-original" label={t("原始质量录音")} description={t(rawRecordingHint)} checked={value.recordOriginalQuality} disabled={rawRecordingDisabled} onCheckedChange={(recordOriginalQuality) => void patch({ audio: { recordOriginalQuality } })} />
         <SwitchRow id="settings-audio-auto-start" label={t("检测到语音自动开始")} description={t("待机时监听所选音频来源，检测到持续语音后自动开始翻译会话。")} checked={value.autoStartOnVoice} onCheckedChange={(autoStartOnVoice) => void patch({ audio: { autoStartOnVoice } })} />
         <SwitchRow id="settings-audio-auto-reconnect" label={t("自动重连")} description={t("音频采集中断时自动重试连接，最多尝试约 10 次。")} checked={value.autoReconnect} onCheckedChange={(autoReconnect) => void patch({ audio: { autoReconnect } })} />
         {value.source === "mix" ? <NumberSliderField label={t("麦克风增益")} value={value.micGain} min={0} max={2} step={0.05} decimals={2} hint={t("0 表示静音麦克风，1 为原始音量，最大可放大到 2 倍。")} onCommit={(micGain) => void patch({ audio: { micGain } })} /> : null}
         {VAD_FIELDS.map((field) => {
           if (provider === "sherpa" && field.key === "minSpeechMs") return null;
-          const max = provider === "sherpa" && field.key === "silenceMs" ? 2000 : field.max;
-          const hint = field.key === "silenceMs" ? t("数值越小，停顿后越快出字幕，但说到一半也更容易被拆成两段。") : t(field.hint);
-          return <NumberSliderField key={field.key} label={t(field.label)} value={Math.min(value[field.key], max)} min={field.min} max={max} step={field.step} unit={field.unit} decimals={field.decimals} hint={hint} onCommit={(next) => void patch({ audio: { [field.key]: next } as Partial<AudioSettings> })} />;
+          if (provider === "sherpa" && field.key === "threshold" && !value.autoStartOnVoice) return null;
+          const hint = field.key === "silenceMs" ? t("数值越小，停顿后越快出字幕，但说到一半也更容易被拆成两段。")
+            : field.key === "threshold" && provider === "sherpa" ? t("待机时音量持续高于该阈值才会自动开始会话；X-ASR 的分段由模型判定。")
+            : t(field.hint);
+          return <NumberSliderField key={field.key} label={t(field.label)} value={Math.min(value[field.key], field.max)} min={field.min} max={field.max} step={field.step} unit={field.unit} decimals={field.decimals} hint={hint} onCommit={(next) => void patch({ audio: { [field.key]: next } as Partial<AudioSettings> })} />;
         })}
       </AdvancedSection>
       {typeof navigator !== "undefined" && !/Windows/i.test(navigator.userAgent) ? <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("当前版本音频采集仅完整支持 Windows；Linux 为尽力实现，macOS 暂不支持。")}</p> : null}
-      <p className="border-t border-line pt-5 text-[11.5px] leading-relaxed text-ink-faint">{t(provider === "sherpa" ? "SenseVoice 的分段参数、音源与降噪设置在下次会话生效。" : "分段参数即时生效；音源与降噪设置在下次会话生效。")}</p>
+      <p className="border-t border-line pt-5 text-[11.5px] leading-relaxed text-ink-faint">{t(provider === "sherpa" ? "X-ASR 的分段参数、音源、降噪、录音与自动重连设置在下次会话生效。" : "分段参数即时生效；音源、降噪、录音与自动重连设置在下次会话生效。")}</p>
     </div>;
 }

@@ -26,7 +26,7 @@ const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
   appearance: "调整界面外观与窗口行为。", shortcuts: "管理全局与窗口内快捷键。", privacy: "管理历史记录、隐私模式与数据占用。", backup: "配置加密备份与恢复。", about: "查看版本更新、使用引导与恢复默认设置。", };
 const isResettableSection = (id: SettingsSectionId): id is SettingsResetSection => id !== "about" && id !== "backup";
 const SECTIONS: Record<SettingsSectionId, (settings: Settings, running: boolean) => ReactNode> = {
-  audio: (settings, running) => <AudioSection value={settings.audio} provider={settings.asr.provider} running={running} />, asr: (settings) => <AsrSection settings={settings} />, translation: (settings) => <TranslationSection settings={settings} />, network: (settings) => <NetworkSection value={settings.proxy} />,
+  audio: (settings, running) => <AudioSection value={settings.audio} provider={settings.asr.provider} running={running} keepAudio={settings.history.enabled && settings.history.keepAudio} />, asr: (settings) => <AsrSection settings={settings} />, translation: (settings) => <TranslationSection settings={settings} />, network: (settings) => <NetworkSection value={settings.proxy} />,
   overlay: (settings) => <OverlaySection value={settings.overlay} theme={settings.general.theme} />, appearance: (settings) => <AppearanceSection value={settings.general} />,
   shortcuts: (settings) => <ShortcutsSection value={settings.general.shortcuts} />, privacy: (settings, running) => <DataPrivacySection settings={settings} running={running} />, backup: (settings, running) => <BackupSection settings={settings} running={running} />, about: () => <AboutSection />, };
 function SettingsLoading() {

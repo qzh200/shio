@@ -66,8 +66,9 @@ impl SpectralGate {
             history: (0..bins).map(|_| VecDeque::new()).collect(), frames: 0, window_frames: window_frames.max(32),
         }
     }
-    fn process(&mut self, input: &[f32]) -> Vec<f32> {
-        let wanted = input.len(); self.input.extend(input.iter().copied());
+    fn process(&mut self, samples: &mut [f32]) {
+        if samples.is_empty() { return; }
+        self.input.extend(samples.iter().copied());
         loop {
             let needed = if self.primed { self.hop } else { self.fft_size };
             if self.input.len() < needed { break; }
@@ -80,7 +81,7 @@ impl SpectralGate {
             }
             self.process_frame();
         }
-        (0..wanted).map(|_| self.output.pop_front().unwrap_or(0.0)).collect()
+        for slot in samples.iter_mut() { *slot = self.output.pop_front().unwrap_or(0.0); }
     }
     fn process_frame(&mut self) {
         let n = self.fft_size; let bins = n / 2 + 1;
@@ -153,7 +154,7 @@ impl AudioEnhancer {
     pub fn process(&mut self, samples: &mut [f32]) {
         if samples.is_empty() { return; }
         self.high_pass.process(samples);
-        if let Some(gate) = &mut self.gate { let gated = gate.process(samples); samples.copy_from_slice(&gated); }
+        if let Some(gate) = &mut self.gate { gate.process(samples); }
         if let Some(agc) = &mut self.auto_gain { agc.process(samples); }
     }
 }

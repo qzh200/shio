@@ -1,11 +1,11 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applySettingsPatch, makeSettings } from "@/test/fixtures";
 import { handleInvoke } from "@/test/tauri";
 import { renderWithProviders } from "@/test/render";
 import type { AudioCaptureTestResult, AudioSettings } from "@/types";
-import { AudioSection } from "./AudioSection";
+import { AudioSection, type AudioSectionProps } from "./AudioSection";
 
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (error: unknown) => void;
@@ -43,23 +43,59 @@ function setupInvoke(overrides: Record<string, unknown> = {}) {
   }));
 }
 
-function renderSection(audioOverrides: Partial<AudioSettings> = {}, running = false) {
+function renderSection(audioOverrides: Partial<AudioSettings> = {}, running = false, props: Pick<AudioSectionProps, "keepAudio" | "provider"> = {}) {
   const value = { ...BASE_AUDIO, ...audioOverrides };
-  return renderWithProviders(<AudioSection value={value} running={running} />);
+  return renderWithProviders(<AudioSection value={value} running={running} {...props} />);
 }
 
+const ORIGINAL_UA = navigator.userAgent;
 beforeEach(() => {
   invokeMock.mockReset();
   setupInvoke();
+  Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+});
+afterEach(() => {
+  Object.defineProperty(navigator, "userAgent", { configurable: true, value: ORIGINAL_UA });
 });
 
 describe("AudioSection", () => {
-  it("shows SenseVoice’s actual limits rather than an ineffective shortest speech setting", async () => {
+  it("hides the unused shortest speech setting for X-ASR and keeps the full silence range", async () => {
     const user = userEvent.setup();
     renderWithProviders(<AudioSection value={{ ...BASE_AUDIO, silenceMs: 2500 }} provider="sherpa" />);
     await user.click(screen.getByRole("button", { name: "高级选项" }));
     expect(screen.queryByText("最短语音时长")).not.toBeInTheDocument();
-    expect(screen.getByRole("slider", { name: "静音结束时长" })).toHaveAttribute("aria-valuemax", "2000");
+    expect(screen.queryByRole("spinbutton", { name: "语音检测阈值" })).not.toBeInTheDocument();
+    expect(screen.getByRole("slider", { name: "静音结束时长" })).toHaveAttribute("aria-valuemax", "3000");
+  });
+
+  it("shows the threshold for X-ASR only when auto-start on voice is enabled", async () => {
+    const user = userEvent.setup();
+    renderSection({ autoStartOnVoice: true }, false, { provider: "sherpa" });
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
+    expect(screen.getByRole("spinbutton", { name: "语音检测阈值" })).toHaveValue(0.012);
+    expect(screen.getByText("待机时音量持续高于该阈值才会自动开始会话；X-ASR 的分段由模型判定。")).toBeInTheDocument();
+  });
+
+  it("disables original-quality recording until session audio is kept and the source supports it", async () => {
+    const user = userEvent.setup();
+    const first = renderSection();
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
+    expect(screen.getByRole("switch", { name: "原始质量录音" })).toBeDisabled();
+    expect(screen.getByText("需先在「数据与隐私」开启「保留会话音频」。")).toBeInTheDocument();
+    first.unmount();
+
+    const mix = renderSection({ source: "mix" }, false, { keepAudio: true });
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
+    expect(screen.getByRole("switch", { name: "原始质量录音" })).toBeDisabled();
+    expect(screen.getByText("混音模式按 16 kHz 混合，不支持原始质量录音。")).toBeInTheDocument();
+    mix.unmount();
+
+    renderSection({}, false, { keepAudio: true });
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
+    const toggle = screen.getByRole("switch", { name: "原始质量录音" });
+    expect(toggle).toBeEnabled();
+    await user.click(toggle);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { recordOriginalQuality: true } } }));
   });
   it("switches the audio source, patches settings, and clears previous capture feedback", async () => {
     const user = userEvent.setup();
@@ -162,7 +198,7 @@ describe("AudioSection", () => {
 
   it("toggles audio processing and advanced switches", async () => {
     const user = userEvent.setup();
-    renderSection();
+    renderSection({}, false, { keepAudio: true });
     await user.click(screen.getByRole("button", { name: "高级选项" }));
     await user.click(screen.getByRole("switch", { name: "噪声抑制" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { noiseSuppression: false } } }));

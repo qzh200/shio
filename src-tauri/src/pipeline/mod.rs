@@ -174,6 +174,8 @@ impl Pipeline {
         if !current.running { return None; }
         if self.cfg.streaming.is_none() {
             *self.cfg.shared.segmenter.write().unwrap() = segmenter_config(&settings.audio);
+        } else {
+            self.cfg.shared.segmenter.write().unwrap().threshold = settings.audio.threshold;
         }
         let persists = self.cfg.persist.load(Ordering::SeqCst);
         let pending_audio = (capture_settings_changed(&self.audio, &settings.audio, self.cfg.streaming.is_some())
@@ -197,7 +199,7 @@ impl Pipeline {
 fn capture_settings_changed(active: &AudioSettings, saved: &AudioSettings, streaming: bool) -> bool {
     active.source != saved.source || active.auto_reconnect != saved.auto_reconnect || active.noise_suppression != saved.noise_suppression
         || active.auto_gain != saved.auto_gain
-        || (streaming && (active.silence_ms, active.max_segment_ms, active.threshold) != (saved.silence_ms, saved.max_segment_ms, saved.threshold))
+        || (streaming && (active.silence_ms, active.max_segment_ms) != (saved.silence_ms, saved.max_segment_ms))
         || match active.source {
             AudioSourceKind::Loopback | AudioSourceKind::Microphone => active.device_id != saved.device_id,
             AudioSourceKind::Mix => active.device_id != saved.device_id || active.mic_device_id != saved.mic_device_id
@@ -641,6 +643,9 @@ impl PipelineService {
         let mut raw_recording = false;
         let audio_writer = if persist && settings.history.keep_audio {
             let original_quality = settings.audio.record_original_quality && source.supports_raw_recording();
+            if settings.audio.record_original_quality && !source.supports_raw_recording() {
+                log::info!("当前音频来源不支持原始质量录音，将保存 16 kHz 录音");
+            }
             let sample_rate = if original_quality { source.native_sample_rate().max(1) } else { TARGET_SAMPLE_RATE };
             let audio_dir = self.audio_dir.clone().unwrap_or_else(crate::paths::audio_dir);
             match SessionAudioWriter::create_in(&audio_dir, session_id, sample_rate) {
@@ -1375,6 +1380,68 @@ mod tests {
         let h = harness_full(FakeAsr::new("hello world", Some("en")), Arc::new(FakeTranslator::default()), sources, Arc::new(Mutex::new(Vec::new()))); let mut settings = test_settings(); settings.history.keep_audio = true; settings.audio.record_original_quality = true; run_once(&h, &settings).await;
         assert_eq!(raw_samples.load(Ordering::SeqCst), expected_raw); let reader = hound::WavReader::open(h.audio_dir.join(format!("session-{}.wav", session_id_of(&h)))).unwrap(); assert_eq!((reader.spec().sample_rate, reader.spec().channels, reader.len() as usize), (48_000, 1, expected_raw));
         let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("native.wav"); let writer = SessionAudioWriter::create_at(&path, 48_000).unwrap(); writer.append(&[0.25; 480]); writer.finalize(); let reader = hound::WavReader::open(&path).unwrap(); assert_eq!((reader.spec().sample_rate, reader.spec().channels, reader.len()), (48_000, 1, 480));
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn capture_reconnects_after_source_failure() {
+        struct ChunksThenSilence { chunks: VecDeque<Vec<f32>>, stop: Arc<AtomicBool> }
+        impl AudioSource for ChunksThenSilence {
+            fn next_chunk(&mut self) -> AppResult<Option<Vec<f32>>> {
+                if self.stop.load(Ordering::SeqCst) { return Ok(None); }
+                if let Some(chunk) = self.chunks.pop_front() { return Ok(Some(chunk)); }
+                std::thread::sleep(Duration::from_millis(5)); Ok(Some(silence(10)))
+            }
+            fn stop(&mut self) { self.stop.store(true, Ordering::SeqCst); }
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let factory_calls = calls.clone();
+        let sources: SourceFactory = Arc::new(move |_| {
+            if factory_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(Box::new(ErrorSource { first: true }) as Box<dyn AudioSource + Send>)
+            } else {
+                Ok(Box::new(ChunksThenSilence { chunks: speech_chunks().into(), stop: Arc::new(AtomicBool::new(false)) }) as Box<dyn AudioSource + Send>)
+            }
+        });
+        let h = harness_full(FakeAsr::new("hello world", Some("en")), Arc::new(FakeTranslator::default()), sources, Arc::new(Mutex::new(Vec::new())));
+        let mut settings = test_settings(); settings.audio.auto_reconnect = true;
+        h.service.start(&settings, false, None).await.unwrap();
+        let service = h.service.clone();
+        let events = h.events.clone();
+        let stopper = tokio::spawn(async move {
+            for _ in 0..400 {
+                if events.lock().unwrap().iter().any(|event| matches!(event, PipelineEvent::Subtitle(_))) { break; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let _ = service.stop().await;
+        });
+        stopper.await.unwrap();
+        assert!(any_event(&h.events, |event| matches!(event, PipelineEvent::State(state) if state.phase == PipelinePhase::Reconnecting)));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let segments = subtitles(&h.events);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].original, "hello world");
+    }
+    #[test] fn capture_settings_changed_tracks_restart_requirements() {
+        use crate::domain::settings::AudioSettings;
+        let base = AudioSettings::default();
+        let mut threshold = base.clone(); threshold.threshold = 0.05;
+        assert!(!capture_settings_changed(&base, &threshold, true) && !capture_settings_changed(&base, &threshold, false));
+        let mut silence = base.clone(); silence.silence_ms = 700;
+        assert!(capture_settings_changed(&base, &silence, true) && !capture_settings_changed(&base, &silence, false));
+        let mut enhanced = base.clone(); enhanced.noise_suppression = !base.noise_suppression;
+        assert!(capture_settings_changed(&base, &enhanced, true) && capture_settings_changed(&base, &enhanced, false));
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn streaming_threshold_applies_live_without_pending_restart() {
+        let asr: Arc<dyn AsrProvider> = Arc::new(FakeStreamingAsr { script: vec![], endpoint_at: usize::MAX, final_text: "", decode_ms: 0, accept_delay_ms: 0 });
+        let sources: SourceFactory = Arc::new(|_| Ok(Box::new(SlowSource { stop: Arc::new(AtomicBool::new(false)) }) as Box<dyn AudioSource + Send>));
+        let h = harness_full(asr, Arc::new(FakeTranslator::default()), sources, Arc::new(Mutex::new(Vec::new())));
+        let settings = test_settings();
+        h.service.start(&settings, false, None).await.unwrap();
+        let mut changed = settings.clone(); changed.audio.threshold = 0.05;
+        h.service.apply_settings(&changed).unwrap();
+        assert_eq!(h.service.state().pending_audio, None);
+        changed.audio.silence_ms = 700;
+        h.service.apply_settings(&changed).unwrap();
+        assert_eq!(h.service.state().pending_audio, Some(true));
+        h.service.stop().await.unwrap();
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn import_media_success_and_corrupt_cleanup() {
         let dir = tempfile::tempdir().unwrap(); let wav_path = dir.path().join("talk.wav"); let mut writer = hound::WavWriter::create(&wav_path, hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int }).unwrap();
