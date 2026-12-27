@@ -35,7 +35,7 @@ impl TranslateProvider for LibreTranslateTranslator {
         let value = send_json(PROVIDER_NAME, builder).await?;
         let text = value.get("translatedText").and_then(|t| t.as_str()).ok_or_else(|| unexpected_response(PROVIDER_NAME, "缺少 translatedText"))?;
         let detected_source = value.pointer("/detectedLanguage/language").and_then(|l| l.as_str()).map(str::to_string);
-        Ok(TranslateOutput { text: text.to_string(), detected_source })
+        Ok(TranslateOutput::new(text, detected_source, PROVIDER_NAME))
     }
 }
 

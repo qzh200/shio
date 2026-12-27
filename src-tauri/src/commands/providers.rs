@@ -1,7 +1,7 @@
 use super::settings::{persist_settings, resolve_draft_settings};
 use crate::audio::pcm;
 use crate::domain::error::{AppError, AppResult};
-use crate::domain::model::{BenchmarkResult, SpeechModelKind, SpeechModelSpec, SpeechModelStatus};
+use crate::domain::model::{BenchmarkResult, ModelRecommendation, SpeechModelKind, SpeechModelSpec, SpeechModelStatus};
 use crate::domain::settings::*;
 use crate::frontend_events::{ModelDownloadPayload, EVENT_MODEL_DOWNLOAD};
 use crate::paths;
@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::DialogExt;
 use tokio::io::AsyncWriteExt;
 type H = AppHandle;
 type St<'a> = State<'a, AppState>;
@@ -27,6 +28,8 @@ type Src = ModelDownloadSource;
 type D = DataStats;
 type Hist = dyn HistoryStore;
 const DOWNLOAD_PROVIDER: &str = "model_download";
+const CUSTOM_MODEL_PREFIX: &str = "ggml-";
+const WHISPER_RECOMMEND_ORDER: [&str; 5] = ["large-v3-turbo", "medium", "small", "base", "tiny"];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadinessItem {
@@ -61,13 +64,60 @@ fn prog(app: &AppHandle, name: &str, downloaded: u64, total: u64, done: bool) {
 fn active(state: &AppState) -> PathBuf {
     expand_tilde(&state.settings.read().unwrap().asr.local.model_path)
 }
+/// 合法的自定义 Whisper 模型文件 id（`ggml-*.bin` 的文件名主干），排除路径分隔符与 `..`。
+fn is_safe_custom_model_id(id: &str) -> bool {
+    id.starts_with(CUSTOM_MODEL_PREFIX)
+        && id.len() > CUSTOM_MODEL_PREFIX.len()
+        && !id.contains("..")
+        && id.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn custom_model_id(file_name: &str) -> Option<&str> {
+    let lower = file_name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".bin").map(|_| &file_name[..file_name.len() - 4])?;
+    is_safe_custom_model_id(stem).then_some(stem)
+}
+
+fn custom_speech_models(models_dir: &Path, active_whisper: &Path) -> Vec<SpeechModelStatus> {
+    let catalog_files: Vec<&str> = model_catalog::specs()
+        .iter()
+        .filter(|spec| spec.kind == SpeechModelKind::Whisper)
+        .flat_map(|spec| spec.files.iter().map(|file| file.file_name.as_str()))
+        .collect();
+    let Ok(entries) = std::fs::read_dir(models_dir) else {
+        return Vec::new();
+    };
+    let mut models: Vec<SpeechModelStatus> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_str()?;
+            if !path.is_file() || catalog_files.contains(&name) {
+                return None;
+            }
+            let id = custom_model_id(name)?;
+            let meta = std::fs::metadata(&path).ok()?;
+            Some(SpeechModelStatus {
+                id: id.to_string(),
+                kind: SpeechModelKind::Whisper,
+                label: format!("{id} · 自定义模型"),
+                dir: models_dir.to_string_lossy().into_owned(),
+                downloaded: true,
+                size_bytes: meta.len(),
+                active: path == active_whisper,
+            })
+        })
+        .collect();
+    models.sort_by(|left, right| left.id.cmp(&right.id));
+    models
+}
 #[tauri::command]
 pub fn list_speech_models(state: St<'_>) -> Vec<SpeechModelStatus> {
     let (active_whisper, sherpa_dir, speaker_id) = {
         let s = state.settings.read().unwrap();
         (expand_tilde(&s.asr.local.model_path), expand_tilde(&s.asr.sherpa.model_dir), s.asr.diarization.embedding_model_id.clone())
     };
-    model_catalog::specs()
+    let mut models: Vec<SpeechModelStatus> = model_catalog::specs()
         .iter()
         .map(|spec| {
             let dir = model_catalog::model_dir(spec);
@@ -93,7 +143,9 @@ pub fn list_speech_models(state: St<'_>) -> Vec<SpeechModelStatus> {
                 active,
             }
         })
-        .collect()
+        .collect();
+    models.extend(custom_speech_models(&paths::models_dir(), &active_whisper));
+    models
 }
 fn saved_source(settings: &Settings, kind: SpeechModelKind) -> Src {
     match kind {
@@ -101,9 +153,26 @@ fn saved_source(settings: &Settings, kind: SpeechModelKind) -> Src {
         SpeechModelKind::Whisper | SpeechModelKind::SpeakerEmbedding => settings.asr.local.download_source,
     }
 }
+fn delete_custom_model_file(models_dir: &Path, active_whisper: &Path, id: &str) -> Res<()> {
+    if !is_safe_custom_model_id(id) {
+        return Err(AppError::Validation(format!("未知的模型：{id}")));
+    }
+    let path = models_dir.join(format!("{id}.bin"));
+    if path == active_whisper {
+        return Err(AppError::coded("model.in_use", "当前正在使用该模型，请先切换其他模型"));
+    }
+    if !path.is_file() {
+        return Err(AppError::NotFound(format!("模型文件不存在：{id}")));
+    }
+    std::fs::remove_file(&path)?;
+    Ok(())
+}
 #[tauri::command]
 pub fn delete_speech_model(state: St<'_>, id: Str) -> Res<()> {
-    let spec = model_catalog::find_spec(&id).ok_or_else(|| AppError::Validation(format!("未知的模型：{id}")))?;
+    let Some(spec) = model_catalog::find_spec(&id) else {
+        let active_whisper = active(state.inner());
+        return delete_custom_model_file(&paths::models_dir(), &active_whisper, &id);
+    };
     let dir = model_catalog::model_dir(spec);
     let in_use = {
         let s = state.settings.read().unwrap();
@@ -135,6 +204,108 @@ pub fn delete_speech_model(state: St<'_>, id: Str) -> Res<()> {
         std::fs::remove_dir_all(&dir)?;
     }
     Ok(())
+}
+fn import_speech_model_into(source: &Path, models_dir: &Path, active_whisper: &Path) -> AppResult<SpeechModelStatus> {
+    let name = source.file_name().and_then(|n| n.to_str()).map(str::trim).unwrap_or("");
+    if name.is_empty() {
+        return Err(AppError::coded("model.invalid", "请选择有效的模型文件"));
+    }
+    let meta = std::fs::metadata(source).map_err(|_| AppError::coded("model.missing", format!("模型文件不存在：{}", source.display())))?;
+    if !meta.is_file() {
+        return Err(AppError::coded("model.missing", format!("模型文件不存在：{}", source.display())));
+    }
+    let Some(id) = custom_model_id(name) else {
+        return Err(AppError::coded("model.invalid", "仅支持 ggml-*.bin 格式的 Whisper 模型文件"));
+    };
+    if meta.len() < whisper_models::MIN_MODEL_BYTES {
+        return Err(AppError::coded("model.invalid", format!("模型文件过小（需大于 1 MB）：{name}")));
+    }
+    std::fs::create_dir_all(models_dir)?;
+    let dest = models_dir.join(name);
+    if source == dest {
+        return Ok(SpeechModelStatus {
+            id: id.to_string(),
+            kind: SpeechModelKind::Whisper,
+            label: format!("{id} · 自定义模型"),
+            dir: models_dir.to_string_lossy().into_owned(),
+            downloaded: true,
+            size_bytes: meta.len(),
+            active: dest == active_whisper,
+        });
+    }
+    if dest.exists() {
+        return Err(AppError::coded("model.exists", format!("同名模型文件已存在：{name}")));
+    }
+    let part = models_dir.join(format!("{name}.part"));
+    let copied = match std::fs::copy(source, &part) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(AppError::Io(format!("复制模型文件失败：{err}")));
+        }
+    };
+    if copied < whisper_models::MIN_MODEL_BYTES {
+        let _ = std::fs::remove_file(&part);
+        return Err(AppError::coded("model.invalid", format!("模型文件过小（需大于 1 MB）：{name}")));
+    }
+    if let Err(err) = std::fs::rename(&part, &dest) {
+        let _ = std::fs::remove_file(&part);
+        return Err(AppError::Io(format!("保存模型文件失败：{err}")));
+    }
+    Ok(SpeechModelStatus {
+        id: id.to_string(),
+        kind: SpeechModelKind::Whisper,
+        label: format!("{id} · 自定义模型"),
+        dir: models_dir.to_string_lossy().into_owned(),
+        downloaded: true,
+        size_bytes: copied,
+        active: dest == active_whisper,
+    })
+}
+#[tauri::command]
+pub async fn import_speech_model(app: H, state: St<'_>, path: Option<String>) -> Res<Option<SpeechModelStatus>> {
+    let active_whisper = active(state.inner());
+    let models_dir = paths::models_dir();
+    let chosen = match path.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()) {
+        Some(value) => Some(PathBuf::from(value)),
+        None => tauri::async_runtime::spawn_blocking(move || {
+            app.dialog().file().add_filter("Whisper 模型", &["bin"]).blocking_pick_file().and_then(|file| file.into_path().ok())
+        })
+        .await
+        .map_err(|err| AppError::Io(format!("选择模型文件任务异常终止：{err}")))?,
+    };
+    let Some(source) = chosen else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || import_speech_model_into(&source, &models_dir, &active_whisper))
+        .await
+        .map_err(|err| AppError::Io(format!("导入模型任务异常终止：{err}")))?
+        .map(Some)
+}
+pub(crate) fn recommend_from(total_ram_bytes: u64, cpu_cores: usize) -> ModelRecommendation {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let (recommended_id, reason) = if total_ram_bytes >= 16 * GIB && cpu_cores >= 8 {
+        ("large-v3-turbo", "内存 16 GB 以上且 CPU 8 核以上，推荐 Large v3 Turbo，识别准确率最高。")
+    } else if total_ram_bytes >= 8 * GIB {
+        ("small", "内存 8 GB 以上，推荐 Small，兼顾识别准确率与速度。")
+    } else if total_ram_bytes >= 6 * GIB {
+        ("base", "内存 6 GB 以上，推荐 Base，速度与准确率均衡。")
+    } else {
+        ("tiny", "内存不足 6 GB，推荐 Tiny，占用低、速度最快。")
+    };
+    let alternatives = WHISPER_RECOMMEND_ORDER.iter().filter(|id| **id != recommended_id).map(|id| (*id).to_string()).collect();
+    ModelRecommendation { recommended_id: recommended_id.to_string(), reason: reason.to_string(), alternatives }
+}
+#[tauri::command]
+pub fn recommend_speech_model() -> ModelRecommendation {
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    let total_ram_bytes = system.total_memory();
+    let cpu_cores = system
+        .physical_core_count()
+        .filter(|cores| *cores > 0)
+        .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
+    recommend_from(total_ram_bytes, cpu_cores)
 }
 pub(crate) fn size_within_tolerance(actual_bytes: u64, expected_mb: u32) -> bool {
     model_catalog::size_within_tolerance(actual_bytes, expected_mb)
@@ -326,13 +497,26 @@ const ASR_DETAILS: [(&str, &str); 3] = [
     ("服务已配置", "请填写服务地址与 API Key"),
     ("流式模型已就绪", "尚未下载流式识别模型，请在设置中下载"),
 ];
-const TR_DETAILS: [(&str, &str); 5] = [
-    ("可直接使用", ""),
-    ("密钥已配置", "请填写 DeepL API Key"),
-    ("密钥与区域已配置", "请填写 API Key 与区域"),
-    ("服务地址与模型已配置", "请填写服务地址与模型"),
-    ("服务地址已配置", "请填写服务地址"),
-];
+fn translation_readiness(t: &TranslationSettings) -> ReadinessItem {
+    if !t.enabled {
+        return ReadinessItem { ready: true, detail: "翻译已关闭（仅识别）".into() };
+    }
+    let has = |v: &str| !v.trim().is_empty();
+    let (ready, ok, no) = match t.provider {
+        TranslationProviderKind::Google => (true, "可直接使用", ""),
+        TranslationProviderKind::DeepL => (has(&t.deepl.api_key), "密钥已配置", "请填写 DeepL API Key"),
+        TranslationProviderKind::Microsoft => (has(&t.microsoft.api_key) && has(&t.microsoft.region), "密钥与区域已配置", "请填写 API Key 与区域"),
+        TranslationProviderKind::Llm => (has(&t.llm.base_url) && has(&t.llm.model), "服务地址与模型已配置", "请填写服务地址与模型"),
+        TranslationProviderKind::LibreTranslate => (has(&t.libretranslate.base_url), "服务地址已配置", "请填写服务地址"),
+        TranslationProviderKind::Baidu => (has(&t.baidu.app_id) && has(&t.baidu.secret_key), "App ID 与密钥已配置", "请填写百度翻译 App ID 与密钥"),
+        TranslationProviderKind::Youdao => (has(&t.youdao.app_key) && has(&t.youdao.app_secret), "应用 ID 与密钥已配置", "请填写有道翻译应用 ID 与密钥"),
+        TranslationProviderKind::Tencent => (has(&t.tencent.secret_id) && has(&t.tencent.secret_key), "SecretId 与密钥已配置", "请填写腾讯云 SecretId 与密钥"),
+        TranslationProviderKind::Azure => (has(&t.azure.api_key) && has(&t.azure.region), "密钥与区域已配置", "请填写 Azure API Key 与区域"),
+        TranslationProviderKind::Volcengine => (has(&t.volcengine.access_key) && has(&t.volcengine.secret_key), "Access Key 与密钥已配置", "请填写火山翻译 Access Key 与密钥"),
+        TranslationProviderKind::Custom => (has(&t.custom.url), "服务地址已配置", "请填写自定义服务地址"),
+    };
+    ri(ready, ok, no)
+}
 pub(crate) fn evaluate_readiness(settings: &Settings) -> EngineReadiness {
     let has = |v: &str| !v.trim().is_empty();
     let model = expand_tilde(&settings.asr.local.model_path);
@@ -345,17 +529,7 @@ pub(crate) fn evaluate_readiness(settings: &Settings) -> EngineReadiness {
     };
     let (ok, no) = ASR_DETAILS[idx];
     let asr = ri(ready, ok, no);
-    let t = &settings.translation;
-    let ms = &t.microsoft;
-    let (ready, idx) = match t.provider {
-        TranslationProviderKind::Google => (true, 0),
-        TranslationProviderKind::DeepL => (has(&t.deepl.api_key), 1),
-        TranslationProviderKind::Microsoft => (has(&ms.api_key) && has(&ms.region), 2),
-        TranslationProviderKind::Llm => (has(&t.llm.base_url) && has(&t.llm.model), 3),
-        TranslationProviderKind::LibreTranslate => (has(&t.libretranslate.base_url), 4),
-    };
-    let (ok, no) = TR_DETAILS[idx];
-    let translation = ri(ready, ok, no);
+    let translation = translation_readiness(&settings.translation);
     let issues = [("语音识别", &asr), ("翻译服务", &translation)].into_iter().filter(|(_, item)| !item.ready).map(|(label, item)| format!("{label}：{}", item.detail)).collect();
     EngineReadiness { asr, translation, issues }
 }
@@ -583,10 +757,153 @@ mod tests {
         let db = dir.path().join("shio.db");
         let history = crate::storage::history_store::SqliteHistoryStore::open(&db, None).unwrap();
         let session = history.create_session("en", "zh-CN").unwrap();
-        history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 1, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), speaker: None, duration_ms: 500, latency_ms: 10 }).unwrap();
+        history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 1, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), speaker: None, duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
         let stats = compute_data_stats(&db, &history).unwrap();
         assert_eq!(stats.session_count, 1);
         assert_eq!(stats.segment_count, 1);
         assert!(stats.db_size_bytes > 0);
+    }
+
+    #[test]
+    fn readiness_covers_new_translation_providers() {
+        let (_dir, mut settings) = ready_asr_settings();
+        type ProviderCase = (TranslationProviderKind, &'static str, fn(&mut Settings));
+        let cases: [ProviderCase; 6] = [
+            (TranslationProviderKind::Baidu, "请填写百度翻译 App ID 与密钥", |s| {
+                s.translation.baidu.app_id = "app".into();
+                s.translation.baidu.secret_key = "secret".into();
+            }),
+            (TranslationProviderKind::Youdao, "请填写有道翻译应用 ID 与密钥", |s| {
+                s.translation.youdao.app_key = "key".into();
+                s.translation.youdao.app_secret = "secret".into();
+            }),
+            (TranslationProviderKind::Tencent, "请填写腾讯云 SecretId 与密钥", |s| {
+                s.translation.tencent.secret_id = "id".into();
+                s.translation.tencent.secret_key = "secret".into();
+            }),
+            (TranslationProviderKind::Azure, "请填写 Azure API Key 与区域", |s| {
+                s.translation.azure.api_key = "key".into();
+                s.translation.azure.region = "eastasia".into();
+            }),
+            (TranslationProviderKind::Volcengine, "请填写火山翻译 Access Key 与密钥", |s| {
+                s.translation.volcengine.access_key = "ak".into();
+                s.translation.volcengine.secret_key = "sk".into();
+            }),
+            (TranslationProviderKind::Custom, "请填写自定义服务地址", |s| {
+                s.translation.custom.url = "https://example.com/translate".into();
+            }),
+        ];
+        for (kind, missing_detail, fill) in cases {
+            settings.translation.provider = kind;
+            let report = evaluate_readiness(&settings);
+            assert!(!report.translation.ready, "{kind:?}");
+            assert_eq!(report.translation.detail, missing_detail, "{kind:?}");
+            assert_eq!(report.issues, vec![format!("翻译服务：{missing_detail}")]);
+            fill(&mut settings);
+            let report = evaluate_readiness(&settings);
+            assert!(report.translation.ready, "{kind:?}");
+            assert!(report.issues.is_empty(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn readiness_reports_disabled_translation_as_ready() {
+        let (_dir, mut settings) = ready_asr_settings();
+        settings.translation.enabled = false;
+        settings.translation.provider = TranslationProviderKind::DeepL;
+        let report = evaluate_readiness(&settings);
+        assert!(report.translation.ready);
+        assert_eq!(report.translation.detail, "翻译已关闭（仅识别）");
+        assert!(report.issues.is_empty());
+    }
+
+    #[test]
+    fn recommend_speech_model_follows_memory_and_core_thresholds() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let large = recommend_from(32 * GIB, 8);
+        assert_eq!(large.recommended_id, "large-v3-turbo");
+        assert_eq!(large.alternatives, vec!["medium", "small", "base", "tiny"]);
+        assert!(large.reason.contains("16 GB"));
+        assert_eq!(recommend_from(16 * GIB, 8).recommended_id, "large-v3-turbo");
+        assert_eq!(recommend_from(16 * GIB, 4).recommended_id, "small");
+        assert_eq!(recommend_from(8 * GIB, 4).recommended_id, "small");
+        assert_eq!(recommend_from(8 * GIB - 1, 16).recommended_id, "base");
+        assert_eq!(recommend_from(6 * GIB, 2).recommended_id, "base");
+        let tiny = recommend_from(6 * GIB - 1, 16);
+        assert_eq!(tiny.recommended_id, "tiny");
+        assert!(!tiny.alternatives.contains(&"tiny".to_string()));
+        assert!(tiny.alternatives.contains(&"large-v3-turbo".to_string()));
+    }
+
+    #[test]
+    fn custom_model_ids_are_validated_and_imported() {
+        assert_eq!(custom_model_id("ggml-custom.bin"), Some("ggml-custom"));
+        assert_eq!(custom_model_id("ggml-my_model-2.BIN"), Some("ggml-my_model-2"));
+        assert_eq!(custom_model_id("ggml-.bin"), None);
+        assert_eq!(custom_model_id("other.bin"), None);
+        assert_eq!(custom_model_id("ggml-custom.bin.part"), None);
+        assert!(!is_safe_custom_model_id("ggml-../evil"));
+        assert!(!is_safe_custom_model_id("ggml-a/b"));
+        assert!(!is_safe_custom_model_id("ggml-a\\b"));
+
+        let source_dir = tempfile::tempdir().unwrap();
+        let models_dir = tempfile::tempdir().unwrap();
+        let source = source_dir.path().join("ggml-custom.bin");
+        std::fs::write(&source, vec![0u8; MIN_MODEL_BYTES as usize]).unwrap();
+        let imported = import_speech_model_into(&source, models_dir.path(), &source).unwrap();
+        assert_eq!(imported.id, "ggml-custom");
+        assert_eq!(imported.kind, SpeechModelKind::Whisper);
+        assert_eq!(imported.size_bytes, MIN_MODEL_BYTES);
+        assert!(imported.downloaded);
+        assert!(!imported.active);
+        assert_eq!(imported.dir, models_dir.path().to_string_lossy());
+        let copied = models_dir.path().join("ggml-custom.bin");
+        assert!(copied.is_file());
+
+        let again = import_speech_model_into(&source, models_dir.path(), &source).unwrap_err();
+        assert_eq!(again.code(), "model.exists");
+
+        let small = source_dir.path().join("ggml-small-custom.bin");
+        std::fs::write(&small, vec![0u8; 1024]).unwrap();
+        assert_eq!(import_speech_model_into(&small, models_dir.path(), &source).unwrap_err().code(), "model.invalid");
+
+        let wrong = source_dir.path().join("model.bin");
+        std::fs::write(&wrong, vec![0u8; MIN_MODEL_BYTES as usize]).unwrap();
+        assert_eq!(import_speech_model_into(&wrong, models_dir.path(), &source).unwrap_err().code(), "model.invalid");
+
+        let missing = source_dir.path().join("ggml-missing.bin");
+        assert_eq!(import_speech_model_into(&missing, models_dir.path(), &source).unwrap_err().code(), "model.missing");
+    }
+
+    #[test]
+    fn custom_speech_models_list_and_delete_custom_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path();
+        std::fs::write(models_dir.join("ggml-custom.bin"), vec![0u8; MIN_MODEL_BYTES as usize]).unwrap();
+        std::fs::write(models_dir.join("ggml-base.bin"), vec![0u8; MIN_MODEL_BYTES as usize]).unwrap();
+        std::fs::write(models_dir.join("notes.txt"), b"ignore").unwrap();
+        std::fs::write(models_dir.join("ggml-empty.bin"), b"x").unwrap();
+        let active = models_dir.join("ggml-custom.bin");
+
+        let custom = custom_speech_models(models_dir, &active);
+        let ids: Vec<&str> = custom.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, vec!["ggml-custom", "ggml-empty"]);
+        let first = &custom[0];
+        assert!(first.active);
+        assert!(first.downloaded);
+        assert_eq!(first.size_bytes, MIN_MODEL_BYTES);
+        assert!(!custom[1].active);
+
+        let in_use = delete_custom_model_file(models_dir, &active, "ggml-custom").unwrap_err();
+        assert_eq!(in_use.code(), "model.in_use");
+        delete_custom_model_file(models_dir, &models_dir.join("ggml-base.bin"), "ggml-custom").unwrap();
+        assert!(!models_dir.join("ggml-custom.bin").exists());
+
+        let unknown = delete_custom_model_file(models_dir, &active, "bad-id").unwrap_err();
+        assert!(matches!(unknown, AppError::Validation(message) if message.contains("未知的模型")));
+        let traversal = delete_custom_model_file(models_dir, &active, "ggml-../evil").unwrap_err();
+        assert!(matches!(traversal, AppError::Validation(_)));
+        let missing = delete_custom_model_file(models_dir, &active, "ggml-absent").unwrap_err();
+        assert!(matches!(missing, AppError::NotFound(_)));
     }
 }

@@ -40,7 +40,7 @@ impl TranslateProvider for DeepLTranslator {
         let first = value.pointer("/translations/0").ok_or_else(|| unexpected_response(PROVIDER_NAME, "缺少 translations"))?;
         let text = first.get("text").and_then(|t| t.as_str()).ok_or_else(|| unexpected_response(PROVIDER_NAME, "缺少译文 text"))?;
         let detected_source = first.get("detected_source_language").and_then(|s| s.as_str()).map(str::to_string);
-        Ok(TranslateOutput { text: text.to_string(), detected_source })
+        Ok(TranslateOutput::new(text, detected_source, PROVIDER_NAME))
     }
 }
 
@@ -95,7 +95,8 @@ mod tests {
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(403).set_body_string("forbidden")).mount(&server).await;
         let p = DeepLTranslator::with_endpoint(client(), server.uri(), "bad-key");
         let err = p.translate(TranslateRequest { text: "hi".into(), source: "auto".into(), target: "zh-CN".into(), context: Vec::new() }).await.unwrap_err();
-        assert!(matches!(&err, AppError::Provider { provider, message, retryable } if provider == "deepl" && message.contains("403") && !retryable));
+        assert_eq!(err.code(), "provider.auth");
+        assert!(err.to_string().contains("403"));
         let unsupported = p.translate(TranslateRequest { text: "hi".into(), source: "auto".into(), target: "th".into(), context: Vec::new() }).await.unwrap_err();
         assert!(matches!(unsupported, AppError::Provider { ref provider, .. } if provider == "deepl"));
     }

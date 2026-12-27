@@ -52,7 +52,7 @@ mod tests {
     use super::*;
 
     fn out(text: &str) -> TranslateOutput {
-        TranslateOutput { text: text.into(), detected_source: None }
+        TranslateOutput::new(text, None, "test")
     }
 
     #[test]

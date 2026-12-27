@@ -23,6 +23,7 @@ pub struct Settings {
     pub overlay: OverlaySettings,
     pub general: GeneralSettings,
     pub history: HistorySettings,
+    pub sync: SyncSettings,
 }
 impl Settings {
     pub fn validate(&self) -> AppResult<()> {
@@ -32,6 +33,13 @@ impl Settings {
         ensure_range!(o.max_lines, 1..=8, "悬浮窗最大行数", "");
         ensure_range!(o.width, 320..=2400, "悬浮窗宽度", "");
         ensure_range!(o.height, 120..=1200, "悬浮窗高度", "");
+        ensure_range!(o.line_height, 1.0..=2.5, "悬浮窗行高", "");
+        ensure_range!(o.text_shadow, 0..=100, "文字阴影强度", "");
+        ensure_range!(o.text_stroke, 0..=100, "文字描边强度", "");
+        ensure_range!(o.backdrop_blur, 0..=40, "背景模糊半径", "");
+        if o.web_overlay_port < 1024 {
+            return Err(AppError::Validation(format!("Web 悬浮窗端口必须在 1024 到 65535 之间，当前为 {}", o.web_overlay_port)));
+        }
         ensure_hex_color(&o.background_color, "悬浮窗背景颜色")?;
         ensure_hex_color(&o.text_color, "悬浮窗文字颜色")?;
         ensure_range!(a.silence_ms, 150..=3000, "静音结束时长", "毫秒");
@@ -44,6 +52,12 @@ impl Settings {
             )));
         }
         ensure_range!(a.threshold, 0.001..=0.2, "语音检测阈值", "");
+        if a.process_names.len() > 32 || a.exclude_processes.len() > 32 {
+            return Err(AppError::Validation("进程名单最多支持 32 项".into()));
+        }
+        if a.process_names.iter().any(|name| name.chars().count() > 260) || a.exclude_processes.iter().any(|name| name.chars().count() > 260) {
+            return Err(AppError::Validation("进程名称不能超过 260 个字符".into()));
+        }
         let t = &self.translation;
         if !is_valid_source_language(&t.source_language) {
             return Err(AppError::Validation(format!("不支持的源语言：{}", t.source_language)));
@@ -61,7 +75,39 @@ impl Settings {
         ensure_range!(a.mic_gain, 0.0..=2.0, "麦克风增益", "");
         ensure_range!(self.asr.sherpa.num_threads, 1..=16, "Sherpa 线程数", "");
         ensure_range!(self.asr.diarization.max_speakers, 1..=8, "最大说话人数", "");
+        ensure_range!(self.asr.diarization.threshold, 0.3..=0.95, "说话人聚类阈值", "");
         ensure_range!(t.retry_max_attempts, 1..=5, "翻译重试次数", "");
+        ensure_range!(t.llm.temperature, 0.0..=2.0, "LLM 温度", "");
+        ensure_range!(t.llm.max_tokens, 0..=32768, "LLM 最大输出长度", "");
+        ensure_range!(t.llm.context_size, 0..=20, "LLM 上下文条数", "");
+        ensure_range!(t.llm.price_input_per_million, 0.0..=10000.0, "LLM 输入价格", "");
+        ensure_range!(t.llm.price_output_per_million, 0.0..=10000.0, "LLM 输出价格", "");
+        if t.provider == TranslationProviderKind::Custom {
+            ensure_base_url(&t.custom.url, "自定义翻译")?;
+        }
+        let mut seen_targets = std::collections::HashSet::new();
+        for lang in &t.extra_target_languages {
+            if !is_valid_target_language(lang) {
+                return Err(AppError::Validation(format!("不支持的额外目标语言：{lang}")));
+            }
+            if *lang == t.target_language {
+                return Err(AppError::Validation(format!("额外目标语言不能与主目标语言相同：{lang}")));
+            }
+            if !seen_targets.insert(lang.as_str()) {
+                return Err(AppError::Validation(format!("额外目标语言重复：{lang}")));
+            }
+        }
+        for (speaker, lang) in &t.speaker_languages {
+            if speaker.trim().is_empty() {
+                return Err(AppError::Validation("说话人语言映射的说话人名称不能为空".into()));
+            }
+            if !is_valid_target_language(lang) {
+                return Err(AppError::Validation(format!("说话人「{speaker}」的目标语言无效：{lang}")));
+            }
+        }
+        if self.sync.enabled && self.sync.dir.trim().is_empty() {
+            return Err(AppError::Validation("开启同步时必须设置同步目录".into()));
+        }
         ensure_range!(t.retry_base_delay_ms, 100..=5000, "重试基础间隔", "毫秒");
         ensure_range!(self.history.retention_days, 0..=3650, "历史保留天数", "天");
         ensure_range!(self.history.retention_max_sessions, 0..=100_000, "历史保留会话数", "");
@@ -81,6 +127,12 @@ impl Settings {
         ensure_range!(self.general.main_window_height, 480..=1600, "主窗口高度", "");
         self.general.shortcuts.validate()
     }
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SyncSettings {
+    pub enabled: bool,
+    pub dir: String,
 }
 fn ensure_base_url(value: &str, label: &str) -> AppResult<()> {
     let raw = value.trim();
@@ -119,7 +171,8 @@ pub struct AudioSettings {
     pub source: AudioSourceKind,
     pub device_id: Option<String>,
     pub mic_device_id: Option<String>,
-    pub process_name: Option<String>,
+    pub process_names: Vec<String>,
+    pub exclude_processes: Vec<String>,
     pub silence_ms: u32,
     pub min_speech_ms: u32,
     pub max_segment_ms: u32,
@@ -127,10 +180,33 @@ pub struct AudioSettings {
     pub auto_reconnect: bool,
     pub queue_capacity: u32,
     pub mic_gain: f32,
+    pub noise_suppression: bool,
+    pub auto_gain: bool,
+    pub echo_cancel: bool,
+    pub record_original_quality: bool,
+    pub auto_start_on_voice: bool,
 }
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { source: AudioSourceKind::Loopback, device_id: None, mic_device_id: None, process_name: None, silence_ms: 450, min_speech_ms: 600, max_segment_ms: 6000, threshold: 0.012, auto_reconnect: true, queue_capacity: 8, mic_gain: 1.0 }
+        Self {
+            source: AudioSourceKind::Loopback,
+            device_id: None,
+            mic_device_id: None,
+            process_names: Vec::new(),
+            exclude_processes: Vec::new(),
+            silence_ms: 450,
+            min_speech_ms: 600,
+            max_segment_ms: 6000,
+            threshold: 0.012,
+            auto_reconnect: true,
+            queue_capacity: 8,
+            mic_gain: 1.0,
+            noise_suppression: true,
+            auto_gain: false,
+            echo_cancel: false,
+            record_original_quality: false,
+            auto_start_on_voice: false,
+        }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -152,10 +228,10 @@ impl Default for SherpaConfig {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct DiarizationSettings { pub enabled: bool, pub embedding_model_id: String, pub max_speakers: u32 }
+pub struct DiarizationSettings { pub enabled: bool, pub embedding_model_id: String, pub max_speakers: u32, pub threshold: f32, pub voiceprint_enabled: bool }
 impl Default for DiarizationSettings {
     fn default() -> Self {
-        Self { enabled: false, embedding_model_id: "3dspeaker-embedding".into(), max_speakers: 4 }
+        Self { enabled: false, embedding_model_id: "3dspeaker-embedding".into(), max_speakers: 4, threshold: 0.55, voiceprint_enabled: false }
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -196,6 +272,16 @@ pub struct TranslationSettings {
     pub glossary_profiles: Vec<GlossaryProfile>,
     pub bidirectional: bool,
     pub secondary_target_language: String,
+    pub enabled: bool,
+    pub extra_target_languages: Vec<String>,
+    pub speculative_translation: bool,
+    pub speaker_languages: std::collections::BTreeMap<String, String>,
+    pub baidu: BaiduConfig,
+    pub youdao: YoudaoConfig,
+    pub tencent: TencentConfig,
+    pub azure: AzureConfig,
+    pub volcengine: VolcengineConfig,
+    pub custom: CustomConfig,
 }
 impl Default for TranslationSettings {
     fn default() -> Self {
@@ -216,6 +302,16 @@ impl Default for TranslationSettings {
             glossary_profiles: Vec::new(),
             bidirectional: false,
             secondary_target_language: "en".into(),
+            enabled: true,
+            extra_target_languages: Vec::new(),
+            speculative_translation: true,
+            speaker_languages: std::collections::BTreeMap::new(),
+            baidu: BaiduConfig::default(),
+            youdao: YoudaoConfig::default(),
+            tencent: TencentConfig::default(),
+            azure: AzureConfig::default(),
+            volcengine: VolcengineConfig::default(),
+            custom: CustomConfig::default(),
         }
     }
 }
@@ -224,19 +320,75 @@ impl Default for TranslationSettings {
 pub struct GlossaryProfile { pub id: String, pub name: String, pub content: String }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum TranslationProviderKind { #[default] Google, DeepL, Microsoft, Llm, LibreTranslate }
+pub enum TranslationProviderKind { #[default] Google, DeepL, Microsoft, Llm, LibreTranslate, Baidu, Youdao, Tencent, Azure, Volcengine, Custom }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DeepLConfig { pub api_key: String, pub pro: bool }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MicrosoftConfig { pub api_key: String, pub region: String }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BaiduConfig { pub app_id: String, pub secret_key: String }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct YoudaoConfig { pub app_key: String, pub app_secret: String }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct LlmConfig { pub base_url: String, pub api_key: String, pub model: String }
+pub struct TencentConfig { pub secret_id: String, pub secret_key: String, pub region: String, pub project_id: String }
+impl Default for TencentConfig {
+    fn default() -> Self {
+        Self { secret_id: String::new(), secret_key: String::new(), region: "ap-guangzhou".into(), project_id: "0".into() }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AzureConfig { pub api_key: String, pub region: String }
+impl Default for AzureConfig {
+    fn default() -> Self {
+        Self { api_key: String::new(), region: "eastasia".into() }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VolcengineConfig { pub access_key: String, pub secret_key: String, pub app_id: String }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomHeader { pub name: String, pub value: String }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomConfig { pub url: String, pub api_key: String, pub headers: Vec<CustomHeader> }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LlmDomainPreset { #[default] General, Game, Anime, Tech, Meeting }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LlmConfig {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub temperature: f32,
+    pub max_tokens: u32,
+    pub context_size: u32,
+    pub prompt_template: String,
+    pub domain_preset: LlmDomainPreset,
+    pub price_input_per_million: f32,
+    pub price_output_per_million: f32,
+}
 impl Default for LlmConfig {
     fn default() -> Self {
-        Self { base_url: "http://localhost:11434/v1".into(), api_key: String::new(), model: "qwen3:4b-instruct-2507-q4_K_M".into() }
+        Self {
+            base_url: "http://localhost:11434/v1".into(),
+            api_key: String::new(),
+            model: "qwen3:4b-instruct-2507-q4_K_M".into(),
+            temperature: 0.2,
+            max_tokens: 0,
+            context_size: 4,
+            prompt_template: String::new(),
+            domain_preset: LlmDomainPreset::General,
+            price_input_per_million: 0.0,
+            price_output_per_million: 0.0,
+        }
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -332,10 +484,62 @@ pub struct OverlaySettings {
     pub speaker_labels: bool,
     pub direction_labels: bool,
     pub per_monitor_positions: std::collections::BTreeMap<String, OverlayPosition>,
+    pub window_mode: OverlayWindowMode,
+    pub layout: OverlayLayout,
+    pub line_height: f32,
+    pub text_shadow: u32,
+    pub text_stroke: u32,
+    pub backdrop_blur: u32,
+    pub highlight_current: bool,
+    pub snap_position: OverlaySnap,
+    pub follow_active_monitor: bool,
+    pub auto_direction: bool,
+    pub secondary_positions: std::collections::BTreeMap<String, OverlayPosition>,
+    pub web_overlay_enabled: bool,
+    pub web_overlay_port: u16,
+    pub web_overlay_token: String,
+    pub remote_control_enabled: bool,
 }
 impl Default for OverlaySettings {
     fn default() -> Self {
-        Self { opacity: 0.86, font_size: 22, show_original: true, max_lines: 3, width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false, contrast: OverlayContrast::Normal, background_color: String::new(), text_color: String::new(), show_translation: true, auto_font: false, font_family: String::new(), style_preset: OverlayStylePreset::Classic, highlight_terms: false, speaker_labels: true, direction_labels: false, per_monitor_positions: std::collections::BTreeMap::new() }
+        Self {
+            opacity: 0.86,
+            font_size: 22,
+            show_original: true,
+            max_lines: 3,
+            width: 760,
+            height: 260,
+            x: 100,
+            y: 100,
+            click_through: false,
+            locked: false,
+            contrast: OverlayContrast::Normal,
+            background_color: String::new(),
+            text_color: String::new(),
+            show_translation: true,
+            auto_font: false,
+            font_family: String::new(),
+            style_preset: OverlayStylePreset::Classic,
+            highlight_terms: false,
+            speaker_labels: true,
+            direction_labels: false,
+            per_monitor_positions: std::collections::BTreeMap::new(),
+            window_mode: OverlayWindowMode::Single,
+            layout: OverlayLayout::Stacked,
+            line_height: 1.35,
+            text_shadow: 50,
+            text_stroke: 0,
+            backdrop_blur: 0,
+            highlight_current: true,
+            snap_position: OverlaySnap::None,
+            follow_active_monitor: true,
+            auto_direction: true,
+            secondary_positions: std::collections::BTreeMap::new(),
+            web_overlay_enabled: false,
+            web_overlay_port: 17890,
+            web_overlay_token: String::new(),
+            remote_control_enabled: false,
+        }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -347,6 +551,15 @@ pub enum OverlayStylePreset { #[default] Classic, Cinema, Minimal, #[serde(renam
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayPosition { pub x: i32, pub y: i32 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum OverlayWindowMode { #[default] Single, Split }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlayLayout { #[default] Stacked, SideBySide }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlaySnap { #[default] None, TopCenter, BottomCenter, TopLeft, TopRight, BottomLeft, BottomRight }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneralSettings {
@@ -361,12 +574,19 @@ pub struct GeneralSettings {
     pub language: UiLanguage,
     pub notify_on_error: bool,
     pub presets: Vec<ScenePreset>,
+    pub auto_switch_presets: bool,
+    pub app_rules: Vec<AppRule>,
+    pub auto_summary: bool,
+    pub diagnostics_include_content: bool,
 }
 impl Default for GeneralSettings {
     fn default() -> Self {
-        Self { theme: ThemeMode::System, shortcuts: ShortcutSettings::default(), close_behavior: CloseBehavior::Tray, launch_at_login: false, onboarded: false, tray_hint_shown: false, main_window_width: 980, main_window_height: 680, language: UiLanguage::Zh, notify_on_error: true, presets: default_presets() }
+        Self { theme: ThemeMode::System, shortcuts: ShortcutSettings::default(), close_behavior: CloseBehavior::Tray, launch_at_login: false, onboarded: false, tray_hint_shown: false, main_window_width: 980, main_window_height: 680, language: UiLanguage::Zh, notify_on_error: true, presets: default_presets(), auto_switch_presets: false, app_rules: Vec::new(), auto_summary: false, diagnostics_include_content: false }
     }
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppRule { pub process_name: String, pub preset_id: String }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum CloseBehavior { #[default] Tray, Quit }
@@ -378,17 +598,32 @@ pub enum ThemeMode { #[default] System, Light, Dark }
 pub enum UiLanguage { #[default] Zh, En }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct ScenePreset { pub id: String, pub name: String, pub audio_source: AudioSourceKind, pub asr_provider: AsrProviderKind, pub translation_provider: TranslationProviderKind, pub target_language: String, pub overlay_style: OverlayStylePreset, pub builtin: bool }
+pub struct ScenePreset {
+    pub id: String,
+    pub name: String,
+    pub audio_source: AudioSourceKind,
+    pub asr_provider: AsrProviderKind,
+    pub translation_provider: TranslationProviderKind,
+    pub target_language: String,
+    pub overlay_style: OverlayStylePreset,
+    pub builtin: bool,
+    pub glossary_profile_id: String,
+    pub fallback_providers: Vec<TranslationProviderKind>,
+    pub diarization_enabled: bool,
+    pub llm_domain_preset: LlmDomainPreset,
+    pub show_overlay: bool,
+    pub snap_position: OverlaySnap,
+}
 impl Default for ScenePreset {
     fn default() -> Self {
-        Self { id: String::new(), name: String::new(), audio_source: AudioSourceKind::Loopback, asr_provider: AsrProviderKind::WhisperLocal, translation_provider: TranslationProviderKind::Google, target_language: "zh-CN".into(), overlay_style: OverlayStylePreset::Classic, builtin: false }
+        Self { id: String::new(), name: String::new(), audio_source: AudioSourceKind::Loopback, asr_provider: AsrProviderKind::WhisperLocal, translation_provider: TranslationProviderKind::Google, target_language: "zh-CN".into(), overlay_style: OverlayStylePreset::Classic, builtin: false, glossary_profile_id: String::new(), fallback_providers: Vec::new(), diarization_enabled: false, llm_domain_preset: LlmDomainPreset::General, show_overlay: true, snap_position: OverlaySnap::None }
     }
 }
 pub fn default_presets() -> Vec<ScenePreset> {
     vec![
-        ScenePreset { id: "video".into(), name: "看视频".into(), audio_source: AudioSourceKind::Loopback, asr_provider: AsrProviderKind::WhisperLocal, translation_provider: TranslationProviderKind::Google, target_language: "zh-CN".into(), overlay_style: OverlayStylePreset::Classic, builtin: true },
-        ScenePreset { id: "meeting".into(), name: "会议".into(), audio_source: AudioSourceKind::Mix, asr_provider: AsrProviderKind::WhisperLocal, translation_provider: TranslationProviderKind::Google, target_language: "zh-CN".into(), overlay_style: OverlayStylePreset::Classic, builtin: true },
-        ScenePreset { id: "gaming".into(), name: "游戏".into(), audio_source: AudioSourceKind::Loopback, asr_provider: AsrProviderKind::WhisperLocal, translation_provider: TranslationProviderKind::Google, target_language: "zh-CN".into(), overlay_style: OverlayStylePreset::Minimal, builtin: true },
+        ScenePreset { id: "video".into(), name: "看视频".into(), audio_source: AudioSourceKind::Loopback, asr_provider: AsrProviderKind::WhisperLocal, translation_provider: TranslationProviderKind::Google, target_language: "zh-CN".into(), overlay_style: OverlayStylePreset::Classic, builtin: true, ..ScenePreset::default() },
+        ScenePreset { id: "meeting".into(), name: "会议".into(), audio_source: AudioSourceKind::Mix, asr_provider: AsrProviderKind::WhisperLocal, translation_provider: TranslationProviderKind::Google, target_language: "zh-CN".into(), overlay_style: OverlayStylePreset::Classic, builtin: true, diarization_enabled: true, ..ScenePreset::default() },
+        ScenePreset { id: "gaming".into(), name: "游戏".into(), audio_source: AudioSourceKind::Loopback, asr_provider: AsrProviderKind::WhisperLocal, translation_provider: TranslationProviderKind::Google, target_language: "zh-CN".into(), overlay_style: OverlayStylePreset::Minimal, builtin: true, ..ScenePreset::default() },
     ]
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

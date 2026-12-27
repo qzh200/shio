@@ -17,8 +17,13 @@ pub enum AppError {
     Io(String),
     #[error("未找到：{0}")]
     NotFound(String),
+    #[error("{message}")]
+    Coded { code: String, message: String },
 }
 impl AppError {
+    pub fn coded(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Coded { code: code.into(), message: message.into() }
+    }
     fn kind(&self) -> &'static str {
         match self {
             Self::Validation(_) => "validation",
@@ -28,6 +33,13 @@ impl AppError {
             Self::Provider { .. } => "provider",
             Self::Io(_) => "io",
             Self::NotFound(_) => "not_found",
+            Self::Coded { .. } => "error",
+        }
+    }
+    pub fn code(&self) -> String {
+        match self {
+            Self::Coded { code, .. } => code.clone(),
+            other => other.kind().to_string(),
         }
     }
     pub fn is_retryable(&self) -> bool {
@@ -36,14 +48,16 @@ impl AppError {
     fn message(&self) -> String {
         match self {
             Self::Provider { message, .. } => message.clone(),
+            Self::Coded { message, .. } => message.clone(),
             Self::Validation(m) | Self::Config(m) | Self::Storage(m) | Self::Audio(m) | Self::Io(m) | Self::NotFound(m) => m.clone(),
         }
     }
 }
 impl Serialize for AppError {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut state = serializer.serialize_struct("AppError", 2)?;
+        let mut state = serializer.serialize_struct("AppError", 3)?;
         state.serialize_field("kind", self.kind())?;
+        state.serialize_field("code", &self.code())?;
         state.serialize_field("message", &self.message())?;
         state.end()
     }
@@ -78,7 +92,12 @@ mod tests {
         let err = AppError::Validation("语言无效".into());
         let value = serde_json::to_value(&err).unwrap();
         assert_eq!(value["kind"], "validation");
+        assert_eq!(value["code"], "validation");
         assert_eq!(value["message"], "语言无效");
+        let coded = serde_json::to_value(AppError::coded("provider.rate_limited", "请求过于频繁")).unwrap();
+        assert_eq!(coded["kind"], "error");
+        assert_eq!(coded["code"], "provider.rate_limited");
+        assert_eq!(coded["message"], "请求过于频繁");
 
         let err = AppError::Provider { provider: "google".into(), message: "HTTP 500".into(), retryable: true };
         let value = serde_json::to_value(&err).unwrap();

@@ -10,7 +10,23 @@ pub const ACCOUNT_TRANSLATION_DEEPL: &str = "translation.deepl.apiKey";
 pub const ACCOUNT_TRANSLATION_MICROSOFT: &str = "translation.microsoft.apiKey";
 pub const ACCOUNT_TRANSLATION_LLM: &str = "translation.llm.apiKey";
 pub const ACCOUNT_TRANSLATION_LIBRETRANSLATE: &str = "translation.libretranslate.apiKey";
+pub const ACCOUNT_TRANSLATION_BAIDU: &str = "translation.baidu.secretKey";
+pub const ACCOUNT_TRANSLATION_YOUDAO: &str = "translation.youdao.appSecret";
+pub const ACCOUNT_TRANSLATION_TENCENT: &str = "translation.tencent.secretKey";
+pub const ACCOUNT_TRANSLATION_AZURE: &str = "translation.azure.apiKey";
+pub const ACCOUNT_TRANSLATION_VOLCENGINE: &str = "translation.volcengine.secretKey";
+pub const ACCOUNT_TRANSLATION_CUSTOM: &str = "translation.custom.apiKey";
+pub const ACCOUNT_SYNC_PASSPHRASE: &str = "sync.passphrase";
 pub const ACCOUNT_DB_KEY: &str = "db_key";
+pub fn sync_passphrase(store: &dyn SecretStore) -> AppResult<Option<String>> {
+    Ok(store.get(ACCOUNT_SYNC_PASSPHRASE)?.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()))
+}
+pub fn set_sync_passphrase(store: &dyn SecretStore, value: Option<&str>) -> AppResult<()> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(passphrase) => store.set(ACCOUNT_SYNC_PASSPHRASE, passphrase),
+        None => store.delete(ACCOUNT_SYNC_PASSPHRASE),
+    }
+}
 /// 读取历史库加密密钥（64 位十六进制原始密钥）；不存在或为空时返回 `None`。
 pub fn db_key(store: &dyn SecretStore) -> AppResult<Option<String>> {
     Ok(store.get(ACCOUNT_DB_KEY)?.map(|key| key.trim().to_string()).filter(|key| !key.is_empty()))
@@ -31,6 +47,9 @@ pub trait SecretStore: Send + Sync {
     fn get(&self, account: &str) -> AppResult<Option<String>>;
     fn set(&self, account: &str, value: &str) -> AppResult<()>;
     fn delete(&self, account: &str) -> AppResult<()>;
+    fn available(&self) -> bool {
+        true
+    }
 }
 #[derive(Default)]
 pub struct MemorySecretStore {
@@ -87,14 +106,26 @@ impl SecretStore for SystemSecretStore {
             Err(err) => Err(credential_error("删除系统凭据", account, &err)),
         }
     }
+    fn available(&self) -> bool {
+        match Self::entry("__probe__") {
+            Ok(entry) => matches!(entry.get_password(), Ok(_) | Err(keyring::Error::NoEntry)),
+            Err(_) => false,
+        }
+    }
 }
 type ApiKeyAccessor = fn(&mut Settings) -> &mut String;
-pub const API_KEY_FIELDS: [(&str, ApiKeyAccessor); 5] = [
+pub const API_KEY_FIELDS: [(&str, ApiKeyAccessor); 11] = [
     (ACCOUNT_ASR_OPENAI, |s| &mut s.asr.openai.api_key),
     (ACCOUNT_TRANSLATION_DEEPL, |s| &mut s.translation.deepl.api_key),
     (ACCOUNT_TRANSLATION_MICROSOFT, |s| &mut s.translation.microsoft.api_key),
     (ACCOUNT_TRANSLATION_LLM, |s| &mut s.translation.llm.api_key),
     (ACCOUNT_TRANSLATION_LIBRETRANSLATE, |s| &mut s.translation.libretranslate.api_key),
+    (ACCOUNT_TRANSLATION_BAIDU, |s| &mut s.translation.baidu.secret_key),
+    (ACCOUNT_TRANSLATION_YOUDAO, |s| &mut s.translation.youdao.app_secret),
+    (ACCOUNT_TRANSLATION_TENCENT, |s| &mut s.translation.tencent.secret_key),
+    (ACCOUNT_TRANSLATION_AZURE, |s| &mut s.translation.azure.api_key),
+    (ACCOUNT_TRANSLATION_VOLCENGINE, |s| &mut s.translation.volcengine.secret_key),
+    (ACCOUNT_TRANSLATION_CUSTOM, |s| &mut s.translation.custom.api_key),
 ];
 pub fn keep_stored_keys(stored: &Settings, draft: &mut Settings) {
     let mut stored_view = stored.clone();

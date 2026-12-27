@@ -4,14 +4,21 @@ pub mod asr_sherpa;
 pub mod asr_whisper;
 pub mod cache;
 pub mod glossary;
+pub mod llm_summary;
 pub mod model_catalog;
 pub mod resilience;
 pub mod speaker;
+pub mod translate_azure;
+pub mod translate_baidu;
+pub mod translate_custom;
 pub mod translate_deepl;
 pub mod translate_google;
 pub mod translate_libretranslate;
 pub mod translate_llm;
 pub mod translate_microsoft;
+pub mod translate_tencent;
+pub mod translate_volcengine;
+pub mod translate_youdao;
 pub mod whisper_models;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,11 +32,17 @@ use self::asr_openai::OpenAiAsr;
 use self::asr_whisper::WhisperLocalAsr;
 use self::glossary::GlossaryPair;
 use self::resilience::{CachingTranslator, FallbackTranslator, GlossaryTranslator, RetryingTranslator};
+use self::translate_azure::AzureTranslator;
+use self::translate_baidu::BaiduTranslator;
+use self::translate_custom::CustomTranslator;
 use self::translate_deepl::DeepLTranslator;
 use self::translate_google::GoogleTranslator;
 use self::translate_libretranslate::LibreTranslateTranslator;
-use self::translate_llm::LlmTranslator;
+use self::translate_llm::{LlmOptions, LlmTranslator};
 use self::translate_microsoft::MicrosoftTranslator;
+use self::translate_tencent::TencentTranslator;
+use self::translate_volcengine::VolcengineTranslator;
+use self::translate_youdao::YoudaoTranslator;
 #[derive(Clone, Debug, Default)]
 pub struct TranslateRequest {
     pub text: String,
@@ -41,6 +54,14 @@ pub struct TranslateRequest {
 pub struct TranslateOutput {
     pub text: String,
     pub detected_source: Option<String>,
+    pub provider: Option<String>,
+    pub tokens_in: Option<u32>,
+    pub tokens_out: Option<u32>,
+}
+impl TranslateOutput {
+    pub fn new(text: impl Into<String>, detected_source: Option<String>, provider: &str) -> Self {
+        Self { text: text.into(), detected_source, provider: Some(provider.to_string()), tokens_in: None, tokens_out: None }
+    }
 }
 #[async_trait]
 pub trait TranslateProvider: Send + Sync {
@@ -161,8 +182,27 @@ fn build_translation_kind(kind: TranslationProviderKind, cfg: &TranslationSettin
             cfg.llm.api_key.clone(),
             cfg.llm.model.clone(),
             cfg.glossary.clone(),
+            LlmOptions::from(&cfg.llm),
         )),
         TranslationProviderKind::LibreTranslate => Arc::new(LibreTranslateTranslator::new(client.clone(), cfg.libretranslate.base_url.clone(), cfg.libretranslate.api_key.clone())),
+        TranslationProviderKind::Baidu => Arc::new(BaiduTranslator::new(client.clone(), cfg.baidu.app_id.clone(), cfg.baidu.secret_key.clone())),
+        TranslationProviderKind::Youdao => Arc::new(YoudaoTranslator::new(client.clone(), cfg.youdao.app_key.clone(), cfg.youdao.app_secret.clone())),
+        TranslationProviderKind::Tencent => Arc::new(TencentTranslator::new(
+            client.clone(),
+            cfg.tencent.secret_id.clone(),
+            cfg.tencent.secret_key.clone(),
+            cfg.tencent.region.clone(),
+            cfg.tencent.project_id.clone(),
+        )),
+        TranslationProviderKind::Azure => Arc::new(AzureTranslator::new(client.clone(), cfg.azure.api_key.clone(), cfg.azure.region.clone())),
+        TranslationProviderKind::Volcengine => Arc::new(VolcengineTranslator::new(client.clone(), cfg.volcengine.access_key.clone(), cfg.volcengine.secret_key.clone())),
+        TranslationProviderKind::Custom => Arc::new(CustomTranslator::new(
+            client.clone(),
+            cfg.custom.url.clone(),
+            cfg.custom.api_key.clone(),
+            cfg.custom.headers.clone(),
+            cfg.glossary.clone(),
+        )),
     }
 }
 pub fn build_translate_provider(
@@ -184,7 +224,7 @@ pub fn build_translate_provider(
         chain.push(Arc::new(RetryingTranslator::new(base, cfg.retry_max_attempts, cfg.retry_base_delay_ms, runtime.clone())));
     }
     let primary_name = chain.first().map(|p| p.name()).unwrap_or("translate");
-    let mut provider: Arc<dyn TranslateProvider> = Arc::new(FallbackTranslator::new(chain));
+    let mut provider: Arc<dyn TranslateProvider> = Arc::new(FallbackTranslator::new(chain, runtime.clone()));
     if cfg.cache_enabled {
         provider = Arc::new(CachingTranslator::new(provider, cache.clone(), primary_name));
     }
@@ -193,6 +233,37 @@ pub fn build_translate_provider(
         provider = Arc::new(GlossaryTranslator::new(provider, pairs));
     }
     Ok(provider)
+}
+pub(crate) fn coded_error(code: &str, message: impl Into<String>) -> AppError {
+    AppError::coded(code, message)
+}
+/// 可重试判定：`Provider { retryable: true }` 或带可重试错误码的 `Coded` 错误。
+pub(crate) fn is_retryable_translation_error(err: &AppError) -> bool {
+    match err {
+        AppError::Provider { retryable: true, .. } => true,
+        AppError::Coded { code, .. } => matches!(code.as_str(), "provider.rate_limited" | "provider.timeout" | "provider.network"),
+        _ => false,
+    }
+}
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+/// `application/x-www-form-urlencoded` 值编码（空格编码为 `%20`）。
+pub(crate) fn form_encode(value: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(*byte as char),
+            other => {
+                let _ = write!(out, "%{other:02X}");
+            }
+        }
+    }
+    out
 }
 pub(crate) fn provider_error(provider: &str, message: impl Into<String>) -> AppError {
     AppError::Provider {
@@ -220,7 +291,12 @@ pub(crate) fn network_error_message(err: &reqwest::Error) -> &'static str {
     }
 }
 pub(crate) fn network_error(provider: &str, err: reqwest::Error) -> AppError {
-    retryable_provider_error(provider, network_error_message(&err))
+    let message = format!("{provider}：{}", network_error_message(&err));
+    if err.is_timeout() {
+        coded_error("provider.timeout", message)
+    } else {
+        coded_error("provider.network", message)
+    }
 }
 pub(crate) fn unexpected_response(provider: &str, detail: &str) -> AppError {
     provider_error(provider, format!("响应格式不符合预期：{detail}"))
@@ -253,9 +329,14 @@ fn http_status_error(provider: &str, status: reqwest::StatusCode, body: &str) ->
     } else {
         trimmed.chars().take(200).collect()
     };
-    let retryable = status.as_u16() == 408 || status.as_u16() == 429 || status.is_server_error();
-    let message = format!("HTTP {status}: {detail}");
-    if retryable { retryable_provider_error(provider, message) } else { provider_error(provider, message) }
+    let message = format!("{provider} HTTP {status}: {detail}");
+    match status.as_u16() {
+        401 | 403 => coded_error("provider.auth", message),
+        408 => coded_error("provider.timeout", message),
+        429 => coded_error("provider.rate_limited", message),
+        code if (500..=599).contains(&code) => retryable_provider_error(provider, message),
+        _ => provider_error(provider, message),
+    }
 }
 pub(crate) async fn send_json(
     provider: &str,
@@ -289,11 +370,31 @@ mod tests {
             TranslationProviderKind::Microsoft,
             TranslationProviderKind::Llm,
             TranslationProviderKind::LibreTranslate,
+            TranslationProviderKind::Baidu,
+            TranslationProviderKind::Youdao,
+            TranslationProviderKind::Tencent,
+            TranslationProviderKind::Azure,
+            TranslationProviderKind::Volcengine,
+            TranslationProviderKind::Custom,
         ] {
             let s = TranslationSettings { provider: kind, ..Default::default() };
             let provider = build_translate_provider(&s, &proxy, &cache, &runtime).unwrap();
             assert_eq!(provider.name(), "fallback");
         }
+    }
+
+    #[test]
+    fn translate_factory_uses_requested_provider_for_primary_and_fallbacks() {
+        let proxy = ProxySettings::default();
+        let cache = Arc::new(cache::TranslationCache::new(8));
+        let runtime = Arc::new(crate::runtime_stats::RuntimeStats::default());
+        let s = TranslationSettings {
+            provider: TranslationProviderKind::Baidu,
+            fallback_providers: vec![TranslationProviderKind::Azure, TranslationProviderKind::Custom, TranslationProviderKind::Baidu],
+            ..Default::default()
+        };
+        let provider = build_translate_provider(&s, &proxy, &cache, &runtime).unwrap();
+        assert_eq!(provider.name(), "fallback");
     }
 
     #[test]
@@ -336,16 +437,18 @@ mod tests {
     #[test]
     fn http_status_error_marks_rate_limits_and_server_errors_retryable() {
         let cases = [
-            (reqwest::StatusCode::BAD_REQUEST, false),
-            (reqwest::StatusCode::UNAUTHORIZED, false),
-            (reqwest::StatusCode::TOO_MANY_REQUESTS, true),
-            (reqwest::StatusCode::REQUEST_TIMEOUT, true),
-            (reqwest::StatusCode::INTERNAL_SERVER_ERROR, true),
-            (reqwest::StatusCode::SERVICE_UNAVAILABLE, true),
+            (reqwest::StatusCode::BAD_REQUEST, "provider", false),
+            (reqwest::StatusCode::UNAUTHORIZED, "provider.auth", false),
+            (reqwest::StatusCode::FORBIDDEN, "provider.auth", false),
+            (reqwest::StatusCode::TOO_MANY_REQUESTS, "provider.rate_limited", true),
+            (reqwest::StatusCode::REQUEST_TIMEOUT, "provider.timeout", true),
+            (reqwest::StatusCode::INTERNAL_SERVER_ERROR, "provider", true),
+            (reqwest::StatusCode::SERVICE_UNAVAILABLE, "provider", true),
         ];
-        for (status, retryable) in cases {
+        for (status, code, retryable) in cases {
             let err = http_status_error("p", status, "oops");
-            assert_eq!(err.is_retryable(), retryable, "status={status}");
+            assert_eq!(err.code(), code, "status={status}");
+            assert_eq!(is_retryable_translation_error(&err), retryable, "status={status}");
             assert!(err.to_string().contains(&status.as_u16().to_string()));
         }
         let html = http_status_error("p", reqwest::StatusCode::BAD_GATEWAY, "<html>bad</html>");
@@ -354,5 +457,23 @@ mod tests {
         assert!(empty.to_string().contains("未返回错误详情"));
         let limited = http_status_error("p", reqwest::StatusCode::TOO_MANY_REQUESTS, "x");
         assert!(limited.to_string().contains("请求过于频繁"));
+    }
+
+    #[test]
+    fn form_encode_escapes_reserved_characters() {
+        assert_eq!(form_encode("hello world"), "hello%20world");
+        assert_eq!(form_encode("a+b=c&d"), "a%2Bb%3Dc%26d");
+        assert_eq!(form_encode("你好"), "%E4%BD%A0%E5%A5%BD");
+        assert_eq!(form_encode("A-z_0.9~"), "A-z_0.9~");
+    }
+
+    #[test]
+    fn coded_provider_errors_retry_only_transient_codes() {
+        for code in ["provider.rate_limited", "provider.timeout", "provider.network"] {
+            assert!(is_retryable_translation_error(&coded_error(code, "later")), "code={code}");
+        }
+        for code in ["provider.auth", "provider.quota", "model.missing"] {
+            assert!(!is_retryable_translation_error(&coded_error(code, "fatal")), "code={code}");
+        }
     }
 }

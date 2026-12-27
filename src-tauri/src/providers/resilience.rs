@@ -1,7 +1,7 @@
 //! 翻译服务商装饰器：重试、回退、缓存与术语表后校验。
 use super::cache::TranslationCache;
 use super::glossary::{apply_post_check, GlossaryPair};
-use super::{provider_error, TranslateOutput, TranslateProvider, TranslateRequest};
+use super::{is_retryable_translation_error, provider_error, TranslateOutput, TranslateProvider, TranslateRequest};
 use crate::domain::error::AppResult;
 use crate::runtime_stats::RuntimeStats;
 use async_trait::async_trait;
@@ -34,7 +34,7 @@ impl TranslateProvider for RetryingTranslator {
         loop {
             match self.inner.translate(req.clone()).await {
                 Ok(out) => return Ok(out),
-                Err(err) if err.is_retryable() && attempt < self.max_attempts => {
+                Err(err) if is_retryable_translation_error(&err) && attempt < self.max_attempts => {
                     let exp = self.base_delay_ms.saturating_mul(1u32 << (attempt - 1).min(16));
                     let capped = u64::from(exp).min(MAX_RETRY_DELAY_MS);
                     let jitter = rand::thread_rng().gen_range(0..=capped / 4 + 1);
@@ -50,11 +50,12 @@ impl TranslateProvider for RetryingTranslator {
 
 pub struct FallbackTranslator {
     providers: Vec<Arc<dyn TranslateProvider>>,
+    runtime: Arc<RuntimeStats>,
 }
 
 impl FallbackTranslator {
-    pub fn new(providers: Vec<Arc<dyn TranslateProvider>>) -> Self {
-        Self { providers }
+    pub fn new(providers: Vec<Arc<dyn TranslateProvider>>, runtime: Arc<RuntimeStats>) -> Self {
+        Self { providers, runtime }
     }
 }
 
@@ -65,10 +66,19 @@ impl TranslateProvider for FallbackTranslator {
     }
     async fn translate(&self, req: TranslateRequest) -> AppResult<TranslateOutput> {
         let mut last_err = None;
-        for provider in &self.providers {
+        for (index, provider) in self.providers.iter().enumerate() {
             match provider.translate(req.clone()).await {
-                Ok(out) => return Ok(out),
+                Ok(mut out) => {
+                    let name = out.provider.clone().unwrap_or_else(|| provider.name().to_string());
+                    out.provider = Some(name.clone());
+                    if index > 0 {
+                        self.runtime.add_fallback();
+                    }
+                    self.runtime.set_last_provider(&name);
+                    return Ok(out);
+                }
                 Err(err) => {
+                    self.runtime.add_provider_failure();
                     log::warn!("翻译服务 {} 失败，尝试下一个：{err}", provider.name());
                     last_err = Some(err);
                 }
@@ -172,7 +182,7 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let step = self.script.lock().unwrap().pop_front().unwrap_or_else(|| Step::Ok(format!("{}-{}", self.name, req.text)));
             match step {
-                Step::Ok(text) => Ok(TranslateOutput { text, detected_source: None }),
+                Step::Ok(text) => Ok(TranslateOutput::new(text, None, self.name)),
                 Step::Retryable => Err(AppError::Provider { provider: self.name.into(), message: "temporary".into(), retryable: true }),
                 Step::Fatal => Err(AppError::Provider { provider: self.name.into(), message: "fatal".into(), retryable: false }),
             }
@@ -214,6 +224,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retrying_translator_retries_coded_transient_errors() {
+        struct CodedProvider {
+            calls: AtomicUsize,
+        }
+        #[async_trait]
+        impl TranslateProvider for CodedProvider {
+            fn name(&self) -> &'static str {
+                "coded"
+            }
+            async fn translate(&self, _req: TranslateRequest) -> AppResult<TranslateOutput> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Err(crate::domain::error::AppError::coded("provider.rate_limited", "slow down"))
+            }
+        }
+        let inner = Arc::new(CodedProvider { calls: AtomicUsize::new(0) });
+        let runtime = Arc::new(RuntimeStats::default());
+        let translator = RetryingTranslator::new(inner.clone(), 3, 0, runtime.clone());
+        let err = translator.translate(request()).await.unwrap_err();
+        assert_eq!(err.code(), "provider.rate_limited");
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(runtime.snapshot(0, 0, 0).retry_attempts, 2);
+    }
+
+    #[tokio::test]
     async fn retrying_translator_treats_zero_max_attempts_as_one() {
         let inner = ScriptedProvider::new("flaky", vec![Step::Retryable, Step::Ok("never".into())]);
         let translator = RetryingTranslator::new(inner.clone(), 0, 0, Arc::new(RuntimeStats::default()));
@@ -223,21 +257,47 @@ mod tests {
 
     #[tokio::test]
     async fn fallback_translator_tries_next_provider_and_reports_last_error() {
+        let runtime = Arc::new(RuntimeStats::default());
         let first = ScriptedProvider::new("first", vec![Step::Fatal]);
         let second = ScriptedProvider::new("second", vec![Step::Ok("from-second".into())]);
-        let translator = FallbackTranslator::new(vec![first.clone(), second.clone()]);
+        let translator = FallbackTranslator::new(vec![first.clone(), second.clone()], runtime.clone());
         assert_eq!(translator.name(), "fallback");
-        assert_eq!(translator.translate(request()).await.unwrap().text, "from-second");
+        let out = translator.translate(request()).await.unwrap();
+        assert_eq!(out.text, "from-second");
+        assert_eq!(out.provider.as_deref(), Some("second"));
         assert_eq!((first.calls(), second.calls()), (1, 1));
+        let snapshot = runtime.snapshot(0, 0, 0);
+        assert_eq!(snapshot.provider_failures, 1);
+        assert_eq!(snapshot.fallbacks, 1);
+        assert_eq!(snapshot.last_provider.as_deref(), Some("second"));
 
+        let runtime = Arc::new(RuntimeStats::default());
         let only_fail = ScriptedProvider::new("only", vec![Step::Fatal]);
-        let translator = FallbackTranslator::new(vec![only_fail]);
+        let translator = FallbackTranslator::new(vec![only_fail], runtime.clone());
         let err = translator.translate(request()).await.unwrap_err();
         assert!(matches!(err, AppError::Provider { ref provider, ref message, .. } if provider == "only" && message == "fatal"));
+        let snapshot = runtime.snapshot(0, 0, 0);
+        assert_eq!(snapshot.provider_failures, 1);
+        assert_eq!(snapshot.fallbacks, 0);
+        assert_eq!(snapshot.last_provider, None);
 
-        let empty = FallbackTranslator::new(Vec::new());
+        let runtime = Arc::new(RuntimeStats::default());
+        let empty = FallbackTranslator::new(Vec::new(), runtime);
         let err = empty.translate(request()).await.unwrap_err();
         assert!(matches!(err, AppError::Provider { ref provider, retryable, .. } if provider == "fallback" && !retryable));
+    }
+
+    #[tokio::test]
+    async fn fallback_translator_does_not_count_primary_success_as_fallback() {
+        let runtime = Arc::new(RuntimeStats::default());
+        let primary = ScriptedProvider::new("primary", vec![Step::Ok("ok".into())]);
+        let translator = FallbackTranslator::new(vec![primary], runtime.clone());
+        let out = translator.translate(request()).await.unwrap();
+        assert_eq!(out.provider.as_deref(), Some("primary"));
+        let snapshot = runtime.snapshot(0, 0, 0);
+        assert_eq!(snapshot.provider_failures, 0);
+        assert_eq!(snapshot.fallbacks, 0);
+        assert_eq!(snapshot.last_provider.as_deref(), Some("primary"));
     }
 
     #[tokio::test]

@@ -40,7 +40,7 @@ fn parse_single_response(value: &serde_json::Value) -> AppResult<TranslateOutput
         text.push_str(piece.ok_or_else(|| miss("分段缺少译文"))?);
     }
     let detected_source = value.get(2).and_then(|s| s.as_str()).map(str::to_string);
-    Ok(TranslateOutput { text, detected_source })
+    Ok(TranslateOutput::new(text, detected_source, PROVIDER_NAME))
 }
 fn parse_fallback_response(value: &serde_json::Value) -> AppResult<TranslateOutput> {
     let top = value.get(1).and_then(|s| s.as_str());
@@ -60,7 +60,7 @@ fn parse_fallback_response(value: &serde_json::Value) -> AppResult<TranslateOutp
     if text.is_empty() {
         return Err(miss("译文为空"));
     }
-    Ok(TranslateOutput { text, detected_source })
+    Ok(TranslateOutput::new(text, detected_source, PROVIDER_NAME))
 }
 #[async_trait]
 impl TranslateProvider for GoogleTranslator {

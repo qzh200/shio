@@ -39,14 +39,13 @@ impl TranslateProvider for MicrosoftTranslator {
         let first = value.pointer("/0").ok_or_else(|| unexpected_response(PROVIDER_NAME, "缺少翻译结果"))?;
         let text = first.pointer("/translations/0/text").and_then(|t| t.as_str()).ok_or_else(|| unexpected_response(PROVIDER_NAME, "缺少译文 text"))?;
         let detected_source = first.pointer("/detectedLanguage/language").and_then(|l| l.as_str()).map(str::to_string);
-        Ok(TranslateOutput { text: text.to_string(), detected_source })
+        Ok(TranslateOutput::new(text, detected_source, PROVIDER_NAME))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::error::AppError;
     use crate::domain::settings::ProxySettings;
     use crate::providers::{http_client, TranslateRequest};
     use serde_json::json;
@@ -102,6 +101,7 @@ mod tests {
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(401).set_body_string("unauthorized")).mount(&server).await;
         let p = MicrosoftTranslator::with_endpoint(client(), server.uri(), "bad", "");
         let err = p.translate(TranslateRequest { text: "hi".into(), source: "auto".into(), target: "zh-CN".into(), context: Vec::new() }).await.unwrap_err();
-        assert!(matches!(&err, AppError::Provider { provider, message, .. } if provider == "microsoft" && message.contains("401")));
+        assert_eq!(err.code(), "provider.auth");
+        assert!(err.to_string().contains("401"));
     }
 }

@@ -1,27 +1,59 @@
-//! SQLite 历史存储：会话与字幕段的增删查、搜索、分页、统计、清理与 Markdown/SRT/VTT 导出。
+//! SQLite 历史存储：会话与字幕段的增删查、搜索、分页、统计、清理、多格式导出、标签/书签/声纹/用量与同步。
 use crate::domain::error::{AppError, AppResult};
-use crate::domain::stats::{DailyUsage, SessionDiagnostics, SessionPage, UsageStats};
-use crate::domain::subtitle::{NewSegment, SessionSearchResult, SessionSummary, SubtitleSegment};
+use crate::domain::stats::{
+    DailyUsage, ExportVariant, GlossaryCandidate, HistoryFilter, SessionDiagnostics, SessionPage, SyncResult,
+    UsageReport, UsageStats, VoiceprintInfo,
+};
+use crate::domain::subtitle::{Bookmark, NewSegment, SessionSearchResult, SessionSummary, SubtitleSegment};
 use crate::paths;
+use crate::storage::sync::SyncBundle;
+use crate::storage::voiceprints::{best_match, embedding_to_bytes};
 use chrono::{Duration, Local, SecondsFormat, TimeZone};
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use uuid::Uuid;
+pub use export::ExportFormat;
+mod export;
+mod extras;
+mod search;
+/// 进程内运行时计数持久化模型（重启后恢复统计页数据）。
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuntimeCounters {
+    pub dropped: u64,
+    pub retries: u64,
+    pub reconnects: u64,
+    pub fallbacks: u64,
+    pub failures: u64,
+    pub last_provider: Option<String>,
+}
 pub trait HistoryStore: Send + Sync {
     fn create_session(&self, source_lang: &str, target_lang: &str) -> AppResult<i64>;
     fn end_session(&self, session_id: i64) -> AppResult<()>;
     fn add_segment(&self, session_id: i64, seg: NewSegment<'_>) -> AppResult<i64>;
     fn list_sessions(&self) -> AppResult<Vec<SessionSummary>>;
     fn list_sessions_page(&self, limit: u32, offset: u32) -> AppResult<SessionPage>;
+    fn list_sessions_page_filtered(&self, limit: u32, offset: u32, filter: &HistoryFilter) -> AppResult<SessionPage>;
     fn session_segments(&self, session_id: i64) -> AppResult<Vec<SubtitleSegment>>;
     fn session_segments_page(&self, session_id: i64, limit: u32, offset: u32) -> AppResult<Vec<SubtitleSegment>>;
     fn segment(&self, segment_id: i64) -> AppResult<SubtitleSegment>;
     fn previous_segments(&self, session_id: i64, before_segment_id: i64, limit: u32) -> AppResult<Vec<SubtitleSegment>>;
     fn update_segment_translation(&self, segment_id: i64, translated: Option<&str>, translated_secondary: Option<&str>) -> AppResult<()>;
+    fn update_segment_translation_full(&self, segment_id: i64, translated: Option<&str>, translated_secondary: Option<&str>, translated_extra: &[String]) -> AppResult<()>;
+    fn update_segment(
+        &self,
+        segment_id: i64,
+        original: Option<&str>,
+        translated: Option<Option<&str>>,
+        translated_secondary: Option<Option<&str>>,
+        translated_extra: Option<&[String]>,
+    ) -> AppResult<SubtitleSegment>;
     fn delete_session(&self, session_id: i64) -> AppResult<()>;
     fn set_session_favorite(&self, session_id: i64, favorite: bool) -> AppResult<()>;
     fn delete_segment(&self, segment_id: i64) -> AppResult<()>;
@@ -29,14 +61,53 @@ pub trait HistoryStore: Send + Sync {
     fn session_markdown(&self, session_id: i64) -> AppResult<String>;
     fn session_srt(&self, session_id: i64) -> AppResult<String>;
     fn session_vtt(&self, session_id: i64) -> AppResult<String>;
+    fn session_export(
+        &self,
+        session_id: i64,
+        format: ExportFormat,
+        variant: ExportVariant,
+        start_ms: Option<i64>,
+        end_ms: Option<i64>,
+    ) -> AppResult<String>;
     fn rename_session(&self, session_id: i64, title: Option<&str>) -> AppResult<()>;
+    fn set_session_summary(&self, session_id: i64, summary: Option<&str>) -> AppResult<()>;
     fn search_sessions(&self, query: &str) -> AppResult<Vec<SessionSearchResult>>;
+    fn search_sessions_filtered(&self, query: &str, filter: &HistoryFilter) -> AppResult<Vec<SessionSearchResult>>;
     fn end_stale_sessions(&self) -> AppResult<()>;
     fn last_open_session(&self) -> AppResult<Option<SessionSummary>>;
     fn failed_segments(&self, session_id: i64) -> AppResult<Vec<SubtitleSegment>>;
     fn prune(&self, retention_days: u32, max_sessions: u32) -> AppResult<u32>;
     fn usage_stats(&self, days: u32) -> AppResult<UsageStats>;
     fn session_diagnostics(&self, session_id: i64) -> AppResult<SessionDiagnostics>;
+    fn set_segment_embedding(&self, segment_id: i64, embedding: &[f32]) -> AppResult<()>;
+    fn match_voiceprint(&self, embedding: &[f32], threshold: f32) -> AppResult<Option<String>>;
+    fn record_usage(
+        &self,
+        provider: &str,
+        chars: u64,
+        tokens_in: Option<u32>,
+        tokens_out: Option<u32>,
+        latency_ms: u32,
+        success: bool,
+    ) -> AppResult<()>;
+    fn usage_report(&self, days: u32, price_in_per_million: f32, price_out_per_million: f32) -> AppResult<UsageReport>;
+    fn load_runtime_counters(&self) -> AppResult<RuntimeCounters>;
+    fn save_runtime_counters(&self, counters: &RuntimeCounters) -> AppResult<()>;
+    fn list_tags(&self) -> AppResult<Vec<String>>;
+    fn set_session_tags(&self, session_id: i64, tags: &[String]) -> AppResult<Vec<String>>;
+    fn list_bookmarks(&self, session_id: i64) -> AppResult<Vec<Bookmark>>;
+    fn add_bookmark(&self, session_id: i64, ts_ms: i64, label: &str) -> AppResult<Bookmark>;
+    fn delete_bookmark(&self, bookmark_id: i64) -> AppResult<()>;
+    fn rename_speaker(&self, session_id: i64, from: &str, to: &str) -> AppResult<u32>;
+    fn list_voiceprints(&self) -> AppResult<Vec<VoiceprintInfo>>;
+    fn register_voiceprint(&self, name: &str, segment_id: i64) -> AppResult<VoiceprintInfo>;
+    fn delete_voiceprint(&self, id: i64) -> AppResult<()>;
+    fn glossary_candidates(&self, session_id: Option<i64>, limit: Option<u32>) -> AppResult<Vec<GlossaryCandidate>>;
+    fn merge_sessions(&self, ids: &[i64], title: Option<&str>) -> AppResult<i64>;
+    fn split_session(&self, session_id: i64, at_segment_id: i64) -> AppResult<i64>;
+    fn import_subtitles(&self, format: &str, content: &str) -> AppResult<i64>;
+    fn sync_bundle(&self) -> AppResult<SyncBundle>;
+    fn sync_apply(&self, bundle: &SyncBundle) -> AppResult<SyncResult>;
 }
 pub struct SqliteHistoryStore {
     conn: Mutex<Connection>,
@@ -50,28 +121,56 @@ impl SqliteHistoryStore {
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA journal_mode = WAL;
-             CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, ended_at TEXT, source_lang TEXT NOT NULL, target_lang TEXT NOT NULL, title TEXT, favorite INTEGER NOT NULL DEFAULT 0);
-             CREATE TABLE IF NOT EXISTS segments (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, ts_ms INTEGER NOT NULL, original TEXT NOT NULL, translated TEXT, translated_secondary TEXT, detected_lang TEXT, target_lang TEXT, speaker TEXT, duration_ms INTEGER NOT NULL, latency_ms INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, ended_at TEXT, source_lang TEXT NOT NULL, target_lang TEXT NOT NULL, title TEXT, favorite INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]', summary TEXT, sync_id TEXT);
+             CREATE TABLE IF NOT EXISTS segments (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, ts_ms INTEGER NOT NULL, original TEXT NOT NULL, translated TEXT, translated_secondary TEXT, detected_lang TEXT, target_lang TEXT, speaker TEXT, duration_ms INTEGER NOT NULL, latency_ms INTEGER NOT NULL, translated_extra TEXT NOT NULL DEFAULT '[]', edited INTEGER NOT NULL DEFAULT 0, translation_skipped INTEGER NOT NULL DEFAULT 0, asr_ms INTEGER NOT NULL DEFAULT 0, translate_ms INTEGER NOT NULL DEFAULT 0, speaker_embedding BLOB);
              CREATE INDEX IF NOT EXISTS idx_segments_session ON segments(session_id);
+             CREATE TABLE IF NOT EXISTS session_tags (session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, tag TEXT NOT NULL, PRIMARY KEY (session_id, tag));
+             CREATE INDEX IF NOT EXISTS idx_session_tags_tag ON session_tags(tag);
+             CREATE TABLE IF NOT EXISTS session_bookmarks (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, ts_ms INTEGER NOT NULL, label TEXT NOT NULL, created_at TEXT NOT NULL);
+             CREATE INDEX IF NOT EXISTS idx_session_bookmarks_session ON session_bookmarks(session_id);
+             CREATE TABLE IF NOT EXISTS voiceprints (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, embedding BLOB NOT NULL, created_at TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS usage_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, provider TEXT NOT NULL, chars INTEGER NOT NULL, tokens_in INTEGER, tokens_out INTEGER, latency_ms INTEGER NOT NULL, success INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS idx_usage_events_ts ON usage_events(ts);
+             CREATE TABLE IF NOT EXISTS runtime_counters (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(original, translated, tokenize = 'trigram');
              CREATE TRIGGER IF NOT EXISTS segments_fts_ai AFTER INSERT ON segments BEGIN INSERT INTO segments_fts(rowid, original, translated) VALUES (new.id, new.original, COALESCE(new.translated, '')); END;
              CREATE TRIGGER IF NOT EXISTS segments_fts_ad AFTER DELETE ON segments BEGIN DELETE FROM segments_fts WHERE rowid = old.id; END;
-             CREATE TRIGGER IF NOT EXISTS segments_fts_au AFTER UPDATE OF original, translated ON segments BEGIN DELETE FROM segments_fts WHERE rowid = old.id; INSERT INTO segments_fts(rowid, original, translated) VALUES (new.id, new.original, COALESCE(new.translated, '')); END;",
+             CREATE TRIGGER IF NOT EXISTS segments_fts_au AFTER UPDATE OF original, translated ON segments BEGIN DELETE FROM segments_fts WHERE rowid = old.id; INSERT INTO segments_fts(rowid, original, translated) VALUES (new.id, new.original, COALESCE(new.translated, '')); END;
+             CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts_bi USING fts5(bigrams, tokenize = 'unicode61');",
         )?;
         if !table_has_column(&conn, "sessions", "favorite")? {
             conn.execute_batch("ALTER TABLE sessions ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;")?;
         }
-        for (column, ddl) in [("translated_secondary", "TEXT"), ("target_lang", "TEXT"), ("speaker", "TEXT")] {
+        for (column, ddl) in [("tags", "TEXT NOT NULL DEFAULT '[]'"), ("summary", "TEXT"), ("sync_id", "TEXT")] {
+            if !table_has_column(&conn, "sessions", column)? {
+                conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} {ddl};"))?;
+            }
+        }
+        for (column, ddl) in [
+            ("translated_secondary", "TEXT"),
+            ("target_lang", "TEXT"),
+            ("speaker", "TEXT"),
+            ("translated_extra", "TEXT NOT NULL DEFAULT '[]'"),
+            ("edited", "INTEGER NOT NULL DEFAULT 0"),
+            ("translation_skipped", "INTEGER NOT NULL DEFAULT 0"),
+            ("asr_ms", "INTEGER NOT NULL DEFAULT 0"),
+            ("translate_ms", "INTEGER NOT NULL DEFAULT 0"),
+            ("speaker_embedding", "BLOB"),
+        ] {
             if !table_has_column(&conn, "segments", column)? {
                 conn.execute_batch(&format!("ALTER TABLE segments ADD COLUMN {column} {ddl};"))?;
             }
         }
+        conn.execute_batch(&bigram_trigger_sql())?;
+        conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_sync_id ON sessions(sync_id);")?;
         let user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if user_version < SCHEMA_VERSION {
-            conn.execute_batch(
-                "DELETE FROM segments_fts; INSERT INTO segments_fts(rowid, original, translated) SELECT id, original, COALESCE(translated, '') FROM segments; PRAGMA user_version = 1;",
-            )?;
+            conn.execute_batch(&format!(
+                "DELETE FROM segments_fts; INSERT INTO segments_fts(rowid, original, translated) SELECT id, original, COALESCE(translated, '') FROM segments; DELETE FROM segments_fts_bi; {} PRAGMA user_version = {SCHEMA_VERSION};",
+                bigram_rebuild_sql()
+            ))?;
         }
+        backfill_sync_ids(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
     fn lock(&self) -> AppResult<MutexGuard<'_, Connection>> {
@@ -80,11 +179,6 @@ impl SqliteHistoryStore {
     fn load_session(&self, session_id: i64) -> AppResult<(SessionSummary, Vec<SubtitleSegment>)> {
         let conn = self.lock()?;
         session_with_segments(&conn, session_id)
-    }
-    fn export_cues(&self, session_id: i64, prefix: &str, numbered: bool, sep: char) -> AppResult<String> {
-        let (session, segments) = self.load_session(session_id)?;
-        let cues = format_cues(&session, &segments, numbered, sep);
-        Ok(if cues.is_empty() { prefix.into() } else { format!("{prefix}{}\n", cues.join("\n\n")) })
     }
 }
 /// 打开数据库连接；`key` 为 64 位十六进制原始密钥（SQLCipher），必须在其它语句之前应用。
@@ -140,13 +234,64 @@ fn db_sidecar(path: &Path, suffix: &str) -> PathBuf {
     name.push(suffix);
     PathBuf::from(name)
 }
-const FTS_MIN_QUERY_CHARS: usize = 3;
-const SCHEMA_VERSION: i64 = 1;
+const FTS_BIGRAM_QUERY_CHARS: usize = 2;
+const SCHEMA_VERSION: i64 = 2;
 const AUTO_TITLE_MAX_CHARS: usize = 32;
-const SEGMENT_COLUMNS: &str = "id, session_id, ts_ms, original, translated, translated_secondary, detected_lang, target_lang, speaker, duration_ms, latency_ms";
-const SESSION_SELECT: &str = "SELECT s.id, s.started_at, s.ended_at, s.source_lang, s.target_lang, s.title, s.favorite, COALESCE(agg.segment_count, 0), preview_seg.original";
+const SEGMENT_COLUMNS: &str = "id, session_id, ts_ms, original, translated, translated_secondary, detected_lang, target_lang, speaker, duration_ms, latency_ms, translated_extra, edited, translation_skipped, asr_ms, translate_ms";
+const SESSION_SELECT: &str = "SELECT s.id, s.started_at, s.ended_at, s.source_lang, s.target_lang, s.title, s.favorite, COALESCE(agg.segment_count, 0), preview_seg.original, s.tags, s.summary";
 const SESSION_FROM: &str = "FROM sessions s LEFT JOIN (SELECT session_id, COUNT(*) AS segment_count, MIN(id) AS first_segment_id FROM segments GROUP BY session_id) agg ON agg.session_id = s.id LEFT JOIN segments preview_seg ON preview_seg.id = agg.first_segment_id";
-const TITLE_MATCH: &str = "s.title LIKE ?1 ESCAPE '\\' OR s.started_at LIKE ?1 ESCAPE '\\' OR s.source_lang LIKE ?1 ESCAPE '\\' OR s.target_lang LIKE ?1 ESCAPE '\\'";
+fn title_match(placeholder: usize) -> String {
+    format!("s.title LIKE ?{placeholder} ESCAPE '\\' OR s.started_at LIKE ?{placeholder} ESCAPE '\\' OR s.source_lang LIKE ?{placeholder} ESCAPE '\\' OR s.target_lang LIKE ?{placeholder} ESCAPE '\\'")
+}
+fn segment_columns_prefixed(alias: &str) -> String {
+    format!("{alias}.id, {alias}.session_id, {alias}.ts_ms, {alias}.original, {alias}.translated, {alias}.translated_secondary, {alias}.detected_lang, {alias}.target_lang, {alias}.speaker, {alias}.duration_ms, {alias}.latency_ms, {alias}.translated_extra, {alias}.edited, {alias}.translation_skipped, {alias}.asr_ms, {alias}.translate_ms")
+}
+/// 把任意文本表达式展开为空格分隔的字符二元组（SQLite 递归 CTE，供 FTS5 unicode61 分词）。
+fn bigram_expr(text_expr: &str) -> String {
+    format!(
+        "COALESCE((WITH RECURSIVE src(pos, ch) AS (SELECT 1, substr({text_expr}, 1, 1) UNION ALL SELECT pos + 1, substr({text_expr}, pos + 1, 1) FROM src WHERE pos < length({text_expr})) SELECT group_concat(ch || COALESCE((SELECT s2.ch FROM src s2 WHERE s2.pos = src.pos + 1), ''), ' ') FROM src WHERE pos < (SELECT MAX(pos) FROM src)), '')"
+    )
+}
+fn bigram_trigger_sql() -> String {
+    let expr = bigram_expr("COALESCE(new.original, '') || ' ' || COALESCE(new.translated, '')");
+    format!(
+        "CREATE TRIGGER IF NOT EXISTS segments_fts_bi_ai AFTER INSERT ON segments BEGIN INSERT INTO segments_fts_bi(rowid, bigrams) VALUES (new.id, {expr}); END;
+         CREATE TRIGGER IF NOT EXISTS segments_fts_bi_ad AFTER DELETE ON segments BEGIN DELETE FROM segments_fts_bi WHERE rowid = old.id; END;
+         CREATE TRIGGER IF NOT EXISTS segments_fts_bi_au AFTER UPDATE OF original, translated ON segments BEGIN DELETE FROM segments_fts_bi WHERE rowid = old.id; INSERT INTO segments_fts_bi(rowid, bigrams) VALUES (new.id, {expr}); END;"
+    )
+}
+fn bigram_rebuild_sql() -> String {
+    let expr = bigram_expr("COALESCE(original, '') || ' ' || COALESCE(translated, '')");
+    format!("INSERT INTO segments_fts_bi(rowid, bigrams) SELECT id, {expr} FROM segments;")
+}
+fn backfill_sync_ids(conn: &Connection) -> AppResult<()> {
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM sessions WHERE sync_id IS NULL OR sync_id = ''")?;
+        let rows = stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    for id in ids {
+        conn.execute("UPDATE sessions SET sync_id = ?1 WHERE id = ?2", params![Uuid::new_v4().to_string(), id])?;
+    }
+    Ok(())
+}
+fn parse_translated_extra(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+}
+fn translated_extra_json(extra: &[String]) -> String {
+    serde_json::to_string(extra).unwrap_or_else(|_| "[]".into())
+}
+
+fn session_exists(conn: &Connection, session_id: i64) -> AppResult<bool> {
+    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)", params![session_id], |row| row.get::<_, bool>(0))?)
+}
+fn require_session(conn: &Connection, session_id: i64) -> AppResult<()> {
+    if session_exists(conn, session_id)? {
+        Ok(())
+    } else {
+        Err(not_found("会话", session_id))
+    }
+}
 fn not_found(kind: &str, id: i64) -> AppError {
     AppError::NotFound(format!("{kind}不存在：{id}"))
 }
@@ -210,7 +355,10 @@ fn latency_percentile(conn: &Connection, session_id: i64, count: i64, pct: i64) 
 impl HistoryStore for SqliteHistoryStore {
     fn create_session(&self, source_lang: &str, target_lang: &str) -> AppResult<i64> {
         let conn = self.lock()?;
-        conn.execute("INSERT INTO sessions (started_at, source_lang, target_lang) VALUES (?1, ?2, ?3)", params![now_rfc3339(), source_lang, target_lang])?;
+        conn.execute(
+            "INSERT INTO sessions (started_at, source_lang, target_lang, sync_id) VALUES (?1, ?2, ?3, ?4)",
+            params![now_rfc3339(), source_lang, target_lang, Uuid::new_v4().to_string()],
+        )?;
         Ok(conn.last_insert_rowid())
     }
     fn end_session(&self, session_id: i64) -> AppResult<()> {
@@ -232,8 +380,24 @@ impl HistoryStore for SqliteHistoryStore {
             }
         }
         tx.execute(
-            "INSERT INTO segments (session_id, ts_ms, original, translated, translated_secondary, detected_lang, target_lang, speaker, duration_ms, latency_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![session_id, seg.ts_ms, seg.original, seg.translated, seg.translated_secondary, seg.detected_lang, seg.target_lang, seg.speaker, i64::from(seg.duration_ms), i64::from(seg.latency_ms)],
+            "INSERT INTO segments (session_id, ts_ms, original, translated, translated_secondary, detected_lang, target_lang, speaker, duration_ms, latency_ms, translated_extra, edited, translation_skipped, asr_ms, translate_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                session_id,
+                seg.ts_ms,
+                seg.original,
+                seg.translated,
+                seg.translated_secondary,
+                seg.detected_lang,
+                seg.target_lang,
+                seg.speaker,
+                i64::from(seg.duration_ms),
+                i64::from(seg.latency_ms),
+                translated_extra_json(seg.translated_extra),
+                i64::from(seg.edited),
+                i64::from(seg.translation_skipped),
+                i64::from(seg.asr_ms),
+                i64::from(seg.translate_ms),
+            ],
         )?;
         let segment_id = tx.last_insert_rowid();
         tx.commit()?;
@@ -246,21 +410,7 @@ impl HistoryStore for SqliteHistoryStore {
         Ok(sessions)
     }
     fn list_sessions_page(&self, limit: u32, offset: u32) -> AppResult<SessionPage> {
-        let conn = self.lock()?;
-        let mut stmt = conn.prepare(&format!("{SESSION_SELECT}, COUNT(*) OVER () AS total {SESSION_FROM} ORDER BY s.id DESC LIMIT ?1 OFFSET ?2"))?;
-        let mut rows = stmt.query(params![i64::from(limit), i64::from(offset)])?;
-        let mut items = Vec::new();
-        let mut total = 0i64;
-        while let Some(row) = rows.next()? {
-            items.push(session_summary_from_row(row)?);
-            total = row.get(9)?;
-        }
-        drop(rows);
-        drop(stmt);
-        if items.is_empty() {
-            total = conn.query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))?;
-        }
-        Ok(SessionPage { items, total: to_u32(total) })
+        self.list_sessions_page_filtered(limit, offset, &HistoryFilter::default())
     }
     fn session_segments(&self, session_id: i64) -> AppResult<Vec<SubtitleSegment>> {
         let conn = self.lock()?;
@@ -288,7 +438,67 @@ impl HistoryStore for SqliteHistoryStore {
     }
     fn update_segment_translation(&self, segment_id: i64, translated: Option<&str>, translated_secondary: Option<&str>) -> AppResult<()> {
         let conn = self.lock()?;
-        execute_existing(&conn, "UPDATE segments SET translated = ?1, translated_secondary = ?2 WHERE id = ?3", params![translated, translated_secondary, segment_id], "字幕段", segment_id)
+        execute_existing(
+            &conn,
+            "UPDATE segments SET translated = ?1, translated_secondary = ?2, translation_skipped = CASE WHEN ?1 IS NOT NULL THEN 0 ELSE translation_skipped END WHERE id = ?3",
+            params![translated, translated_secondary, segment_id],
+            "字幕段",
+            segment_id,
+        )
+    }
+    fn update_segment_translation_full(&self, segment_id: i64, translated: Option<&str>, translated_secondary: Option<&str>, translated_extra: &[String]) -> AppResult<()> {
+        let conn = self.lock()?;
+        execute_existing(
+            &conn,
+            "UPDATE segments SET translated = ?1, translated_secondary = ?2, translated_extra = ?3, translation_skipped = CASE WHEN ?1 IS NOT NULL THEN 0 ELSE translation_skipped END WHERE id = ?4",
+            params![translated, translated_secondary, translated_extra_json(translated_extra), segment_id],
+            "字幕段",
+            segment_id,
+        )
+    }
+    fn update_segment(
+        &self,
+        segment_id: i64,
+        original: Option<&str>,
+        translated: Option<Option<&str>>,
+        translated_secondary: Option<Option<&str>>,
+        translated_extra: Option<&[String]>,
+    ) -> AppResult<SubtitleSegment> {
+        let conn = self.lock()?;
+        let current = conn
+            .query_row(&format!("SELECT {SEGMENT_COLUMNS} FROM segments WHERE id = ?1"), params![segment_id], segment_from_row)
+            .optional()?
+            .ok_or_else(|| not_found("字幕段", segment_id))?;
+        let next_original = match original {
+            Some(text) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    return Err(AppError::Validation("原文不能为空".into()));
+                }
+                trimmed.to_string()
+            }
+            None => current.original.clone(),
+        };
+        let next_translated = match translated {
+            None => current.translated.clone(),
+            Some(None) => None,
+            Some(Some(text)) => Some(text.to_string()).filter(|value| !value.trim().is_empty()),
+        };
+        let next_secondary = match translated_secondary {
+            None => current.translated_secondary.clone(),
+            Some(None) => None,
+            Some(Some(text)) => Some(text.to_string()).filter(|value| !value.trim().is_empty()),
+        };
+        let next_extra: Vec<String> = match translated_extra {
+            None => current.translated_extra.clone(),
+            Some(items) => items.iter().map(|item| item.trim().to_string()).filter(|item| !item.is_empty()).collect(),
+        };
+        let skipped = if translated.is_some_and(|value| value.is_some_and(|text| !text.trim().is_empty())) { false } else { current.translation_skipped };
+        conn.execute(
+            "UPDATE segments SET original = ?1, translated = ?2, translated_secondary = ?3, translated_extra = ?4, edited = 1, translation_skipped = ?5 WHERE id = ?6",
+            params![next_original, next_translated, next_secondary, translated_extra_json(&next_extra), i64::from(skipped), segment_id],
+        )?;
+        conn.query_row(&format!("SELECT {SEGMENT_COLUMNS} FROM segments WHERE id = ?1"), params![segment_id], segment_from_row).map_err(Into::into)
     }
     fn delete_session(&self, session_id: i64) -> AppResult<()> {
         self.lock()?.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
@@ -314,33 +524,13 @@ impl HistoryStore for SqliteHistoryStore {
         Ok(())
     }
     fn session_markdown(&self, session_id: i64) -> AppResult<String> {
-        let (session, segments) = self.load_session(session_id)?;
-        let ended = session.ended_at.as_deref().unwrap_or("进行中");
-        let mut out = String::from("# 翻译记录\n\n");
-        if let Some(title) = session.title.as_deref() {
-            out.push_str(&format!("- 标题：{title}\n"));
-        }
-        out.push_str(&format!("- 时间：{} ~ {ended}\n- 语言：{} → {}\n- 段数：{}\n\n## 字幕\n", session.started_at, session.source_lang, session.target_lang, segments.len()));
-        for segment in &segments {
-            let ts = Local.timestamp_millis_opt(segment.ts_ms).single().map_or_else(|| "--:--:--".into(), |dt| dt.format("%H:%M:%S").to_string());
-            out.push_str(&format!("\n[{ts}] {}\n", original_with_speaker(segment)));
-            match non_empty(segment.translated.as_deref()) {
-                Some(translated) => out.push_str(translated),
-                None => out.push_str("（未翻译）"),
-            }
-            if let Some(secondary) = non_empty(segment.translated_secondary.as_deref()) {
-                out.push('\n');
-                out.push_str(secondary);
-            }
-            out.push('\n');
-        }
-        Ok(out)
+        self.session_export(session_id, ExportFormat::Markdown, ExportVariant::Bilingual, None, None)
     }
     fn session_srt(&self, session_id: i64) -> AppResult<String> {
-        self.export_cues(session_id, "", true, ',')
+        self.session_export(session_id, ExportFormat::Srt, ExportVariant::Bilingual, None, None)
     }
     fn session_vtt(&self, session_id: i64) -> AppResult<String> {
-        self.export_cues(session_id, "WEBVTT\n\n", false, '.')
+        self.session_export(session_id, ExportFormat::Vtt, ExportVariant::Bilingual, None, None)
     }
     fn rename_session(&self, session_id: i64, title: Option<&str>) -> AppResult<()> {
         let normalized = title.map(str::trim).filter(|value| !value.is_empty());
@@ -350,20 +540,13 @@ impl HistoryStore for SqliteHistoryStore {
         let conn = self.lock()?;
         execute_existing(&conn, "UPDATE sessions SET title = ?1 WHERE id = ?2", params![normalized, session_id], "会话", session_id)
     }
-    fn search_sessions(&self, query: &str) -> AppResult<Vec<SessionSearchResult>> {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            return Ok(Vec::new());
-        }
+    fn set_session_summary(&self, session_id: i64, summary: Option<&str>) -> AppResult<()> {
+        let normalized = summary.map(str::trim).filter(|value| !value.is_empty());
         let conn = self.lock()?;
-        let pattern = format!("%{}%", escape_like(trimmed));
-        if trimmed.chars().count() < FTS_MIN_QUERY_CHARS {
-            return search_sessions_like(&conn, &pattern);
-        }
-        let fts_query = fts_phrase(trimmed);
-        let sessions_sql = format!("{SESSION_SELECT} {SESSION_FROM} WHERE {TITLE_MATCH} OR EXISTS (SELECT 1 FROM segments_fts JOIN segments seg ON seg.id = segments_fts.rowid WHERE seg.session_id = s.id AND segments_fts MATCH ?2) ORDER BY s.id DESC");
-        let match_sql = format!("SELECT {SEGMENT_COLUMNS} FROM segments WHERE session_id = ?1 AND id IN (SELECT rowid FROM segments_fts WHERE segments_fts MATCH ?2) ORDER BY id ASC");
-        run_search(&conn, &sessions_sql, params![pattern, fts_query], &match_sql, &fts_query)
+        execute_existing(&conn, "UPDATE sessions SET summary = ?1 WHERE id = ?2", params![normalized, session_id], "会话", session_id)
+    }
+    fn search_sessions(&self, query: &str) -> AppResult<Vec<SessionSearchResult>> {
+        self.search_sessions_filtered(query, &HistoryFilter::default())
     }
     fn end_stale_sessions(&self) -> AppResult<()> {
         self.lock()?.execute("UPDATE sessions SET ended_at = ?1 WHERE ended_at IS NULL", params![now_rfc3339()])?;
@@ -376,7 +559,7 @@ impl HistoryStore for SqliteHistoryStore {
     }
     fn failed_segments(&self, session_id: i64) -> AppResult<Vec<SubtitleSegment>> {
         let conn = self.lock()?;
-        let mut stmt = conn.prepare(&format!("SELECT {SEGMENT_COLUMNS} FROM segments WHERE session_id = ?1 AND translated IS NULL ORDER BY id ASC"))?;
+        let mut stmt = conn.prepare(&format!("SELECT {SEGMENT_COLUMNS} FROM segments WHERE session_id = ?1 AND translated IS NULL AND translation_skipped = 0 ORDER BY id ASC"))?;
         let segments = stmt.query_map(params![session_id], segment_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(segments)
     }
@@ -429,7 +612,7 @@ impl HistoryStore for SqliteHistoryStore {
         let total_sessions: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM sessions s {where_clause}"), params_from_iter(date_params.iter()), |row| row.get(0))?;
         let (segments, chars, duration_ms, latency_sum, failed): (i64, i64, i64, i64, i64) = conn.query_row(
             &format!(
-                "SELECT COUNT(*), COALESCE(SUM(LENGTH(seg.original) + COALESCE(LENGTH(seg.translated), 0) + COALESCE(LENGTH(seg.translated_secondary), 0)), 0), COALESCE(SUM(seg.duration_ms), 0), COALESCE(SUM(seg.latency_ms), 0), COALESCE(SUM(CASE WHEN seg.translated IS NULL THEN 1 ELSE 0 END), 0) FROM segments seg JOIN sessions s ON s.id = seg.session_id {where_clause}"
+                "SELECT COUNT(*), COALESCE(SUM(LENGTH(seg.original) + COALESCE(LENGTH(seg.translated), 0) + COALESCE(LENGTH(seg.translated_secondary), 0)), 0), COALESCE(SUM(seg.duration_ms), 0), COALESCE(SUM(seg.latency_ms), 0), COALESCE(SUM(CASE WHEN seg.translated IS NULL AND seg.translation_skipped = 0 THEN 1 ELSE 0 END), 0) FROM segments seg JOIN sessions s ON s.id = seg.session_id {where_clause}"
             ),
             params_from_iter(date_params.iter()),
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
@@ -494,7 +677,7 @@ impl HistoryStore for SqliteHistoryStore {
             return Err(not_found("会话", session_id));
         }
         let (count, failed, latency_sum, duration_ms, max_latency): (i64, i64, i64, i64, i64) = conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN translated IS NULL THEN 1 ELSE 0 END), 0), COALESCE(SUM(latency_ms), 0), COALESCE(SUM(duration_ms), 0), COALESCE(MAX(latency_ms), 0) FROM segments WHERE session_id = ?1",
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN translated IS NULL AND translation_skipped = 0 THEN 1 ELSE 0 END), 0), COALESCE(SUM(latency_ms), 0), COALESCE(SUM(duration_ms), 0), COALESCE(MAX(latency_ms), 0) FROM segments WHERE session_id = ?1",
             params![session_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )?;
@@ -513,6 +696,78 @@ impl HistoryStore for SqliteHistoryStore {
             duration_ms,
             detected_languages,
         })
+    }
+    fn list_sessions_page_filtered(&self, limit: u32, offset: u32, filter: &HistoryFilter) -> AppResult<SessionPage> {
+        SqliteHistoryStore::list_sessions_page_filtered(self, limit, offset, filter)
+    }
+    fn search_sessions_filtered(&self, query: &str, filter: &HistoryFilter) -> AppResult<Vec<SessionSearchResult>> {
+        SqliteHistoryStore::search_sessions_filtered(self, query, filter)
+    }
+    fn session_export(&self, session_id: i64, format: ExportFormat, variant: ExportVariant, start_ms: Option<i64>, end_ms: Option<i64>) -> AppResult<String> {
+        SqliteHistoryStore::session_export(self, session_id, format, variant, start_ms, end_ms)
+    }
+    fn list_tags(&self) -> AppResult<Vec<String>> {
+        SqliteHistoryStore::list_tags(self)
+    }
+    fn set_session_tags(&self, session_id: i64, tags: &[String]) -> AppResult<Vec<String>> {
+        SqliteHistoryStore::set_session_tags(self, session_id, tags)
+    }
+    fn list_bookmarks(&self, session_id: i64) -> AppResult<Vec<Bookmark>> {
+        SqliteHistoryStore::list_bookmarks(self, session_id)
+    }
+    fn add_bookmark(&self, session_id: i64, ts_ms: i64, label: &str) -> AppResult<Bookmark> {
+        SqliteHistoryStore::add_bookmark(self, session_id, ts_ms, label)
+    }
+    fn delete_bookmark(&self, bookmark_id: i64) -> AppResult<()> {
+        SqliteHistoryStore::delete_bookmark(self, bookmark_id)
+    }
+    fn rename_speaker(&self, session_id: i64, from: &str, to: &str) -> AppResult<u32> {
+        SqliteHistoryStore::rename_speaker(self, session_id, from, to)
+    }
+    fn set_segment_embedding(&self, segment_id: i64, embedding: &[f32]) -> AppResult<()> {
+        SqliteHistoryStore::set_segment_embedding(self, segment_id, embedding)
+    }
+    fn match_voiceprint(&self, embedding: &[f32], threshold: f32) -> AppResult<Option<String>> {
+        SqliteHistoryStore::match_voiceprint(self, embedding, threshold)
+    }
+    fn list_voiceprints(&self) -> AppResult<Vec<VoiceprintInfo>> {
+        SqliteHistoryStore::list_voiceprints(self)
+    }
+    fn register_voiceprint(&self, name: &str, segment_id: i64) -> AppResult<VoiceprintInfo> {
+        SqliteHistoryStore::register_voiceprint(self, name, segment_id)
+    }
+    fn delete_voiceprint(&self, id: i64) -> AppResult<()> {
+        SqliteHistoryStore::delete_voiceprint(self, id)
+    }
+    fn record_usage(&self, provider: &str, chars: u64, tokens_in: Option<u32>, tokens_out: Option<u32>, latency_ms: u32, success: bool) -> AppResult<()> {
+        SqliteHistoryStore::record_usage(self, provider, chars, tokens_in, tokens_out, latency_ms, success)
+    }
+    fn usage_report(&self, days: u32, price_in_per_million: f32, price_out_per_million: f32) -> AppResult<UsageReport> {
+        SqliteHistoryStore::usage_report(self, days, price_in_per_million, price_out_per_million)
+    }
+    fn load_runtime_counters(&self) -> AppResult<RuntimeCounters> {
+        SqliteHistoryStore::load_runtime_counters(self)
+    }
+    fn save_runtime_counters(&self, counters: &RuntimeCounters) -> AppResult<()> {
+        SqliteHistoryStore::save_runtime_counters(self, counters)
+    }
+    fn glossary_candidates(&self, session_id: Option<i64>, limit: Option<u32>) -> AppResult<Vec<GlossaryCandidate>> {
+        SqliteHistoryStore::glossary_candidates(self, session_id, limit)
+    }
+    fn merge_sessions(&self, ids: &[i64], title: Option<&str>) -> AppResult<i64> {
+        SqliteHistoryStore::merge_sessions(self, ids, title)
+    }
+    fn split_session(&self, session_id: i64, at_segment_id: i64) -> AppResult<i64> {
+        SqliteHistoryStore::split_session(self, session_id, at_segment_id)
+    }
+    fn import_subtitles(&self, format: &str, content: &str) -> AppResult<i64> {
+        SqliteHistoryStore::import_subtitles(self, format, content)
+    }
+    fn sync_bundle(&self) -> AppResult<SyncBundle> {
+        SqliteHistoryStore::sync_bundle(self)
+    }
+    fn sync_apply(&self, bundle: &SyncBundle) -> AppResult<SyncResult> {
+        SqliteHistoryStore::sync_apply(self, bundle)
     }
 }
 fn table_has_column(conn: &Connection, table: &str, column: &str) -> AppResult<bool> {
@@ -535,74 +790,9 @@ fn first_collapsed_line(text: &str) -> Option<String> {
     let head: String = chars.by_ref().take(AUTO_TITLE_MAX_CHARS).collect();
     Some(if chars.next().is_some() { format!("{head}…") } else { head })
 }
-fn fts_phrase(query: &str) -> String {
-    format!("\"{}\"", query.replace('"', "\"\""))
-}
-fn escape_like(query: &str) -> String {
-    query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
-}
-fn run_search<P: rusqlite::Params>(conn: &Connection, sessions_sql: &str, sessions_params: P, match_sql: &str, match_param: &str) -> AppResult<Vec<SessionSearchResult>> {
-    let mut stmt = conn.prepare(sessions_sql)?;
-    let mut results = Vec::new();
-    for row in stmt.query_map(sessions_params, session_summary_from_row)? {
-        let session = row?;
-        let mut match_stmt = conn.prepare(match_sql)?;
-        let matches = match_stmt.query_map(params![session.id, match_param], segment_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-        results.push(SessionSearchResult { match_count: u32::try_from(matches.len()).unwrap_or(u32::MAX), session, matches });
-    }
-    Ok(results)
-}
-fn search_sessions_like(conn: &Connection, pattern: &str) -> AppResult<Vec<SessionSearchResult>> {
-    let sessions_sql = format!("{SESSION_SELECT} {SESSION_FROM} WHERE {TITLE_MATCH} OR EXISTS (SELECT 1 FROM segments seg WHERE seg.session_id = s.id AND (seg.original LIKE ?1 ESCAPE '\\' OR seg.translated LIKE ?1 ESCAPE '\\')) ORDER BY s.id DESC");
-    let match_sql = format!("SELECT {SEGMENT_COLUMNS} FROM segments WHERE session_id = ?1 AND (original LIKE ?2 ESCAPE '\\' OR translated LIKE ?2 ESCAPE '\\') ORDER BY id ASC");
-    run_search(conn, &sessions_sql, params![pattern], &match_sql, pattern)
-}
 fn session_with_segments(conn: &Connection, session_id: i64) -> AppResult<(SessionSummary, Vec<SubtitleSegment>)> {
     let session = conn.query_row(&format!("{SESSION_SELECT} {SESSION_FROM} WHERE s.id = ?1"), params![session_id], session_summary_from_row).optional()?.ok_or_else(|| not_found("会话", session_id))?;
     Ok((session, query_segments(conn, session_id)?))
-}
-fn session_start_ms(started_at: &str, segments: &[SubtitleSegment]) -> i64 {
-    chrono::DateTime::parse_from_rfc3339(started_at).map(|dt| dt.timestamp_millis()).unwrap_or_else(|_| segments.first().map_or(0, |segment| segment.ts_ms))
-}
-fn cue_times(segment: &SubtitleSegment, start_ms: i64) -> (i64, i64) {
-    let start = (segment.ts_ms - start_ms).max(0);
-    (start, start + i64::from(segment.duration_ms.max(300)))
-}
-fn format_cue_time(ms: i64, sep: char) -> String {
-    let total = ms.max(0);
-    let (h, m, s) = (total / 3_600_000, total / 60_000 % 60, total / 1000 % 60);
-    format!("{h:02}:{m:02}:{s:02}{sep}{:03}", total % 1000)
-}
-fn non_empty(text: Option<&str>) -> Option<&str> {
-    text.map(str::trim).filter(|value| !value.is_empty())
-}
-fn original_with_speaker(segment: &SubtitleSegment) -> String {
-    match non_empty(segment.speaker.as_deref()) {
-        Some(speaker) => format!("[{speaker}] {}", segment.original),
-        None => segment.original.clone(),
-    }
-}
-fn append_translated_line(out: &mut String, segment: &SubtitleSegment) {
-    for text in [segment.translated.as_deref(), segment.translated_secondary.as_deref()] {
-        if let Some(text) = non_empty(text) {
-            out.push('\n');
-            out.push_str(text);
-        }
-    }
-}
-fn format_cues(session: &SessionSummary, segments: &[SubtitleSegment], numbered: bool, sep: char) -> Vec<String> {
-    let start_ms = session_start_ms(&session.started_at, segments);
-    segments
-        .iter()
-        .enumerate()
-        .map(|(index, segment)| {
-            let (start, end) = cue_times(segment, start_ms);
-            let mut cue = if numbered { format!("{}\n", index + 1) } else { String::new() };
-            cue.push_str(&format!("{} --> {}\n{}", format_cue_time(start, sep), format_cue_time(end, sep), original_with_speaker(segment)));
-            append_translated_line(&mut cue, segment);
-            cue
-        })
-        .collect()
 }
 fn query_segments(conn: &Connection, session_id: i64) -> AppResult<Vec<SubtitleSegment>> {
     let mut stmt = conn.prepare(&format!("SELECT {SEGMENT_COLUMNS} FROM segments WHERE session_id = ?1 ORDER BY id ASC"))?;
@@ -610,6 +800,11 @@ fn query_segments(conn: &Connection, session_id: i64) -> AppResult<Vec<SubtitleS
     Ok(segments)
 }
 fn segment_from_row(row: &Row<'_>) -> rusqlite::Result<SubtitleSegment> {
+    let extra_raw: String = row.get(11)?;
+    let edited: i64 = row.get(12)?;
+    let skipped: i64 = row.get(13)?;
+    let asr_ms: i64 = row.get(14)?;
+    let translate_ms: i64 = row.get(15)?;
     Ok(SubtitleSegment {
         id: row.get(0)?,
         session_id: row.get(1)?,
@@ -622,11 +817,17 @@ fn segment_from_row(row: &Row<'_>) -> rusqlite::Result<SubtitleSegment> {
         speaker: row.get(8)?,
         duration_ms: row.get(9)?,
         latency_ms: row.get(10)?,
+        translated_extra: parse_translated_extra(&extra_raw),
+        edited: edited != 0,
+        translation_skipped: skipped != 0,
+        asr_ms: to_u32(asr_ms),
+        translate_ms: to_u32(translate_ms),
     })
 }
 fn session_summary_from_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary> {
     let favorite: i64 = row.get(6)?;
     let count: i64 = row.get(7)?;
+    let tags_raw: String = row.get(9)?;
     Ok(SessionSummary {
         id: row.get(0)?,
         started_at: row.get(1)?,
@@ -637,6 +838,8 @@ fn session_summary_from_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary> {
         favorite: favorite != 0,
         segment_count: u32::try_from(count).unwrap_or(u32::MAX),
         preview: row.get(8)?,
+        tags: parse_translated_extra(&tags_raw),
+        summary: row.get(10)?,
     })
 }
 
@@ -649,7 +852,7 @@ mod tests {
     }
 
     fn seg<'a>(ts_ms: i64, original: &'a str, translated: Option<&'a str>) -> NewSegment<'a> {
-        NewSegment { ts_ms, original, translated, translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), speaker: None, duration_ms: 500, latency_ms: 100 }
+        NewSegment { ts_ms, original, translated, translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), speaker: None, duration_ms: 500, latency_ms: 100, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }
     }
 
     fn title_of(store: &SqliteHistoryStore, session_id: i64) -> Option<String> {
@@ -716,6 +919,11 @@ mod tests {
                     speaker: Some("说话人 1"),
                     duration_ms: 1200,
                     latency_ms: 340,
+                    translated_extra: &[],
+                    edited: false,
+                    translation_skipped: false,
+                    asr_ms: 0,
+                    translate_ms: 0,
                 },
             )
             .unwrap();
@@ -934,10 +1142,10 @@ mod tests {
         let session = store.create_session("en", "zh-CN").unwrap();
         store.end_session(session).unwrap();
         store
-            .add_segment(session, NewSegment { ts_ms: 1_000, original: "hello", translated: Some("你好"), translated_secondary: Some("hi"), detected_lang: Some("en"), target_lang: Some("zh-CN"), speaker: None, duration_ms: 500, latency_ms: 100 })
+            .add_segment(session, NewSegment { ts_ms: 1_000, original: "hello", translated: Some("你好"), translated_secondary: Some("hi"), detected_lang: Some("en"), target_lang: Some("zh-CN"), speaker: None, duration_ms: 500, latency_ms: 100, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 })
             .unwrap();
         store
-            .add_segment(session, NewSegment { ts_ms: 2_000, original: "world", translated: None, translated_secondary: None, detected_lang: Some("ja"), target_lang: Some("zh-CN"), speaker: None, duration_ms: 700, latency_ms: 300 })
+            .add_segment(session, NewSegment { ts_ms: 2_000, original: "world", translated: None, translated_secondary: None, detected_lang: Some("ja"), target_lang: Some("zh-CN"), speaker: None, duration_ms: 700, latency_ms: 300, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 })
             .unwrap();
         let empty = store.create_session("en", "zh-CN").unwrap();
         store.end_session(empty).unwrap();
@@ -982,12 +1190,12 @@ mod tests {
         store
             .add_segment(
                 id,
-                NewSegment { ts_ms: start, original: "hello", translated: Some("你好"), translated_secondary: Some("こんにちは"), detected_lang: Some("en"), target_lang: Some("zh-CN"), speaker: Some("说话人 1"), duration_ms: 1200, latency_ms: 10 },
+                NewSegment { ts_ms: start, original: "hello", translated: Some("你好"), translated_secondary: Some("こんにちは"), detected_lang: Some("en"), target_lang: Some("zh-CN"), speaker: Some("说话人 1"), duration_ms: 1200, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 },
             )
             .unwrap();
         store.add_segment(id, seg(start + 1_500, "only", None)).unwrap();
         store
-            .add_segment(id, NewSegment { ts_ms: start - 500, original: "early", translated: Some("   "), translated_secondary: None, detected_lang: None, target_lang: None, speaker: None, duration_ms: 500, latency_ms: 10 })
+            .add_segment(id, NewSegment { ts_ms: start - 500, original: "early", translated: Some("   "), translated_secondary: None, detected_lang: None, target_lang: None, speaker: None, duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 })
             .unwrap();
 
         let expected_srt = "1\n00:00:00,000 --> 00:00:01,200\n[说话人 1] hello\n你好\nこんにちは\n\n\
@@ -1142,7 +1350,7 @@ mod tests {
         }
         let store = open_store(&dir);
         let version: i64 = store.lock().unwrap().query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
-        assert_eq!(version, 1);
+        assert_eq!(version, SCHEMA_VERSION);
         let session = store.list_sessions().unwrap().remove(0);
         assert!(!session.favorite);
         let segment = store.segment(7).unwrap();
@@ -1173,7 +1381,7 @@ mod tests {
             store
                 .add_segment(
                     id,
-                    NewSegment { ts_ms: 1_000, original: "secret hello", translated: Some("秘密你好"), translated_secondary: Some("bonjour"), detected_lang: Some("en"), target_lang: Some("zh-CN"), speaker: Some("说话人 1"), duration_ms: 500, latency_ms: 10 },
+                    NewSegment { ts_ms: 1_000, original: "secret hello", translated: Some("秘密你好"), translated_secondary: Some("bonjour"), detected_lang: Some("en"), target_lang: Some("zh-CN"), speaker: Some("说话人 1"), duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 },
                 )
                 .unwrap();
         }

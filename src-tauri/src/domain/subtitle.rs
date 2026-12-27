@@ -14,6 +14,11 @@ pub struct SubtitleSegment {
     pub speaker: Option<String>,
     pub duration_ms: u32,
     pub latency_ms: u32,
+    pub translated_extra: Vec<String>,
+    pub edited: bool,
+    pub translation_skipped: bool,
+    pub asr_ms: u32,
+    pub translate_ms: u32,
 }
 /// 写入新字幕段时的完整字段集合。
 pub struct NewSegment<'a> {
@@ -26,6 +31,11 @@ pub struct NewSegment<'a> {
     pub speaker: Option<&'a str>,
     pub duration_ms: u32,
     pub latency_ms: u32,
+    pub translated_extra: &'a [String],
+    pub edited: bool,
+    pub translation_skipped: bool,
+    pub asr_ms: u32,
+    pub translate_ms: u32,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +49,8 @@ pub struct SessionSummary {
     pub favorite: bool,
     pub segment_count: u32,
     pub preview: Option<String>,
+    pub tags: Vec<String>,
+    pub summary: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +61,17 @@ pub struct InterimSubtitle {
     pub original: String,
     pub detected_lang: Option<String>,
     pub duration_ms: u32,
+    pub translated: Option<String>,
+    pub target_lang: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bookmark {
+    pub id: i64,
+    pub session_id: i64,
+    pub ts_ms: i64,
+    pub label: String,
+    pub created_at: String,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

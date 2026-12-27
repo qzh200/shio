@@ -43,3 +43,10 @@ pub struct BenchmarkResult {
     pub text: String,
     pub detected_language: Option<String>,
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRecommendation {
+    pub recommended_id: String,
+    pub reason: String,
+    pub alternatives: Vec<String>,
+}

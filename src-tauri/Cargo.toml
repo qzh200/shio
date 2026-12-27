@@ -34,7 +34,7 @@ sha2 = "0.10"
 time = { version = "0.3", features = ["formatting"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "fs", "io-util"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "fs", "io-util", "net"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream", "socks", "system-proxy"] }
 rusqlite = { version = "0.44", features = ["bundled-sqlcipher"] }
 aws-lc-sqlcipher = { version = "0.1", features = ["prebuilt-nasm"] }
@@ -49,6 +49,15 @@ whisper-rs = "0.16"
 sherpa-onnx = "2.0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 rand = "0.8"
+axum = { version = "0.8", features = ["ws"] }
+aes-gcm = "0.10"
+argon2 = "0.5"
+hex = "0.4"
+md5 = "0.7"
+hmac = "0.12"
+uuid = { version = "1", features = ["v4"] }
+sysinfo = "0.33"
+symphonia = { version = "0.5", features = ["mp3", "wav", "flac", "ogg", "aac", "isomp4"] }
 
 [features]
 default = []
@@ -57,7 +66,7 @@ gpu-cuda = ["whisper-rs/cuda"]
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"
-windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_KernelStreaming", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_Storage_FileSystem"] }
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_KernelStreaming", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 wiremock = "0.6"

@@ -67,8 +67,9 @@ pub fn rms(samples: &[f32]) -> f32 {
     }
     (samples.iter().map(|v| v * v).sum::<f32>() / samples.len() as f32).sqrt()
 }
-pub fn encode_wav_16k_mono(samples: &[f32]) -> Vec<u8> {
-    let spec = hound::WavSpec { channels: 1, sample_rate: TARGET_SAMPLE_RATE, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+/// 把单声道采样编码为 16bit 单声道 WAV；`sample_rate` 为采样率（16k 识别路径或原始质量录音）。
+pub fn encode_wav_mono(samples: &[f32], sample_rate: u32) -> Vec<u8> {
+    let spec = hound::WavSpec { channels: 1, sample_rate: sample_rate.max(1), bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
     let mut cursor = Cursor::new(Vec::new());
     let mut writer = hound::WavWriter::new(&mut cursor, spec).expect("writing WAV to memory cannot fail");
     for &sample in samples {
@@ -77,6 +78,9 @@ pub fn encode_wav_16k_mono(samples: &[f32]) -> Vec<u8> {
     }
     writer.finalize().expect("finalizing WAV in memory cannot fail");
     cursor.into_inner()
+}
+pub fn encode_wav_16k_mono(samples: &[f32]) -> Vec<u8> {
+    encode_wav_mono(samples, TARGET_SAMPLE_RATE)
 }
 pub fn decode_wav_mono(wav: &[u8]) -> AppResult<(Vec<f32>, u32)> {
     let mut reader = hound::WavReader::new(Cursor::new(wav)).map_err(|e| AppError::Audio(format!("无法解析 WAV：{e}")))?;

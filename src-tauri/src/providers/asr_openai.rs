@@ -45,7 +45,6 @@ impl AsrProvider for OpenAiAsr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::error::AppError;
     use crate::domain::settings::ProxySettings;
     use crate::providers::http_client;
     use serde_json::json;
@@ -105,7 +104,8 @@ mod tests {
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(401).set_body_string("bad key")).mount(&server).await;
         let p = OpenAiAsr::new(client(), server.uri(), "bad".into(), "whisper-1".into());
         let err = p.transcribe(AsrInput { wav: b"RIFF....".to_vec(), language: None, prompt: None }).await.unwrap_err();
-        assert!(matches!(&err, AppError::Provider { provider, message, .. } if provider == "openai" && message.contains("401")));
+        assert_eq!(err.code(), "provider.auth");
+        assert!(err.to_string().contains("401"));
         let missing = MockServer::start().await;
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"nope": true}))).mount(&missing).await;
         let p = OpenAiAsr::new(client(), missing.uri(), String::new(), "whisper-1".into());

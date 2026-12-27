@@ -14,7 +14,13 @@ impl SettingsStore {
     }
     pub fn load(&self) -> Settings {
         match fs::read_to_string(&self.path) {
-            Ok(content) => serde_json::from_str(&content).unwrap_or_else(|_| self.corrupt_default()),
+            Ok(content) => match serde_json::from_str::<serde_json::Value>(&content) {
+                Ok(mut value) => {
+                    migrate_legacy(&mut value);
+                    serde_json::from_value(value).unwrap_or_else(|_| self.corrupt_default())
+                }
+                Err(_) => self.corrupt_default(),
+            },
             Err(err) if err.kind() == ErrorKind::NotFound => Settings::default(),
             Err(_) => self.corrupt_default(),
         }
@@ -37,6 +43,22 @@ impl SettingsStore {
             log::warn!("备份损坏的设置文件失败（{} -> {}）：{err}", self.path.display(), backup.display());
         }
         Settings::default()
+    }
+}
+/// 历史设置格式兼容：旧版 `audio.processName`（单值）迁移到 `audio.processNames`（数组）。
+fn migrate_legacy(value: &mut serde_json::Value) {
+    let Some(audio) = value.get_mut("audio").and_then(serde_json::Value::as_object_mut) else {
+        return;
+    };
+    let legacy = audio.remove("processName");
+    if audio.contains_key("processNames") {
+        return;
+    }
+    if let Some(serde_json::Value::String(name)) = legacy {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            audio.insert("processNames".into(), serde_json::Value::Array(vec![serde_json::Value::String(trimmed.to_string())]));
+        }
     }
 }
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -91,6 +113,22 @@ mod tests {
         assert_eq!(store.load(), Settings::default());
         assert!(!path.exists());
         assert_eq!(std::fs::read_to_string(dir.path().join("settings.json.bak")).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn legacy_process_name_migrates_to_process_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"audio":{"source":"process","processName":"chrome.exe"}}"#).unwrap();
+        let loaded = SettingsStore::new(path).load();
+        assert_eq!(loaded.audio.process_names, vec!["chrome.exe".to_string()]);
+        assert!(loaded.audio.exclude_processes.is_empty());
+        assert!(loaded.audio.noise_suppression);
+        assert!(!loaded.audio.auto_start_on_voice);
+        assert!(loaded.translation.enabled);
+        assert_eq!(loaded.overlay.window_mode, crate::domain::settings::OverlayWindowMode::Single);
+        assert_eq!(loaded.overlay.web_overlay_port, 17890);
+        assert!(!loaded.sync.enabled);
     }
 
     #[test]

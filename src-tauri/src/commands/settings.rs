@@ -2,7 +2,9 @@ use crate::audio::{self, AudioDeviceInfo};
 use crate::commands::overlay::*;
 use crate::commands::save_text_with_dialog;
 use crate::domain::error::{AppError, AppResult};
+use crate::domain::language::is_valid_target_language;
 use crate::domain::settings::*;
+use crate::domain::stats::RuntimeStatsSnapshot;
 use crate::frontend_events::EVENT_SETTINGS_CHANGED;
 use crate::paths;
 use crate::shortcuts::{self, ShortcutRegistration};
@@ -14,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
 type H = AppHandle;
 type St<'a> = State<'a, AppState>;
 type Res<T> = AppResult<T>;
@@ -27,6 +30,13 @@ pub struct SecretStatus {
     pub translation_microsoft: bool,
     pub translation_llm: bool,
     pub translation_libretranslate: bool,
+    pub translation_baidu: bool,
+    pub translation_youdao: bool,
+    pub translation_tencent: bool,
+    pub translation_azure: bool,
+    pub translation_volcengine: bool,
+    pub translation_custom: bool,
+    pub keyring_available: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApiKeyField {
@@ -35,6 +45,12 @@ pub enum ApiKeyField {
     TranslationMicrosoft,
     TranslationLlm,
     TranslationLibretranslate,
+    TranslationBaidu,
+    TranslationYoudao,
+    TranslationTencent,
+    TranslationAzure,
+    TranslationVolcengine,
+    TranslationCustom,
 }
 impl ApiKeyField {
     pub fn parse(field: &str) -> AppResult<Self> {
@@ -45,6 +61,12 @@ impl ApiKeyField {
             "translationMicrosoft" => Ok(Self::TranslationMicrosoft),
             "translationLlm" => Ok(Self::TranslationLlm),
             "translationLibretranslate" => Ok(Self::TranslationLibretranslate),
+            "translationBaidu" => Ok(Self::TranslationBaidu),
+            "translationYoudao" => Ok(Self::TranslationYoudao),
+            "translationTencent" => Ok(Self::TranslationTencent),
+            "translationAzure" => Ok(Self::TranslationAzure),
+            "translationVolcengine" => Ok(Self::TranslationVolcengine),
+            "translationCustom" => Ok(Self::TranslationCustom),
             _ => Err(bad()),
         }
     }
@@ -74,14 +96,22 @@ impl SettingsResetSection {
         }
     }
 }
-pub(crate) fn secret_status_from(settings: &Settings) -> SecretStatus {
+pub(crate) fn secret_status_from(settings: &Settings, keyring_available: bool) -> SecretStatus {
     let has = |key: &str| !key.trim().is_empty();
+    let t = &settings.translation;
     SecretStatus {
         asr_openai: has(&settings.asr.openai.api_key),
-        translation_deepl: has(&settings.translation.deepl.api_key),
-        translation_microsoft: has(&settings.translation.microsoft.api_key),
-        translation_llm: has(&settings.translation.llm.api_key),
-        translation_libretranslate: has(&settings.translation.libretranslate.api_key),
+        translation_deepl: has(&t.deepl.api_key),
+        translation_microsoft: has(&t.microsoft.api_key),
+        translation_llm: has(&t.llm.api_key),
+        translation_libretranslate: has(&t.libretranslate.api_key),
+        translation_baidu: has(&t.baidu.secret_key),
+        translation_youdao: has(&t.youdao.app_secret),
+        translation_tencent: has(&t.tencent.secret_key),
+        translation_azure: has(&t.azure.api_key),
+        translation_volcengine: has(&t.volcengine.secret_key),
+        translation_custom: has(&t.custom.api_key),
+        keyring_available,
     }
 }
 fn deep_merge(base: &mut Value, patch: &Value) {
@@ -111,6 +141,23 @@ pub(crate) fn emit_changed(app: &AppHandle, redacted: &Settings) {
         log::warn!("发送设置变更事件失败：{err}");
     }
 }
+fn generate_overlay_token() -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut bytes = [0u8; 12];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut bytes);
+    let mut out = String::with_capacity(24);
+    for byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+fn ensure_web_overlay_token(next: &mut Settings) {
+    let overlay = &mut next.overlay;
+    if (overlay.web_overlay_enabled || overlay.remote_control_enabled) && overlay.web_overlay_token.trim().is_empty() {
+        overlay.web_overlay_token = generate_overlay_token();
+    }
+}
 pub(crate) fn patch_settings_in_state(state: &AppState, patch: &Value, prepare: impl FnOnce(&mut Settings)) -> AppResult<(Settings, Settings)> {
     let (previous, saved) = state.update_settings(|current| {
         let mut base = current.clone();
@@ -124,8 +171,12 @@ pub(crate) fn patch_settings_in_state(state: &AppState, patch: &Value, prepare: 
         let mut next: Settings = serde_json::from_value(merged).map_err(|err| bad(err.to_string()))?;
         secrets::keep_stored_keys(&base, &mut next);
         if next.history.encrypt != current.history.encrypt {
+            if next.history.encrypt && !state.secrets.available() {
+                return Err(AppError::coded("keyring.unavailable", "系统凭据库不可用，无法开启历史数据库加密"));
+            }
             return Err(AppError::Validation("数据库加密请使用加密开关切换".into()));
         }
+        ensure_web_overlay_token(&mut next);
         next.validate()?;
         Ok(next)
     })?;
@@ -161,6 +212,12 @@ pub(crate) fn clear_api_key_in_state(state: &AppState, field: ApiKeyField) -> Ap
         ApiKeyField::TranslationMicrosoft => secrets::ACCOUNT_TRANSLATION_MICROSOFT,
         ApiKeyField::TranslationLlm => secrets::ACCOUNT_TRANSLATION_LLM,
         ApiKeyField::TranslationLibretranslate => secrets::ACCOUNT_TRANSLATION_LIBRETRANSLATE,
+        ApiKeyField::TranslationBaidu => secrets::ACCOUNT_TRANSLATION_BAIDU,
+        ApiKeyField::TranslationYoudao => secrets::ACCOUNT_TRANSLATION_YOUDAO,
+        ApiKeyField::TranslationTencent => secrets::ACCOUNT_TRANSLATION_TENCENT,
+        ApiKeyField::TranslationAzure => secrets::ACCOUNT_TRANSLATION_AZURE,
+        ApiKeyField::TranslationVolcengine => secrets::ACCOUNT_TRANSLATION_VOLCENGINE,
+        ApiKeyField::TranslationCustom => secrets::ACCOUNT_TRANSLATION_CUSTOM,
     };
     state.secrets.delete(account)?;
     let (_, saved) = state.update_settings(|current| {
@@ -225,6 +282,8 @@ pub fn patch_settings(app: H, state: St<'_>, patch: Value) -> Res<Settings> {
     emit_changed(&app, &saved);
     crate::tray::refresh(&app);
     apply_pipeline_if_running(&state, &saved);
+    crate::automation::sync(&app);
+    crate::web_overlay::sync_server(&app, &state, &saved)?;
     Ok(saved)
 }
 #[tauri::command]
@@ -241,6 +300,8 @@ pub fn reset_settings(app: H, state: St<'_>) -> Res<Settings> {
     sync_autostart(&app, false);
     shortcuts::apply_shortcuts(&app, &state);
     apply_pipeline_if_running(&state, &saved);
+    crate::automation::sync(&app);
+    crate::web_overlay::sync_server(&app, &state, &saved)?;
     Ok(saved)
 }
 #[tauri::command]
@@ -248,7 +309,10 @@ pub fn reset_settings_section(app: H, state: St<'_>, section: Str) -> Res<Settin
     let section = SettingsResetSection::parse(&section)?;
     let saved = reset_section_in_state(&state, section)?;
     match section {
-        SettingsResetSection::Overlay => apply_overlay_settings(&app, &saved.overlay),
+        SettingsResetSection::Overlay => {
+            apply_overlay_settings(&app, &saved.overlay);
+            crate::web_overlay::sync_server(&app, &state, &saved)?;
+        }
         SettingsResetSection::Appearance => {
             let g = &saved.general;
             let (w, h) = (g.main_window_width, g.main_window_height);
@@ -261,11 +325,12 @@ pub fn reset_settings_section(app: H, state: St<'_>, section: Str) -> Res<Settin
     emit_changed(&app, &saved);
     crate::tray::refresh(&app);
     apply_pipeline_if_running(&state, &saved);
+    crate::automation::sync(&app);
     Ok(saved)
 }
 #[tauri::command]
 pub fn secret_status(state: St<'_>) -> SecretStatus {
-    secret_status_from(&state.settings.read().unwrap())
+    secret_status_from(&state.settings.read().unwrap(), state.secrets.available())
 }
 #[tauri::command]
 pub fn clear_api_key(app: H, state: St<'_>, field: Str) -> Res<Settings> {
@@ -279,35 +344,130 @@ pub fn clear_api_key(app: H, state: St<'_>, field: Str) -> Res<Settings> {
 pub fn shortcut_status(state: St<'_>) -> Vec<ShortcutRegistration> {
     state.shortcut_status.lock().unwrap().clone()
 }
-#[tauri::command]
-pub fn apply_scene_preset(app: H, state: St<'_>, id: Str) -> Res<Settings> {
-    let preset = state
-        .settings
-        .read()
-        .unwrap()
-        .general
-        .presets
-        .iter()
-        .find(|p| p.id == id)
-        .cloned()
-        .ok_or_else(|| AppError::NotFound(format!("场景预设不存在：{id}")))?;
-    let patch = serde_json::json!({
-        "audio": { "source": preset.audio_source },
-        "asr": { "provider": preset.asr_provider },
-        "translation": { "provider": preset.translation_provider, "target_language": preset.target_language },
-        "overlay": { "style_preset": preset.overlay_style },
+pub(crate) fn preset_patch(preset: &ScenePreset, glossary: Option<&str>) -> Value {
+    let mut translation = serde_json::json!({
+        "provider": preset.translation_provider,
+        "targetLanguage": preset.target_language,
+        "fallbackProviders": preset.fallback_providers,
+        "llm": { "domainPreset": preset.llm_domain_preset },
     });
-    let (prev, saved) = patch_settings_in_state(&state, &patch, |_| {})?;
+    if let Some(content) = glossary {
+        translation["glossary"] = Value::String(content.to_string());
+    }
+    serde_json::json!({
+        "audio": { "source": preset.audio_source },
+        "asr": { "provider": preset.asr_provider, "diarization": { "enabled": preset.diarization_enabled } },
+        "translation": translation,
+        "overlay": { "stylePreset": preset.overlay_style, "snapPosition": preset.snap_position },
+    })
+}
+pub(crate) fn apply_preset_inner(app: &AppHandle, state: &AppState, preset_id: &str) -> AppResult<()> {
+    let (preset, glossary) = {
+        let s = state.settings.read().unwrap();
+        let preset = s
+            .general
+            .presets
+            .iter()
+            .find(|p| p.id == preset_id)
+            .cloned()
+            .ok_or_else(|| AppError::NotFound(format!("场景预设不存在：{preset_id}")))?;
+        let glossary = if preset.glossary_profile_id.trim().is_empty() {
+            None
+        } else {
+            s.translation.glossary_profiles.iter().find(|p| p.id == preset.glossary_profile_id).map(|p| p.content.clone())
+        };
+        (preset, glossary)
+    };
+    let patch = preset_patch(&preset, glossary.as_deref());
+    let (prev, saved) = patch_settings_in_state(state, &patch, |_| {})?;
     if prev.overlay != saved.overlay {
-        apply_overlay_settings(&app, &saved.overlay);
+        apply_overlay_settings(app, &saved.overlay);
     }
     if prev.general.shortcuts != saved.general.shortcuts {
-        shortcuts::apply_shortcuts(&app, &state);
+        shortcuts::apply_shortcuts(app, state);
     }
-    emit_changed(&app, &saved);
-    crate::tray::refresh(&app);
-    apply_pipeline_if_running(&state, &saved);
-    Ok(saved)
+    emit_changed(app, &saved);
+    crate::tray::refresh(app);
+    apply_pipeline_if_running(state, &saved);
+    let visibility = if preset.show_overlay { show_overlay(app.clone()) } else { hide_overlay(app.clone()) };
+    if let Err(err) = visibility {
+        log::warn!("应用场景预设切换悬浮窗显示失败：{err}");
+    }
+    Ok(())
+}
+#[tauri::command]
+pub fn apply_scene_preset(app: H, state: St<'_>, id: Str) -> Res<Settings> {
+    apply_preset_inner(&app, &state, &id)?;
+    Ok(redacted_settings(&state))
+}
+pub(crate) fn reset_runtime_stats_in_state(state: &AppState) -> RuntimeStatsSnapshot {
+    state.runtime_stats.reset();
+    if let Err(err) = state.history.save_runtime_counters(&crate::storage::history_store::RuntimeCounters::default()) {
+        log::warn!("持久化运行时计数清零失败：{err}");
+    }
+    let (hits, misses, entries) = state.translation_cache.stats();
+    state.runtime_stats.snapshot(hits, misses, entries)
+}
+#[tauri::command]
+pub fn reset_runtime_stats(state: St<'_>) -> RuntimeStatsSnapshot {
+    reset_runtime_stats_in_state(&state)
+}
+#[tauri::command]
+pub async fn export_presets(app: H, state: St<'_>) -> Res<Option<String>> {
+    let presets = state.settings.read().unwrap().general.presets.clone();
+    let body = serde_json::to_string_pretty(&presets)?;
+    tauri::async_runtime::spawn_blocking(move || save_text_with_dialog(&app, "shio-presets.json", &body, ("JSON", &["json"])))
+        .await
+        .map_err(|err| AppError::Io(format!("导出场景预设任务异常终止：{err}")))?
+}
+pub(crate) fn normalize_imported_presets(raw: Vec<ScenePreset>, current: &Settings) -> AppResult<Vec<ScenePreset>> {
+    if raw.is_empty() {
+        return Err(AppError::Validation("导入文件不包含场景预设".into()));
+    }
+    let builtin_ids: Vec<&str> = current.general.presets.iter().filter(|p| p.builtin).map(|p| p.id.as_str()).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(raw.len());
+    for (index, mut preset) in raw.into_iter().enumerate() {
+        preset.name = preset.name.trim().to_string();
+        if preset.name.is_empty() {
+            return Err(AppError::Validation(format!("第 {} 个场景预设缺少名称", index + 1)));
+        }
+        if !is_valid_target_language(&preset.target_language) {
+            return Err(AppError::Validation(format!("场景预设「{}」的目标语言无效：{}", preset.name, preset.target_language)));
+        }
+        preset.id = preset.id.trim().to_string();
+        if preset.id.is_empty() || seen.contains(&preset.id) || builtin_ids.contains(&preset.id.as_str()) {
+            preset.id = format!("imported-{}", index + 1);
+            let mut suffix = 1;
+            while seen.contains(&preset.id) || builtin_ids.contains(&preset.id.as_str()) {
+                suffix += 1;
+                preset.id = format!("imported-{}-{suffix}", index + 1);
+            }
+        }
+        seen.insert(preset.id.clone());
+        preset.builtin = false;
+        out.push(preset);
+    }
+    let mut probe = current.clone();
+    probe.general.presets = out.clone();
+    probe.validate()?;
+    Ok(out)
+}
+#[tauri::command]
+pub async fn import_presets(app: H, state: St<'_>) -> Res<Option<Vec<ScenePreset>>> {
+    let current = state.settings.read().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || -> AppResult<Option<Vec<ScenePreset>>> {
+        let picked = app.dialog().file().add_filter("JSON", &["json"]).blocking_pick_file();
+        let Some(file_path) = picked else {
+            return Ok(None);
+        };
+        let path = file_path.into_path().map_err(|err| AppError::Io(format!("文件路径无效：{err}")))?;
+        let text = std::fs::read_to_string(&path).map_err(|err| AppError::Io(format!("读取场景预设文件失败：{err}")))?;
+        let raw: Vec<ScenePreset> = serde_json::from_str(&text).map_err(|err| AppError::Validation(format!("场景预设文件格式无效：{err}")))?;
+        Ok(Some(normalize_imported_presets(raw, &current)?))
+    })
+    .await
+    .map_err(|err| AppError::Io(format!("导入场景预设任务异常终止：{err}")))?
 }
 #[tauri::command]
 pub fn cycle_scene_preset(app: H, state: St<'_>) -> Res<Settings> {
@@ -369,13 +529,44 @@ fn describe_device_result(label: &str, result: AppResult<Vec<AudioDeviceInfo>>) 
         Err(err) => format!("{label}：（枚举失败：{err}）\n"),
     }
 }
+const DIAGNOSTICS_CONTENT_LIMIT: u32 = 50;
+fn diagnostics_content(state: &AppState, include: bool) -> String {
+    if !include {
+        return "（未包含字幕内容；可在「设置 → 关于与数据」中开启）".into();
+    }
+    let sessions = match state.history.list_sessions() {
+        Ok(list) => list,
+        Err(err) => return format!("（读取会话失败：{err}）"),
+    };
+    let Some(latest) = sessions.first() else {
+        return "（暂无字幕内容）".into();
+    };
+    let segments = match state.history.session_segments_page(latest.id, DIAGNOSTICS_CONTENT_LIMIT, 0) {
+        Ok(list) => list,
+        Err(err) => return format!("（读取字幕内容失败：{err}）"),
+    };
+    if segments.is_empty() {
+        return "（暂无字幕内容）".into();
+    }
+    let mut out = format!("会话 #{}（最多 {DIAGNOSTICS_CONTENT_LIMIT} 段）：\n", latest.id);
+    for seg in segments {
+        let secs = seg.ts_ms / 1000;
+        let translated = seg.translated.as_deref().unwrap_or("");
+        if translated.is_empty() {
+            out.push_str(&format!("[{:02}:{:02}] {}\n", secs / 60, secs % 60, seg.original));
+        } else {
+            out.push_str(&format!("[{:02}:{:02}] {} → {}\n", secs / 60, secs % 60, seg.original, translated));
+        }
+    }
+    out
+}
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn format_diagnostics(app_version: &str, os_arch: &str, webview_version: &str, data_dir: &str, settings_summary: &str, audio_devices: &str, db_summary: &str, runtime_summary: &str, panic_tail: &str, log_tail: &str) -> String {
+pub(crate) fn format_diagnostics(app_version: &str, os_arch: &str, webview_version: &str, data_dir: &str, settings_summary: &str, audio_devices: &str, db_summary: &str, content_summary: &str, runtime_summary: &str, panic_tail: &str, log_tail: &str) -> String {
     format!(
         "Shio 诊断信息\n==============\n版本：{app_version}\n系统：{os_arch}\n\
          WebView2：{webview_version}\n数据目录：{data_dir}\n生成时间：{generated}\n\n\
          [设置（API Key 已脱敏）]\n{settings_summary}\n\n[音频设备]\n{audio_devices}\
-         \n[数据库]\n{db_summary}\n\n[运行时]\n{runtime_summary}\n\n\
+         \n[数据库]\n{db_summary}\n\n[字幕内容]\n{content_summary}\n\n[运行时]\n{runtime_summary}\n\n\
          [崩溃日志（最多 {DIAGNOSTICS_LOG_LINES} 行）]\n{panic_tail}\n\n\
          [日志尾部（最多 {DIAGNOSTICS_LOG_LINES} 行）]\n{log_tail}\n",
         generated = Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
@@ -409,6 +600,7 @@ fn mask_url_credentials(raw: &str) -> String {
 pub async fn export_diagnostics(app: H, state: St<'_>) -> Res<Option<String>> {
     let mut redacted = redacted_settings(&state);
     redacted.proxy.url = mask_url_credentials(&redacted.proxy.url);
+    let include_content = redacted.general.diagnostics_include_content;
     let summary = serde_json::to_string_pretty(&redacted)?;
     let dev = |label: &str, kind| describe_device_result(label, audio::list_devices(kind));
     let lb = dev("回环（系统输出）", AudioSourceKind::Loopback);
@@ -420,6 +612,7 @@ pub async fn export_diagnostics(app: H, state: St<'_>) -> Res<Option<String>> {
         }
         Err(e) => format!("读取数据库统计失败：{e}"),
     };
+    let content_summary = diagnostics_content(&state, include_content);
     let (hits, misses, entries) = state.translation_cache.stats();
     let rt = state.runtime_stats.snapshot(hits, misses, entries);
     let runtime = format!(
@@ -432,7 +625,7 @@ pub async fn export_diagnostics(app: H, state: St<'_>) -> Res<Option<String>> {
     let os = format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH);
     let web = tauri::webview_version().unwrap_or_else(|e| format!("未知（{e}）"));
     let dir = paths::data_dir().display().to_string();
-    let content = format_diagnostics(env!("CARGO_PKG_VERSION"), &os, &web, &dir, &summary, &audio, &db, &runtime, &panic, &log);
+    let content = format_diagnostics(env!("CARGO_PKG_VERSION"), &os, &web, &dir, &summary, &audio, &db, &content_summary, &runtime, &panic, &log);
     let file = diagnostics_file_name(Local::now());
     tauri::async_runtime::spawn_blocking(move || save_text_with_dialog(&app, &file, &content, ("文本文件", &["txt"]))).await.map_err(|err| AppError::Io(format!("导出诊断信息任务异常终止：{err}")))?
 }
@@ -485,6 +678,7 @@ mod tests {
             &summary,
             "回环（系统输出）：\n  - 扬声器 [dev-1]（默认）\n",
             "会话数：2\n字幕段数：5",
+            "（未包含字幕内容）",
             "丢弃分段：1\n重试次数：2",
             "line a\nline b",
             "log a\nlog b",
@@ -495,6 +689,7 @@ mod tests {
         assert!(report.contains("API Key 已脱敏"));
         assert!(report.contains("会话数：2"));
         assert!(report.contains("字幕段数：5"));
+        assert!(report.contains("[字幕内容]\n（未包含字幕内容）"));
         assert!(report.contains("重试次数：2"));
         assert!(report.contains("line b"));
         assert!(report.contains("log b"));
@@ -523,7 +718,19 @@ mod tests {
 
     #[test]
     fn parse_enums_and_secret_status() {
-        for field in ["asrOpenai", "translationDeepl", "translationMicrosoft", "translationLlm", "translationLibretranslate"] {
+        for field in [
+            "asrOpenai",
+            "translationDeepl",
+            "translationMicrosoft",
+            "translationLlm",
+            "translationLibretranslate",
+            "translationBaidu",
+            "translationYoudao",
+            "translationTencent",
+            "translationAzure",
+            "translationVolcengine",
+            "translationCustom",
+        ] {
             assert!(ApiKeyField::parse(field).is_ok(), "应接受密钥字段 {field}");
         }
         assert!(matches!(ApiKeyField::parse("unknown"), Err(AppError::Validation(_))));
@@ -535,12 +742,22 @@ mod tests {
         let mut settings = Settings::default();
         settings.asr.openai.api_key = "sk".into();
         settings.translation.deepl.api_key = "  ".into();
-        let status = secret_status_from(&settings);
+        settings.translation.baidu.secret_key = "bd".into();
+        settings.translation.custom.api_key = "cu".into();
+        let status = secret_status_from(&settings, false);
         assert!(status.asr_openai);
         assert!(!status.translation_deepl);
         assert!(!status.translation_microsoft);
         assert!(!status.translation_llm);
         assert!(!status.translation_libretranslate);
+        assert!(status.translation_baidu);
+        assert!(!status.translation_youdao);
+        assert!(!status.translation_tencent);
+        assert!(!status.translation_azure);
+        assert!(!status.translation_volcengine);
+        assert!(status.translation_custom);
+        assert!(!status.keyring_available);
+        assert!(secret_status_from(&settings, true).keyring_available);
     }
 
     #[test]
@@ -643,6 +860,35 @@ mod tests {
     }
 
     #[test]
+    fn clear_new_provider_keys_removes_from_keyring_and_memory() {
+        let (_dir, store, state) = state_with_secrets(&[
+            (secrets::ACCOUNT_TRANSLATION_BAIDU, "bd-stored"),
+            (secrets::ACCOUNT_TRANSLATION_YOUDAO, "yd-stored"),
+            (secrets::ACCOUNT_TRANSLATION_TENCENT, "tc-stored"),
+            (secrets::ACCOUNT_TRANSLATION_AZURE, "az-stored"),
+            (secrets::ACCOUNT_TRANSLATION_VOLCENGINE, "ve-stored"),
+            (secrets::ACCOUNT_TRANSLATION_CUSTOM, "cu-stored"),
+        ]);
+        let fields = [
+            (ApiKeyField::TranslationBaidu, secrets::ACCOUNT_TRANSLATION_BAIDU, "bd-stored"),
+            (ApiKeyField::TranslationYoudao, secrets::ACCOUNT_TRANSLATION_YOUDAO, "yd-stored"),
+            (ApiKeyField::TranslationTencent, secrets::ACCOUNT_TRANSLATION_TENCENT, "tc-stored"),
+            (ApiKeyField::TranslationAzure, secrets::ACCOUNT_TRANSLATION_AZURE, "az-stored"),
+            (ApiKeyField::TranslationVolcengine, secrets::ACCOUNT_TRANSLATION_VOLCENGINE, "ve-stored"),
+            (ApiKeyField::TranslationCustom, secrets::ACCOUNT_TRANSLATION_CUSTOM, "cu-stored"),
+        ];
+        for (field, account, _) in fields {
+            let redacted = clear_api_key_in_state(&state, field).unwrap();
+            assert_eq!(store.get(account).unwrap(), None, "应清除 {account}");
+            assert_eq!(redacted.translation.baidu.secret_key, "");
+            assert_eq!(redacted.translation.custom.api_key, "");
+        }
+        assert!(state.settings.read().unwrap().translation.baidu.secret_key.is_empty());
+        assert!(state.settings.read().unwrap().translation.volcengine.secret_key.is_empty());
+        assert_eq!(store.entries().len(), 0);
+    }
+
+    #[test]
     fn reset_section_restores_only_that_section() {
         let (_dir, _store, state) = state_with_secrets(&[]);
         let patch = serde_json::json!({"audio": {"silenceMs": 700}, "overlay": {"maxLines": 5}, "general": {"theme": "dark", "mainWindowWidth": 1200, "shortcuts": {"toggleSession": "Ctrl+Alt+S"}}});
@@ -677,5 +923,171 @@ mod tests {
         let mut explicit = Settings::default();
         explicit.translation.deepl.api_key = "dl-draft".into();
         assert_eq!(resolve_draft_settings(&state, Some(explicit)).translation.deepl.api_key, "dl-draft");
+    }
+
+    #[test]
+    fn enabling_web_overlay_generates_persistent_token_once() {
+        let (_dir, _store, state) = state_with_secrets(&[]);
+        assert!(state.settings.read().unwrap().overlay.web_overlay_token.is_empty());
+        let patch = serde_json::json!({"overlay": {"webOverlayEnabled": true}});
+        let (_, saved) = patch_settings_in_state(&state, &patch, |_| {}).unwrap();
+        let token = saved.overlay.web_overlay_token.clone();
+        assert_eq!(token.len(), 24, "token 应为 24 位十六进制：{token}");
+        assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(state.settings.read().unwrap().overlay.web_overlay_token, token);
+        assert_eq!(state.settings_store.load().overlay.web_overlay_token, token);
+
+        let (_, saved) = patch_settings_in_state(&state, &serde_json::json!({"overlay": {"webOverlayPort": 17999}}), |_| {}).unwrap();
+        assert_eq!(saved.overlay.web_overlay_token, token, "已有 token 不应被重新生成");
+
+        // 仅开启远程控制同样需要 token。
+        let (_dir2, _store2, other) = state_with_secrets(&[]);
+        let (_, saved) = patch_settings_in_state(&other, &serde_json::json!({"overlay": {"remoteControlEnabled": true}}), |_| {}).unwrap();
+        assert_eq!(saved.overlay.web_overlay_token.len(), 24);
+    }
+
+    #[test]
+    fn enabling_history_encrypt_requires_available_keyring() {
+        struct UnavailableStore(MemorySecretStore);
+        impl SecretStore for UnavailableStore {
+            fn get(&self, account: &str) -> AppResult<Option<String>> {
+                self.0.get(account)
+            }
+            fn set(&self, account: &str, value: &str) -> AppResult<()> {
+                self.0.set(account, value)
+            }
+            fn delete(&self, account: &str) -> AppResult<()> {
+                self.0.delete(account)
+            }
+            fn available(&self) -> bool {
+                false
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let sink: EventSink = Arc::new(|_| {});
+        let state = AppState::initialize_with_secrets(dir.path().to_path_buf(), sink, Arc::new(UnavailableStore(MemorySecretStore::new()))).unwrap();
+        let patch = serde_json::json!({"history": {"encrypt": true}});
+        match patch_settings_in_state(&state, &patch, |_| {}) {
+            Err(AppError::Coded { code, .. }) => assert_eq!(code, "keyring.unavailable"),
+            other => panic!("凭据库不可用时应返回 keyring.unavailable：{other:?}"),
+        }
+        assert!(!state.settings.read().unwrap().history.encrypt);
+    }
+
+    #[test]
+    fn preset_patch_applies_all_extended_fields() {
+        let (_dir, _store, state) = state_with_secrets(&[]);
+        let profile = GlossaryProfile { id: "g1".into(), name: "游戏术语".into(), content: "NPC=非玩家角色".into() };
+        let preset = ScenePreset {
+            id: "custom-1".into(),
+            name: "游戏".into(),
+            audio_source: AudioSourceKind::Process,
+            asr_provider: AsrProviderKind::Sherpa,
+            translation_provider: TranslationProviderKind::Llm,
+            target_language: "en".into(),
+            overlay_style: OverlayStylePreset::Minimal,
+            builtin: false,
+            glossary_profile_id: "g1".into(),
+            fallback_providers: vec![TranslationProviderKind::DeepL, TranslationProviderKind::Google],
+            diarization_enabled: true,
+            llm_domain_preset: LlmDomainPreset::Game,
+            show_overlay: false,
+            snap_position: OverlaySnap::BottomCenter,
+        };
+        let patch = preset_patch(&preset, Some(&profile.content));
+        let (_, saved) = patch_settings_in_state(&state, &patch, |_| {}).unwrap();
+        assert_eq!(saved.audio.source, AudioSourceKind::Process);
+        assert_eq!(saved.asr.provider, AsrProviderKind::Sherpa);
+        assert!(saved.asr.diarization.enabled);
+        assert_eq!(saved.translation.provider, TranslationProviderKind::Llm);
+        assert_eq!(saved.translation.target_language, "en");
+        assert_eq!(saved.translation.glossary, "NPC=非玩家角色");
+        assert_eq!(saved.translation.fallback_providers, vec![TranslationProviderKind::DeepL, TranslationProviderKind::Google]);
+        assert_eq!(saved.translation.llm.domain_preset, LlmDomainPreset::Game);
+        assert_eq!(saved.overlay.style_preset, OverlayStylePreset::Minimal);
+        assert_eq!(saved.overlay.snap_position, OverlaySnap::BottomCenter);
+
+        // 预设未关联术语表配置时不覆盖当前术语表。
+        let mut plain = preset.clone();
+        plain.glossary_profile_id.clear();
+        let patch = preset_patch(&plain, None);
+        let (_, saved) = patch_settings_in_state(&state, &patch, |_| {}).unwrap();
+        assert_eq!(saved.translation.glossary, "NPC=非玩家角色");
+    }
+
+    #[test]
+    fn normalize_imported_presets_validates_and_reassigns_ids() {
+        let mut current = Settings::default();
+        current.translation.glossary_profiles.push(GlossaryProfile { id: "g1".into(), name: "术语".into(), content: "A=B".into() });
+        let mut imported = ScenePreset { id: "video".into(), name: "  导入预设  ".into(), target_language: "ja".into(), builtin: true, ..ScenePreset::default() };
+        let second = ScenePreset { id: "video".into(), name: "重复 ID".into(), target_language: "en".into(), builtin: false, ..ScenePreset::default() };
+        let out = normalize_imported_presets(vec![imported.clone(), second], &current).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].name, "导入预设");
+        assert!(!out[0].builtin, "导入预设不应保留只读标记");
+        assert_ne!(out[0].id, "video", "不应覆盖内置预设 ID");
+        assert_ne!(out[1].id, out[0].id, "重复 ID 应被重写");
+        assert_eq!(out[1].id, "imported-2");
+        assert_eq!(out[0].target_language, "ja");
+
+        imported.target_language = "not-a-language".into();
+        assert!(matches!(normalize_imported_presets(vec![imported], &current), Err(AppError::Validation(_))));
+        assert!(matches!(normalize_imported_presets(Vec::new(), &current), Err(AppError::Validation(_))));
+        let blank_name = ScenePreset { name: "  ".into(), ..ScenePreset::default() };
+        assert!(matches!(normalize_imported_presets(vec![blank_name], &current), Err(AppError::Validation(_))));
+    }
+
+    #[test]
+    fn diagnostics_content_respects_include_flag() {
+        let (_dir, _store, state) = state_with_secrets(&[]);
+        let off = diagnostics_content(&state, false);
+        assert!(off.contains("未包含字幕内容"));
+        let on = diagnostics_content(&state, true);
+        assert!(on.contains("暂无字幕内容"), "无会话时不应包含内容：{on}");
+
+        let session_id = state.history.create_session("auto", "zh-CN").unwrap();
+        let seg = crate::domain::subtitle::NewSegment {
+            ts_ms: 65_000,
+            original: "hello world",
+            translated: Some("你好世界"),
+            translated_secondary: None,
+            detected_lang: Some("en"),
+            target_lang: Some("zh-CN"),
+            speaker: None,
+            duration_ms: 1000,
+            latency_ms: 10,
+            translated_extra: &[],
+            edited: false,
+            translation_skipped: false,
+            asr_ms: 0,
+            translate_ms: 0,
+        };
+        state.history.add_segment(session_id, seg).unwrap();
+        let on = diagnostics_content(&state, true);
+        assert!(on.contains("hello world → 你好世界"), "{on}");
+        assert!(on.contains("[01:05]"), "{on}");
+        let off = diagnostics_content(&state, false);
+        assert!(!off.contains("hello world"), "关闭时不得包含字幕内容：{off}");
+    }
+
+    #[test]
+    fn reset_runtime_stats_clears_counters_and_keeps_cache_stats() {
+        let (_dir, _store, state) = state_with_secrets(&[]);
+        state.runtime_stats.add_dropped(3);
+        state.runtime_stats.add_retry();
+        state.runtime_stats.add_reconnect();
+        state.runtime_stats.add_fallback();
+        state.runtime_stats.add_provider_failure();
+        state.runtime_stats.set_last_provider("deepl");
+        state.runtime_stats.set_mic_muted(true);
+        let snapshot = reset_runtime_stats_in_state(&state);
+        assert_eq!(snapshot.dropped_segments, 0);
+        assert_eq!(snapshot.retry_attempts, 0);
+        assert_eq!(snapshot.reconnects, 0);
+        assert_eq!(snapshot.fallbacks, 0);
+        assert_eq!(snapshot.provider_failures, 0);
+        assert_eq!(snapshot.last_provider, None);
+        assert!(!snapshot.mic_muted);
+        assert_eq!(snapshot.cache_entries, 0);
     }
 }

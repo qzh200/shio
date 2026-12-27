@@ -11,6 +11,9 @@ pub const EVENT_UPDATE_PROGRESS: &str = "update-progress";
 pub const EVENT_NAVIGATE: &str = "navigate";
 pub const EVENT_PIPELINE_DROPPED: &str = "pipeline-dropped";
 pub const EVENT_RETRANSLATE_PROGRESS: &str = "retranslate-progress";
+pub const EVENT_MEDIA_PROGRESS: &str = "media-progress";
+pub const EVENT_PRESET_AUTO_SWITCHED: &str = "preset-auto-switched";
+pub const EVENT_OVERLAY_PIN: &str = "overlay-pin";
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PipelineDroppedPayload {
@@ -48,4 +51,15 @@ pub struct ModelDownloadPayload {
 pub struct UpdateProgressPayload {
     pub downloaded: u64,
     pub total: u64,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetAutoSwitchedPayload {
+    pub preset_id: String,
+    pub process_name: String,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayPinPayload {
+    pub segment: Option<crate::domain::subtitle::SubtitleSegment>,
 }

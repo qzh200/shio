@@ -21,7 +21,9 @@ const MENU_TOGGLE_PAUSE: &str = "toggle_pause";
 const MENU_SHOW_MAIN: &str = "show_main";
 const MENU_OPEN_SETTINGS: &str = "open_settings";
 const MENU_OPEN_HISTORY: &str = "open_history";
+const MENU_PRIVACY: &str = "privacy_mode";
 const MENU_QUIT: &str = "quit";
+pub(crate) const PRIVACY_MODE_LABEL: &str = "隐私模式：不保存历史";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrayPauseItem {
     DisabledPause,
@@ -35,18 +37,19 @@ pub(crate) struct TrayMenuModel {
     pub show_translation: bool,
     pub click_through: bool,
     pub locked: bool,
+    pub privacy_mode: bool,
     pub session_label: &'static str,
     pub pause_item: TrayPauseItem,
 }
 impl TrayMenuModel {
-    pub(crate) fn new(v: bool, o: &OverlaySettings, p: &PipelineState) -> Self {
+    pub(crate) fn new(v: bool, o: &OverlaySettings, p: &PipelineState, privacy_mode: bool) -> Self {
         let pause_item = match (p.running, p.phase == PipelinePhase::Paused) {
             (false, _) => TrayPauseItem::DisabledPause,
             (true, true) => TrayPauseItem::Resume,
             (true, false) => TrayPauseItem::Pause,
         };
         let (start, stop) = ("开始翻译", "停止翻译");
-        Self { overlay_visible: v, show_original: o.show_original, show_translation: o.show_translation, click_through: o.click_through, locked: o.locked, session_label: if p.running { stop } else { start }, pause_item }
+        Self { overlay_visible: v, show_original: o.show_original, show_translation: o.show_translation, click_through: o.click_through, locked: o.locked, privacy_mode, session_label: if p.running { stop } else { start }, pause_item }
     }
     pub(crate) fn pause_label(&self) -> &'static str {
         match self.pause_item {
@@ -82,12 +85,17 @@ fn build_menu(app: &AppHandle, m: &TrayMenuModel) -> tauri::Result<Menu<tauri::W
     let show_main = menu_item(app, MENU_SHOW_MAIN, "打开主窗口", true)?;
     let open_settings = menu_item(app, MENU_OPEN_SETTINGS, "打开设置…", true)?;
     let open_history = menu_item(app, MENU_OPEN_HISTORY, "打开历史记录…", true)?;
+    let privacy = menu_item(app, MENU_PRIVACY, PRIVACY_MODE_LABEL, false)?;
     let quit = menu_item(app, MENU_QUIT, "退出", true)?;
+    let s0 = PredefinedMenuItem::separator(app)?;
     let s1 = PredefinedMenuItem::separator(app)?;
     let s2 = PredefinedMenuItem::separator(app)?;
     let s3 = PredefinedMenuItem::separator(app)?;
-    let items: Vec<&dyn IsMenuItem<tauri::Wry>> =
-        vec![&show_overlay, &show_original, &show_translation, &click_through, &locked, &s1, &toggle_session, &toggle_pause, &s2, &show_main, &open_settings, &open_history, &s3, &quit];
+    let items: Vec<&dyn IsMenuItem<tauri::Wry>> = if m.privacy_mode {
+        vec![&privacy, &s0, &show_overlay, &show_original, &show_translation, &click_through, &locked, &s1, &toggle_session, &toggle_pause, &s2, &show_main, &open_settings, &open_history, &s3, &quit]
+    } else {
+        vec![&show_overlay, &show_original, &show_translation, &click_through, &locked, &s1, &toggle_session, &toggle_pause, &s2, &show_main, &open_settings, &open_history, &s3, &quit]
+    };
     Menu::with_items(app, &items)
 }
 fn current_menu_model(app: &AppHandle) -> TrayMenuModel {
@@ -95,11 +103,11 @@ fn current_menu_model(app: &AppHandle) -> TrayMenuModel {
     let Some(state) = app.try_state::<AppState>() else {
         let overlay = OverlaySettings::default();
         let pipeline = PipelineState::idle();
-        return TrayMenuModel::new(visible, &overlay, &pipeline);
+        return TrayMenuModel::new(visible, &overlay, &pipeline, false);
     };
     let settings = state.settings.read().unwrap();
     let pipeline = state.pipeline.state();
-    TrayMenuModel::new(visible, &settings.overlay, &pipeline)
+    TrayMenuModel::new(visible, &settings.overlay, &pipeline, !settings.history.enabled)
 }
 pub fn refresh(app: &AppHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
@@ -220,18 +228,19 @@ mod tests {
     #[test]
     fn menu_model_reflects_overlay_flags_including_show_translation() {
         let overlay = OverlaySettings { show_original: false, show_translation: false, click_through: true, locked: true, ..OverlaySettings::default() };
-        let model = TrayMenuModel::new(true, &overlay, &PipelineState::idle());
+        let model = TrayMenuModel::new(true, &overlay, &PipelineState::idle(), false);
         assert!(model.overlay_visible);
         assert!(!model.show_original);
         assert!(!model.show_translation);
         assert!(model.click_through);
         assert!(model.locked);
+        assert!(!model.privacy_mode);
         assert_eq!(model.session_label, "开始翻译");
         assert_eq!(model.pause_item, TrayPauseItem::DisabledPause);
         assert_eq!(model.pause_label(), "暂停翻译");
         assert!(!model.pause_enabled());
 
-        let hidden = TrayMenuModel::new(false, &OverlaySettings::default(), &PipelineState::idle());
+        let hidden = TrayMenuModel::new(false, &OverlaySettings::default(), &PipelineState::idle(), false);
         assert!(!hidden.overlay_visible);
         assert!(hidden.show_original);
         assert!(hidden.show_translation);
@@ -240,19 +249,28 @@ mod tests {
     }
 
     #[test]
+    fn menu_model_shows_privacy_mode_when_history_disabled() {
+        let model = TrayMenuModel::new(true, &OverlaySettings::default(), &PipelineState::idle(), true);
+        assert!(model.privacy_mode);
+        assert_eq!(PRIVACY_MODE_LABEL, "隐私模式：不保存历史");
+        assert_eq!(MENU_PRIVACY, "privacy_mode");
+        assert_eq!(navigation_target(MENU_PRIVACY), None);
+    }
+
+    #[test]
     fn menu_model_reflects_pipeline_phase() {
         let overlay = OverlaySettings::default();
-        let idle = TrayMenuModel::new(false, &overlay, &PipelineState::idle());
+        let idle = TrayMenuModel::new(false, &overlay, &PipelineState::idle(), false);
         assert_eq!(idle.session_label, "开始翻译");
         assert!(!idle.pause_enabled());
 
-        let listening = TrayMenuModel::new(true, &overlay, &running_state(PipelinePhase::Listening));
+        let listening = TrayMenuModel::new(true, &overlay, &running_state(PipelinePhase::Listening), false);
         assert_eq!(listening.session_label, "停止翻译");
         assert!(listening.pause_enabled());
         assert_eq!(listening.pause_label(), "暂停翻译");
         assert_eq!(listening.pause_item, TrayPauseItem::Pause);
 
-        let paused = TrayMenuModel::new(true, &overlay, &running_state(PipelinePhase::Paused));
+        let paused = TrayMenuModel::new(true, &overlay, &running_state(PipelinePhase::Paused), false);
         assert_eq!(paused.session_label, "停止翻译");
         assert!(paused.pause_enabled());
         assert_eq!(paused.pause_label(), "继续翻译");

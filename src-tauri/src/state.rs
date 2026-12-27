@@ -9,7 +9,10 @@ use crate::shortcuts::ShortcutRegistration;
 use crate::storage::history_store::{remove_database_files, HistoryStore, SqliteHistoryStore};
 use crate::storage::secrets::{self, MemorySecretStore, SecretStore};
 use crate::storage::settings_store::SettingsStore;
-use std::collections::HashSet;
+use crate::automation::AutomationHandle;
+use crate::domain::subtitle::SubtitleSegment;
+use crate::web_overlay::WebOverlayHandle;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -33,6 +36,11 @@ pub struct AppState {
     pub shortcut_status: Mutex<Vec<ShortcutRegistration>>,
     pub translation_cache: Arc<TranslationCache>,
     pub runtime_stats: Arc<RuntimeStats>,
+    pub web_overlay: Mutex<Option<WebOverlayHandle>>,
+    pub automation: Mutex<Option<AutomationHandle>>,
+    pub pinned_segment: Mutex<Option<SubtitleSegment>>,
+    pub media_tasks: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub web_events: tokio::sync::broadcast::Sender<String>,
 }
 impl AppState {
     pub fn initialize(data_dir: PathBuf, sink: EventSink) -> AppResult<Self> {
@@ -84,6 +92,11 @@ impl AppState {
             shortcut_status: Mutex::new(Vec::new()),
             translation_cache,
             runtime_stats,
+            web_overlay: Mutex::new(None),
+            automation: Mutex::new(None),
+            pinned_segment: Mutex::new(None),
+            media_tasks: Mutex::new(HashMap::new()),
+            web_events: tokio::sync::broadcast::channel(256).0,
         })
     }
     pub fn write_settings_file(&self, settings: &Settings) -> AppResult<()> {
