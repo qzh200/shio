@@ -24,11 +24,6 @@ jobs:
   release:
     name: Build and publish (Windows NSIS)
     runs-on: windows-latest
-    env:
-      # whisper-rs-sys 的 Vulkan 着色器子工程（vulkan-shaders-gen）默认落在
-      # src-tauri/target 下，路径会超过 Windows 260 字符上限导致 MSBuild 失败；
-      # 改用短的独立 target 目录规避。
-      CARGO_TARGET_DIR: ${{ runner.temp }}\t
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -90,15 +85,24 @@ jobs:
       - name: Unit tests (frontend)
         run: pnpm test:unit
 
+      # whisper-rs-sys 的 Vulkan 着色器子工程（vulkan-shaders-gen）默认落在
+      # src-tauri/target 下，路径会超过 Windows 260 字符上限导致 MSBuild 失败；
+      # 改用短的独立 target 目录规避（runner 上下文在 job 级 env 不可用，故写在步骤上）。
       - name: Rust clippy (tests included)
         working-directory: src-tauri
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}\t
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Rust unit tests
         working-directory: src-tauri
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}\t
         run: cargo test
 
       - name: Check generated TypeScript types
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}\t
         run: pnpm types:check
 
       # tauri-action 会用 tauri.conf.json 里的版本展开 `__VERSION__`，自动创建/更新 Release，
@@ -110,6 +114,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}\t
         with:
           tagName: v__VERSION__
           releaseName: "Shio v__VERSION__"
