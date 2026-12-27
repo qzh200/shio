@@ -38,9 +38,22 @@ describe("LivePage", () => {
     await renderLive(); await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("get_settings"));
     await emit(["pipeline-state", RUNNING_STATE], ["subtitle-interim", { sessionId: 1, interimId: 9, tsMs: Date.now(), original: "hello", detectedLang: "en", durationMs: 300 }]);
     expect(await screen.findByTestId("interim-line-9")).toHaveTextContent("hello"); expect(screen.getByText("翻译中…")).toBeInTheDocument();
+    await emit(["pipeline-state", { ...RUNNING_STATE, phase: "recognizing" }], ["pipeline-state", { ...RUNNING_STATE, phase: "translating" }]);
+    expect(screen.getByText("监听中")).toBeInTheDocument(); expect(screen.queryByText("识别中")).not.toBeInTheDocument(); expect(screen.queryByText("翻译中")).not.toBeInTheDocument();
     await emit(["subtitle", SEGMENT]);
     await waitFor(() => expect(screen.queryByTestId("interim-line-9")).not.toBeInTheDocument());
     expect(await screen.findByText("你好")).toBeInTheDocument(); expect(screen.getByText("hello")).toBeInTheDocument(); expect(screen.getByTestId("stat-segments")).toHaveTextContent("1");
+  });
+  it("clears interim subtitles by session even when the final text differs", async () => {
+    await renderLive();
+    await emit(["pipeline-state", RUNNING_STATE],
+      ["subtitle-interim", { sessionId: 1, interimId: 12, tsMs: Date.now(), original: "hel", detectedLang: "en", durationMs: 300 }],
+      ["subtitle-interim", { sessionId: 2, interimId: 13, tsMs: Date.now(), original: "other", detectedLang: "en", durationMs: 300 }]);
+    expect(await screen.findByTestId("interim-line-12")).toBeInTheDocument();
+    expect(screen.getByTestId("interim-line-13")).toBeInTheDocument();
+    await emit(["subtitle", { ...SEGMENT, original: "hello world", translated: "你好世界" }]);
+    await waitFor(() => expect(screen.queryByTestId("interim-line-12")).not.toBeInTheDocument());
+    expect(screen.getByTestId("interim-line-13")).toBeInTheDocument();
   });
   it("shows the error banner and dropped-segment badge from pipeline events", async () => {
     await renderLive();

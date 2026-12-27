@@ -27,6 +27,7 @@ pub(crate) struct WorkerConfig {
     pub persist: bool, pub session_id: i64, pub audio_writer: Option<Arc<SessionAudioWriter>>,
     /// 原始采样录音：录音器已挂到采集源上（原始采样率），worker 不再追加 16k 分段采样。
     pub raw_recording: bool, pub diarization: DiarizationSettings,
+    pub noise_suppression: bool, pub auto_gain: bool,
 }
 /// 会话录音：按设定采样率把单声道采样追加写入 `~/.shio/audio/session-<id>.wav`。
 /// 普通模式写 16k 分段采样；`record_original_quality` 时由采集源在重采样前直接写入原始采样率数据。
@@ -121,7 +122,7 @@ impl TranslateSessionState {
 /// 识别完成、等待翻译落库的字幕段。
 pub(crate) struct RecognizedSegment {
     pub interim_id: u64, pub ts_ms: i64, pub text: String, pub detected_lang: Option<String>,
-    pub duration_ms: u32, pub samples: Vec<f32>, pub started: Instant, pub asr_ms: u32,
+    pub duration_ms: u32, pub samples: Vec<f32>, pub started: Instant, pub asr_ms: u32, pub endpoint_wait_ms: u32,
 }
 /// 组合 Whisper 的 initial_prompt：简体提示 + 上一句原文（保持术语/上下文连续）+ 术语表。
 pub(crate) fn compose_asr_prompt(base: Option<&str>, simplified: bool, previous: Option<&str>) -> Option<String> {
@@ -144,12 +145,11 @@ pub(crate) async fn recognize_segment(samples: Vec<f32>, ctx: &WorkerContext, in
     let _guard = ctx.phase_guard(PhaseKind::Asr);
     let explicit_lang = asr_language(&ctx.cfg.source_lang);
     let language = explicit_lang.clone().or_else(|| state.locked_language.as_deref().and_then(iso639_1).map(str::to_string));
-    // Whisper 先做语言检测再应用 initial_prompt，因此 auto 首段也能安全带上简体提示；
-    // 否则首段会输出繁体，后续“上一句原文”又反过来把结果锁在繁体。
+    // auto 且尚未锁定语言时不附加中文提示，避免英文音频被中文提示词带偏；锁定为中文后持续使用简体提示。
     let simplified = match ctx.cfg.source_lang.as_str() {
         "zh-CN" => true,
         "zh-TW" => false,
-        "auto" => language.as_deref().is_none_or(|l| l == "zh"),
+        "auto" => language.as_deref().is_some_and(|l| l == "zh"),
         _ => false,
     };
     let base_prompt = ctx.cfg.shared.asr_prompt.read().unwrap().clone();
@@ -172,7 +172,7 @@ pub(crate) async fn recognize_segment(samples: Vec<f32>, ctx: &WorkerContext, in
         (ctx.cfg.sink)(PipelineEvent::Interim(InterimSubtitle { session_id: ctx.session_id, interim_id, ts_ms, original: text.clone(), detected_lang: detected_lang.clone(), duration_ms, translated: None, target_lang: None }));
     }
     if ctx.is_cancelled() { return None; }
-    Some(RecognizedSegment { interim_id, ts_ms, text, detected_lang, duration_ms, samples, started, asr_ms })
+    Some(RecognizedSegment { interim_id, ts_ms, text, detected_lang, duration_ms, samples, started, asr_ms, endpoint_wait_ms: 0 })
 }
 /// 一次翻译计划：有效主目标（说话人语言映射优先）+ 去重后的次目标 + 按设置顺序排列的额外目标。
 pub(crate) struct TranslationPlan { pub primary: String, pub secondary: Option<String>, pub extras: Vec<String> }
@@ -214,7 +214,8 @@ pub(crate) async fn translate_with_usage(translator: &Arc<dyn TranslateProvider>
         let chars = text.chars().count() as u64;
         let (provider, tokens_in, tokens_out, success) = match &result {
             Ok(output) => (output.provider.clone().unwrap_or_else(|| translator.name().to_string()), output.tokens_in, output.tokens_out, true),
-            Err(_) => (String::new(), None, None, false),
+            Err(AppError::Provider { provider, .. }) if !provider.trim().is_empty() => (provider.clone(), None, None, false),
+            Err(_) => (translator.name().to_string(), None, None, false),
         };
         if let Err(err) = usage.history.record_usage(&provider, chars, tokens_in, tokens_out, elapsed_ms, success) { log::warn!("记录翻译用量失败：{err}"); }
     }
@@ -291,7 +292,7 @@ pub(crate) async fn translate_and_persist(segment: RecognizedSegment, ctx: &Work
         (None, None, Vec::new(), 0, true)
     };
     if ctx.is_cancelled() { return; }
-    let latency_ms = segment.started.elapsed().as_millis() as u32;
+    let latency_ms = (segment.started.elapsed().as_millis().min(u32::MAX as u128) as u32).saturating_add(segment.endpoint_wait_ms);
     let target_lang = if translation_skipped { None } else { Some(effective_target.clone()) };
     let _gate = ctx.commit_gate.lock().unwrap();
     if ctx.is_cancelled() { return; }

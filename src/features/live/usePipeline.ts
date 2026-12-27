@@ -77,7 +77,7 @@ function usePipelineState(): UsePipelineResult {
     subs.add(onSubtitle((segment) => {
       setSubtitles((prev) => [...prev, segment].slice(-MAX_SUBTITLES));
       setTotals((prev) => ({ segmentCount: prev.segmentCount + 1, totalLatencyMs: prev.totalLatencyMs + segment.latencyMs, failedCount: prev.failedCount + (segment.translated === null ? 1 : 0) }));
-      setInterims((prev) => prev.some((item) => item.sessionId === segment.sessionId && item.original === segment.original) ? prev.filter((item) => item.sessionId !== segment.sessionId || item.original !== segment.original) : prev);
+      setInterims((prev) => prev.some((item) => item.sessionId === segment.sessionId) ? prev.filter((item) => item.sessionId !== segment.sessionId) : prev);
     }));
     subs.add(onSubtitleInterim((interim) => setInterims((prev) => { const index = prev.findIndex((item) => item.sessionId === interim.sessionId && item.interimId === interim.interimId); return index >= 0 ? [...prev.slice(0, index), interim, ...prev.slice(index + 1)] : [...prev, interim].slice(-MAX_SUBTITLES); })));
     subs.add(onPipelineState((next) => { receivedStateRef.current = true; applyState(next); }));

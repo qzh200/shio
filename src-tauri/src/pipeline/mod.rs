@@ -8,9 +8,9 @@ use std::thread::JoinHandle as ThreadJoinHandle;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle as TaskJoinHandle;
-use crate::audio::{pcm::{decode_wav_mono, encode_wav_16k_mono, resample, rms, TARGET_SAMPLE_RATE}, segmenter::{Segmenter, SegmenterConfig}, AudioSource};
+use crate::audio::{enhance::AudioEnhancer, pcm::{decode_wav_mono, encode_wav_16k_mono, resample, rms, TARGET_SAMPLE_RATE}, segmenter::{Segmenter, SegmenterConfig}, AudioSource};
 use crate::domain::{error::{AppError, AppResult}, language::iso639_1, settings::{AsrProviderKind, AsrSettings, AudioSettings, ProxySettings, Settings, TranslationSettings}, stats::AudioCaptureTestResult, subtitle::{InterimSubtitle, PipelinePhase, PipelineState, SubtitleSegment}};
-use crate::providers::{self, cache::TranslationCache, speaker::SpeakerTracker, AsrInput, AsrOutput, AsrProvider, StreamingRecognizer, TranslateOutput, TranslateProvider, TranslateRequest};
+use crate::providers::{self, cache::TranslationCache, speaker::SpeakerTracker, AsrInput, AsrOutput, AsrProvider, FinishedSegment, StreamConfig, StreamingRecognizer, TranslateOutput, TranslateProvider, TranslateRequest};
 use crate::runtime_stats::RuntimeStats;
 use crate::storage::history_store::SqliteHistoryStore;
 use self::worker::{AsrSessionState, PhaseKind, RecognizedSegment, SessionAudioWriter, SharedConfig, TranslateSessionState, UsageSink, WorkerConfig, WorkerContext};
@@ -18,6 +18,8 @@ const RECONNECT_MAX_ATTEMPTS: u32 = 10;
 const RECONNECT_BASE_MS: u64 = 500;
 const RECONNECT_MAX_MS: u64 = 3000;
 const STREAM_FEED_SAMPLES: usize = TARGET_SAMPLE_RATE as usize / 10;
+/// 流式模式下采集线程按小块（约 10–20ms）入队，解码期间需要足够的缓冲避免丢块；普通模式队列按语音段计数。
+const STREAM_QUEUE_MIN_CHUNKS: usize = 512;
 /// 音频采集测试的最长采样数（16k 下 3 秒）。
 const CAPTURE_TEST_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 3;
 const PARTIAL_THROTTLE: Duration = Duration::from_millis(150);
@@ -81,12 +83,13 @@ impl Pipeline {
         let listening = session_state(session_id, PipelinePhase::Listening);
         *self.cfg.state.lock().unwrap() = listening.clone();
         (self.cfg.sink)(PipelineEvent::State(listening));
+        let streaming = self.cfg.streaming.clone();
+        let queue_entries = if streaming.is_some() { queue_capacity.max(STREAM_QUEUE_MIN_CHUNKS) } else { queue_capacity };
         let control = CaptureControl {
-            session_id, stop: Arc::new(AtomicBool::new(false)), paused: Arc::new(AtomicBool::new(false)), queue: Arc::new(SegmentQueue::new(queue_capacity)),
+            session_id, stop: Arc::new(AtomicBool::new(false)), paused: Arc::new(AtomicBool::new(false)), queue: Arc::new(SegmentQueue::new(queue_entries)),
             notify: Arc::new(Notify::new()), closed: Arc::new(AtomicBool::new(false)), dropped: Arc::new(AtomicU64::new(0)), runtime: self.runtime.clone(), auto_reconnect,
         };
         let commit_gate = Arc::new(Mutex::new(()));
-        let streaming = self.cfg.streaming.clone();
         let capture_thread = self.spawn_capture(source, source_factory.clone(), control.clone(), streaming.is_some()).inspect_err(|_| {
             let idle = PipelineState::idle();
             *self.cfg.state.lock().unwrap() = idle.clone();
@@ -211,6 +214,7 @@ fn capture_loop(mut source: Box<dyn AudioSource + Send>, source_factory: SourceP
     let halted = || control.stop.load(Ordering::SeqCst) || control.paused.load(Ordering::SeqCst);
     let mut current_config = cfg.shared.segmenter.read().unwrap().clone();
     let mut segmenter = (!streaming).then(|| Segmenter::new(current_config.clone()));
+    let mut enhancer = AudioEnhancer::new(TARGET_SAMPLE_RATE, cfg.noise_suppression, cfg.auto_gain);
     let (mut last_level, mut reconnect_attempts) = (None::<Instant>, 0u32);
     loop {
         if halted() { source.stop(); break; }
@@ -220,13 +224,20 @@ fn capture_loop(mut source: Box<dyn AudioSource + Send>, source_factory: SourceP
                 if chunk.is_empty() { continue; }
                 if streaming {
                     if last_level.is_none_or(|t| t.elapsed() >= Duration::from_millis(100)) { last_level = Some(Instant::now()); (cfg.sink)(PipelineEvent::Level(rms(&chunk))); }
-                    control.record_dropped(control.queue.push(chunk), &cfg.sink);
+                    let mut enhanced = chunk;
+                    enhancer.process(&mut enhanced);
+                    control.record_dropped(control.queue.push(enhanced), &cfg.sink);
                     control.notify.notify_one();
                 } else {
                     let latest = cfg.shared.segmenter.read().unwrap().clone();
                     if latest != current_config { current_config = latest; segmenter = Some(Segmenter::new(current_config.clone())); }
                     if let Some(segmenter) = segmenter.as_mut() {
-                        for segment in segmenter.push(&chunk) { control.record_dropped(control.queue.push(segment), &cfg.sink); control.notify.notify_one(); }
+                        for segment in segmenter.push(&chunk) {
+                            let mut enhanced = segment;
+                            enhancer.process(&mut enhanced);
+                            control.record_dropped(control.queue.push(enhanced), &cfg.sink);
+                            control.notify.notify_one();
+                        }
                         if last_level.is_none_or(|t| t.elapsed() >= Duration::from_millis(100)) { last_level = Some(Instant::now()); (cfg.sink)(PipelineEvent::Level(segmenter.last_rms())); }
                     }
                 }
@@ -313,8 +324,8 @@ async fn consume_segments(control: CaptureControl, finalized: Arc<AtomicBool>, c
     }
     worker.drain(&ctx, &finalized).await;
 }
-fn streaming_detected_language(ctx: &WorkerContext) -> Option<String> {
-    (ctx.cfg.source_lang != "auto").then(|| ctx.cfg.source_lang.clone())
+fn streaming_detected_language(ctx: &WorkerContext, stream: &(dyn crate::providers::StreamingStream + Send)) -> Option<String> {
+    if ctx.cfg.source_lang == "auto" { stream.detected_language() } else { Some(ctx.cfg.source_lang.clone()) }
 }
 fn throttle_ready_at() -> Instant { Instant::now().checked_sub(PARTIAL_THROTTLE).unwrap_or_else(Instant::now) }
 /// 流式 partial 的推测翻译：防抖 ~350ms 后异步翻译，不阻塞识别循环；`generation` 变化（新 partial / 端点 / 取消）
@@ -337,12 +348,15 @@ fn spawn_speculative_translation(ctx: &WorkerContext, generation: Arc<AtomicU64>
 }
 async fn consume_streaming(control: CaptureControl, finalized: Arc<AtomicBool>, ctx: WorkerContext, recognizer: Arc<dyn StreamingRecognizer>, capacity: usize, speaker_tracker: Option<SpeakerTracker>) {
     let worker = TranslatorWorker::spawn(&ctx, capacity, speaker_tracker);
-    let mut stream = match recognizer.create_stream() {
+    let glossary = ctx.cfg.shared.asr_prompt.read().unwrap().clone();
+    let stream_config = StreamConfig::from(ctx.cfg.shared.segmenter.read().unwrap().clone());
+    let mut stream = match recognizer.create_stream_with_config(glossary.as_deref(), &stream_config) {
         Ok(stream) => stream,
         Err(err) => { ctx.emit_error("识别", err.to_string()); worker.drain(&ctx, &finalized).await; return; }
     };
-    let (mut asr_state, mut pending, mut segment_samples) = (AsrSessionState::default(), Vec::<f32>::new(), Vec::<f32>::new());
-    let (mut segment_ts_ms, mut segment_active, mut interim_id) = (0i64, false, 0u64);
+    let (mut asr_state, mut pending) = (AsrSessionState::default(), Vec::<f32>::new());
+    let mut interim_id = 0u64;
+    let mut last_speech_at: Option<Instant> = None;
     let (mut last_spec_text, mut last_partial_at) = (String::new(), throttle_ready_at());
     let spec_generation = Arc::new(AtomicU64::new(0));
     'outer: loop {
@@ -351,31 +365,35 @@ async fn consume_streaming(control: CaptureControl, finalized: Arc<AtomicBool>, 
             pending.extend_from_slice(&chunk);
             while pending.len() >= STREAM_FEED_SAMPLES {
                 let feed: Vec<f32> = pending.drain(..STREAM_FEED_SAMPLES).collect();
-                if !segment_active { segment_active = true; segment_ts_ms = chrono::Utc::now().timestamp_millis(); }
-                segment_samples.extend_from_slice(&feed);
                 let _guard = ctx.phase_guard(PhaseKind::Asr);
                 if let Err(err) = stream.accept_samples(&feed) {
                     ctx.emit_error("识别", err.to_string());
                     let _ = stream.reset();
-                    pending.clear(); segment_samples.clear(); last_spec_text.clear();
+                    pending.clear(); last_spec_text.clear();
                     spec_generation.fetch_add(1, Ordering::SeqCst);
                     last_partial_at = throttle_ready_at();
-                    segment_active = false;
+                    last_speech_at = None;
                     break;
                 }
+                let threshold = ctx.cfg.shared.segmenter.read().unwrap().threshold;
+                if rms(&feed) >= threshold { last_speech_at = Some(Instant::now()); }
+                // 未自报端点等待的识别流：在增量解码前取样，避免把本次 partial 解码耗时计入延迟统计。
+                let rms_endpoint_wait_ms = last_speech_at.map(|t| t.elapsed().as_millis().min(u32::MAX as u128) as u32).unwrap_or(0);
                 match stream.partial() {
                     Ok(text) if !text.is_empty() && text != last_spec_text => {
                         last_spec_text = text.clone();
                         let token = spec_generation.fetch_add(1, Ordering::SeqCst) + 1;
-                        let duration_ms = (segment_samples.len() * 1000 / TARGET_SAMPLE_RATE as usize) as u32;
+                        let duration_ms = stream.segment_duration_ms();
+                        let ts_ms = chrono::Utc::now().timestamp_millis() - i64::from(duration_ms);
+                        let detected_lang = streaming_detected_language(&ctx, &*stream);
                         if ctx.cfg.shared.speculative.load(Ordering::SeqCst) && ctx.cfg.shared.translation_enabled.load(Ordering::SeqCst) {
-                            spawn_speculative_translation(&ctx, spec_generation.clone(), token, text.clone(), interim_id + 1, segment_ts_ms, streaming_detected_language(&ctx), duration_ms);
+                            spawn_speculative_translation(&ctx, spec_generation.clone(), token, text.clone(), interim_id + 1, ts_ms, detected_lang.clone(), duration_ms);
                         }
                         if last_partial_at.elapsed() >= PARTIAL_THROTTLE {
                             last_partial_at = Instant::now();
                             (ctx.cfg.sink)(PipelineEvent::Interim(InterimSubtitle {
-                                session_id: ctx.session_id, interim_id: interim_id + 1, ts_ms: segment_ts_ms, original: text,
-                                detected_lang: streaming_detected_language(&ctx), duration_ms, translated: None, target_lang: None,
+                                session_id: ctx.session_id, interim_id: interim_id + 1, ts_ms, original: text,
+                                detected_lang, duration_ms, translated: None, target_lang: None,
                             }));
                         }
                     }
@@ -387,17 +405,21 @@ async fn consume_streaming(control: CaptureControl, finalized: Arc<AtomicBool>, 
                     // 端点到达：作废所有在途推测翻译，避免过期 partial 译文在最终段之后出现。
                     spec_generation.fetch_add(1, Ordering::SeqCst);
                     last_spec_text.clear();
-                    let raw_text = match stream.finish_segment() { Ok(text) => text, Err(err) => { ctx.emit_error("识别", err.to_string()); String::new() } };
+                    last_speech_at = None;
+                    // 语言必须在收束（reset）前读取：reset 会清空流内的识别结果。
+                    let detected_lang = streaming_detected_language(&ctx, &*stream);
+                    // 端点等待：识别流自报尾随静音时长；否则取最后一个语音块到端点的等待。
+                    let endpoint_wait_ms = stream.endpoint_wait_ms().unwrap_or(rms_endpoint_wait_ms);
+                    let finished = match stream.finish_segment() { Ok(finished) => finished, Err(err) => { ctx.emit_error("识别", err.to_string()); FinishedSegment::default() } };
                     let finish_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-                    let duration_ms = (segment_samples.len() * 1000 / TARGET_SAMPLE_RATE as usize) as u32;
-                    // 流式识别的识别耗时 = 该段音频的增量解码时长 + 端点收尾解码耗时。
-                    let asr_ms = duration_ms.saturating_add(finish_ms).max(1);
-                    let samples = std::mem::take(&mut segment_samples);
-                    let ts_ms = segment_ts_ms;
-                    segment_active = false;
+                    // 段音频由识别流切分并返回，时长与时间戳据此计算，避免与流内分段不同步。
+                    let samples = finished.samples;
+                    let duration_ms = (samples.len() * 1000 / TARGET_SAMPLE_RATE as usize) as u32;
+                    let ts_ms = chrono::Utc::now().timestamp_millis() - i64::from(duration_ms);
+                    // 流式识别的识别耗时 = 流式增量解码计算耗时（不含等待端点）。
+                    let asr_ms = stream.take_decode_ms().max(finish_ms).max(1);
                     last_partial_at = throttle_ready_at();
-                    let detected_lang = streaming_detected_language(&ctx);
-                    let Some(text) = filter::filter_transcript(&raw_text, asr_state.last_accepted.as_deref()) else { continue; };
+                    let Some(text) = filter::filter_transcript(&finished.text, asr_state.last_accepted.as_deref()) else { continue; };
                     interim_id += 1;
                     asr_state.last_accepted = Some(text.clone());
                     {
@@ -408,7 +430,7 @@ async fn consume_streaming(control: CaptureControl, finalized: Arc<AtomicBool>, 
                         }));
                     }
                     if ctx.is_cancelled() { break 'outer; }
-                    if !worker.send(RecognizedSegment { interim_id, ts_ms, text, detected_lang, duration_ms, samples, started, asr_ms }).await { break 'outer; }
+                    if !worker.send(RecognizedSegment { interim_id, ts_ms, text, detected_lang, duration_ms, samples, started, asr_ms, endpoint_wait_ms }).await { break 'outer; }
                 }
             }
             continue;
@@ -519,6 +541,10 @@ impl PipelineService {
     pub async fn start(&self, settings: &Settings, resume: bool) -> AppResult<PipelineState> {
         if self.state.lock().unwrap().running { return Err(AppError::Validation("已有翻译会话正在运行".into())); }
         let asr = self.cached_asr(settings)?;
+        {
+            let asr = asr.clone();
+            tokio::task::spawn_blocking(move || asr.prepare()).await.map_err(|err| AppError::Io(format!("识别模型预加载任务异常终止：{err}")))??;
+        }
         let streaming = asr.streaming();
         let translator = self.cached_translator(settings)?;
         let mut source = (self.sources)(&settings.audio, &self.runtime_stats)?;
@@ -560,6 +586,7 @@ impl PipelineService {
         let cfg = Arc::new(WorkerConfig {
             asr, streaming, history: self.history.clone(), sink: self.sink.clone(), state: self.state.clone(), shared: shared.clone(),
             source_lang: settings.translation.source_language.clone(), persist, session_id, audio_writer, raw_recording, diarization: settings.asr.diarization.clone(),
+            noise_suppression: settings.audio.noise_suppression, auto_gain: settings.audio.auto_gain,
         });
         let pipeline = Arc::new(Pipeline::new(cfg.clone(), shared, self.runtime_stats.clone(), self.settings_translate_factory()));
         let (sources, audio, runtime) = (self.sources.clone(), settings.audio.clone(), self.runtime_stats.clone());
@@ -697,7 +724,9 @@ impl PipelineService {
         let duration_ms = (samples.len() as u64 * 1000 / TARGET_SAMPLE_RATE as u64).min(u32::MAX as u64) as u32;
         let base = AudioCaptureTestResult { text: String::new(), detected_language: None, rms: overall_rms, peak, threshold, voiced_ms, duration_ms };
         if samples.is_empty() || peak < 1e-5 { return Ok(base); }
-        let output = self.cached_asr(settings)?.transcribe(asr_input(settings, &samples, None)).await?;
+        let mut enhanced = samples;
+        AudioEnhancer::new(TARGET_SAMPLE_RATE, settings.audio.noise_suppression, settings.audio.auto_gain).process(&mut enhanced);
+        let output = self.cached_asr(settings)?.transcribe(asr_input(settings, &enhanced, None)).await?;
         Ok(AudioCaptureTestResult { text: output.text.trim().to_string(), detected_language: output.detected_language, ..base })
     }
     async fn translate_text(&self, settings: &Settings, text: String, context: Vec<String>) -> AppResult<TranslateOutput> {
@@ -803,7 +832,8 @@ impl PipelineService {
 /// 构造识别输入：按设置生成术语表/简体提示与语言代码。
 fn asr_prompt(settings: &Settings, previous: Option<&str>) -> Option<String> {
     let base = providers::asr_glossary_prompt(&settings.translation.glossary);
-    let simplified = matches!(settings.translation.source_language.as_str(), "zh-CN" | "auto");
+    // 仅明确源语言为简体中文时附加中文提示；auto 不附加，避免英文音频被提示词带偏成中文。
+    let simplified = settings.translation.source_language == "zh-CN";
     worker::compose_asr_prompt(base.as_deref(), simplified, previous)
 }
 fn asr_input(settings: &Settings, samples: &[f32], previous: Option<&str>) -> AsrInput {
@@ -822,9 +852,13 @@ mod tests {
         fn next_chunk(&mut self) -> AppResult<Option<Vec<f32>>> { if self.stopped.load(Ordering::SeqCst) { return Ok(None); } Ok(self.chunks.pop_front()) }
         fn stop(&mut self) { self.stopped.store(true, Ordering::SeqCst); }
     }
-    struct FakeAsr { text: String, detected: Option<String>, inputs: Mutex<Vec<AsrInput>> }
-    impl FakeAsr { fn new(text: &str, detected: Option<&str>) -> Arc<Self> { Arc::new(Self { text: text.into(), detected: detected.map(str::to_string), inputs: Mutex::new(Vec::new()) }) } }
-    #[async_trait] impl AsrProvider for FakeAsr { fn name(&self) -> &'static str { "fake_asr" } async fn transcribe(&self, input: AsrInput) -> AppResult<AsrOutput> { self.inputs.lock().unwrap().push(input); Ok(AsrOutput { text: self.text.clone(), detected_language: self.detected.clone() }) } }
+    struct FakeAsr { text: String, detected: Option<String>, inputs: Mutex<Vec<AsrInput>>, prepared: AtomicUsize }
+    impl FakeAsr { fn new(text: &str, detected: Option<&str>) -> Arc<Self> { Arc::new(Self { text: text.into(), detected: detected.map(str::to_string), inputs: Mutex::new(Vec::new()), prepared: AtomicUsize::new(0) }) } }
+    #[async_trait] impl AsrProvider for FakeAsr {
+        fn name(&self) -> &'static str { "fake_asr" }
+        fn prepare(&self) -> AppResult<()> { self.prepared.fetch_add(1, Ordering::SeqCst); Ok(()) }
+        async fn transcribe(&self, input: AsrInput) -> AppResult<AsrOutput> { self.inputs.lock().unwrap().push(input); Ok(AsrOutput { text: self.text.clone(), detected_language: self.detected.clone() }) }
+    }
     #[derive(Default)]
     struct FakeTranslator { calls: Mutex<Vec<TranslateRequest>>, fail: bool, fail_targets: Vec<String>, delay_ms: u64 }
     impl FakeTranslator {
@@ -839,13 +873,15 @@ mod tests {
             Ok(TranslateOutput { text: format!("{}:{}", req.target, req.text), detected_source: Some("en".into()), provider: Some("fake_translate".into()), tokens_in: None, tokens_out: None })
         }
     }
-    #[derive(Clone)] struct FakeStreamingAsr { script: Vec<(usize, &'static str)>, endpoint_at: usize, final_text: &'static str }
-    struct FakeStream { cfg: FakeStreamingAsr, accepted: usize }
-    impl StreamingRecognizer for FakeStreamingAsr { fn create_stream(&self) -> AppResult<Box<dyn crate::providers::StreamingStream + Send>> { Ok(Box::new(FakeStream { cfg: self.clone(), accepted: 0 })) } }
+    #[derive(Clone)] struct FakeStreamingAsr { script: Vec<(usize, &'static str)>, endpoint_at: usize, final_text: &'static str, decode_ms: u32, accept_delay_ms: u64 }
+    struct FakeStream { cfg: FakeStreamingAsr, accepted: usize, samples: Vec<f32>, decode_ms: u32 }
+    impl StreamingRecognizer for FakeStreamingAsr { fn create_stream(&self) -> AppResult<Box<dyn crate::providers::StreamingStream + Send>> { Ok(Box::new(FakeStream { cfg: self.clone(), accepted: 0, samples: Vec::new(), decode_ms: self.decode_ms })) } }
     impl crate::providers::StreamingStream for FakeStream {
-        fn accept_samples(&mut self, samples: &[f32]) -> AppResult<()> { self.accepted += samples.len(); Ok(()) } fn is_endpoint(&self) -> bool { self.accepted >= self.cfg.endpoint_at }
+        fn accept_samples(&mut self, samples: &[f32]) -> AppResult<()> { if self.cfg.accept_delay_ms > 0 { std::thread::sleep(Duration::from_millis(self.cfg.accept_delay_ms)); } self.accepted += samples.len(); self.samples.extend_from_slice(samples); Ok(()) } fn is_endpoint(&self) -> bool { self.accepted >= self.cfg.endpoint_at }
         fn partial(&mut self) -> AppResult<String> { Ok(self.cfg.script.iter().rev().find(|(t, _)| self.accepted >= *t).map(|(_, text)| text.to_string()).unwrap_or_default()) }
-        fn finish_segment(&mut self) -> AppResult<String> { self.accepted = 0; Ok(self.cfg.final_text.to_string()) } fn reset(&mut self) -> AppResult<()> { self.accepted = 0; Ok(()) }
+        fn finish_segment(&mut self) -> AppResult<FinishedSegment> { self.accepted = 0; Ok(FinishedSegment { text: self.cfg.final_text.to_string(), samples: std::mem::take(&mut self.samples) }) } fn reset(&mut self) -> AppResult<()> { self.accepted = 0; self.samples.clear(); Ok(()) }
+        fn take_decode_ms(&mut self) -> u32 { std::mem::take(&mut self.decode_ms) }
+        fn segment_duration_ms(&self) -> u32 { (self.samples.len() * 1000 / TARGET_SAMPLE_RATE as usize) as u32 }
     }
     #[async_trait] impl AsrProvider for FakeStreamingAsr {
         fn name(&self) -> &'static str { "fake_streaming" }
@@ -896,7 +932,7 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn pipeline_end_to_end_events_concurrency_and_warm_cache() {
         let asr = FakeAsr::new(" hello world ", Some("en")); let translator = Arc::new(FakeTranslator::default()); let h = harness_with(asr.clone(), translator.clone(), speech_chunks()); let settings = test_settings();
-        let started = h.service.start(&settings, false).await.unwrap(); assert!(started.running && started.session_id == Some(1));
+        let started = h.service.start(&settings, false).await.unwrap(); assert!(started.running && started.session_id == Some(1)); assert_eq!(asr.prepared.load(Ordering::SeqCst), 1);
         assert!(matches!(h.service.start(&settings, false).await.unwrap_err(), AppError::Validation(m) if m.contains("已有翻译会话")));
         assert!(!wait_idle(&h.service).await.running); h.service.stop().await.unwrap(); assert!(!h.service.stop().await.unwrap().running);
         let sessions = h.history.list_sessions().unwrap(); assert_eq!(sessions.len(), 1); assert!(sessions[0].ended_at.is_some()); let seg = h.history.session_segments(sessions[0].id).unwrap().remove(0);
@@ -931,6 +967,8 @@ mod tests {
         let h = harness_with(FakeAsr::new("hello world", Some("en")), FakeTranslator::failing(), speech_chunks()); run_once(&h, &test_settings()).await; let session = session_id_of(&h);
         assert_eq!(h.history.session_segments(session).unwrap()[0].translated, None); assert_eq!(h.history.failed_segments(session).unwrap().len(), 1);
         assert!(any_event(&h.events, |e| matches!(e, PipelineEvent::Error { phase, message } if phase == "翻译" && message.contains("translate failed"))));
+        let report = h.history.usage_report(1, 0.0, 0.0).unwrap();
+        assert_eq!((report.total_requests, report.total_failures), (1, 1)); assert!(report.providers.iter().all(|p| !p.provider.trim().is_empty()) && report.providers.iter().any(|p| p.provider == "fake_translate" && p.failures == 1));
         let translator = FakeTranslator::failing(); let h = harness_with(FakeAsr::new("hello world", Some("en")), translator.clone(), speech_chunks()); h.history.remember_translation("hello world", "zh-CN", "记忆译文").unwrap();
         let mut settings = test_settings(); settings.translation.memory_enabled = true; run_once(&h, &settings).await; assert_eq!(h.history.session_segments(session_id_of(&h)).unwrap()[0].translated.as_deref(), Some("记忆译文"));
         assert!(translator.calls.lock().unwrap().is_empty() && h.history.usage_report(7, 0.0, 0.0).unwrap().total_requests == 0);
@@ -962,14 +1000,74 @@ mod tests {
         assert!(!h.service.cancel_retranslate(session)); let service = h.service.clone(); let handle = tokio::spawn(async move { let updated = service.retranslate_segments(session, None, false, false, &test_settings()).await.unwrap(); (updated, service.cancel_retranslate(session)) });
         tokio::time::sleep(Duration::from_millis(30)).await; assert!(h.service.cancel_retranslate(session)); let (updated, still_active) = handle.await.unwrap(); assert!(updated < 6 && !still_active);
     }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn streaming_decode_ms_and_endpoint_wait_latency() {
+        let asr: Arc<dyn AsrProvider> = Arc::new(FakeStreamingAsr { script: vec![], endpoint_at: 6_400, final_text: "hello world", decode_ms: 42, accept_delay_ms: 50 });
+        let chunks = vec![tone(100), silence(100), silence(100), silence(100)];
+        let h = harness_with(asr, Arc::new(FakeTranslator::default()), chunks);
+        let mut settings = test_settings(); settings.audio.noise_suppression = false; settings.audio.auto_gain = false;
+        run_once(&h, &settings).await;
+        let seg = h.history.session_segments(session_id_of(&h)).unwrap().remove(0);
+        assert_eq!(seg.asr_ms, 42);
+        assert!(seg.duration_ms > seg.asr_ms);
+        assert!(seg.latency_ms >= 100, "latency {} 应包含尾随静音到端点的等待", seg.latency_ms);
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn streaming_passes_audio_segment_config_to_recognizer() {
+        struct ConfigCapture { seen: Arc<Mutex<Option<StreamConfig>>> }
+        struct ConfigStream { accepted: usize }
+        impl crate::providers::StreamingStream for ConfigStream {
+            fn accept_samples(&mut self, samples: &[f32]) -> AppResult<()> { self.accepted += samples.len(); Ok(()) }
+            fn partial(&mut self) -> AppResult<String> { Ok(String::new()) }
+            fn is_endpoint(&self) -> bool { self.accepted >= 3_200 }
+            fn finish_segment(&mut self) -> AppResult<FinishedSegment> { self.accepted = 0; Ok(FinishedSegment { text: "hello world".into(), samples: vec![0.0; 3_200] }) }
+            fn reset(&mut self) -> AppResult<()> { self.accepted = 0; Ok(()) }
+            fn detected_language(&self) -> Option<String> { Some("en".into()) }
+        }
+        impl StreamingRecognizer for ConfigCapture {
+            fn create_stream(&self) -> AppResult<Box<dyn crate::providers::StreamingStream + Send>> { panic!("管线应通过带分段配置的入口创建流") }
+            fn create_stream_with_config(&self, _glossary: Option<&str>, config: &StreamConfig) -> AppResult<Box<dyn crate::providers::StreamingStream + Send>> {
+                *self.seen.lock().unwrap() = Some(config.clone());
+                Ok(Box::new(ConfigStream { accepted: 0 }))
+            }
+        }
+        #[async_trait] impl AsrProvider for ConfigCapture {
+            fn name(&self) -> &'static str { "config_capture" }
+            async fn transcribe(&self, _: AsrInput) -> AppResult<AsrOutput> { Ok(AsrOutput { text: "hello world".into(), detected_language: Some("en".into()) }) }
+            fn streaming(&self) -> Option<Arc<dyn StreamingRecognizer>> { Some(Arc::new(ConfigCapture { seen: self.seen.clone() })) }
+        }
+        let seen = Arc::new(Mutex::new(None));
+        let h = harness_with(Arc::new(ConfigCapture { seen: seen.clone() }), Arc::new(FakeTranslator::default()), vec![tone(100); 3]);
+        let mut settings = test_settings();
+        settings.audio.silence_ms = 700; settings.audio.max_segment_ms = 4_000; settings.audio.threshold = 0.02;
+        run_once(&h, &settings).await;
+        assert_eq!(*seen.lock().unwrap(), Some(StreamConfig { silence_ms: 700, max_segment_ms: 4_000, threshold: 0.02 }));
+        let seg = h.history.session_segments(session_id_of(&h)).unwrap().remove(0);
+        assert_eq!((seg.original.as_str(), seg.detected_lang.as_deref()), ("hello world", Some("en")));
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn prepare_failure_aborts_before_source_and_session() {
+        struct FailingPrepareAsr;
+        #[async_trait] impl AsrProvider for FailingPrepareAsr {
+            fn name(&self) -> &'static str { "failing_prepare" }
+            fn prepare(&self) -> AppResult<()> { Err(AppError::Provider { provider: "failing_prepare".into(), message: "prepare failed".into(), retryable: false }) }
+            async fn transcribe(&self, _: AsrInput) -> AppResult<AsrOutput> { Err(AppError::Provider { provider: "failing_prepare".into(), message: "unreachable".into(), retryable: false }) }
+        }
+        let source_calls = Arc::new(AtomicUsize::new(0));
+        let calls = source_calls.clone();
+        let sources: SourceFactory = Arc::new(move |_, _| { calls.fetch_add(1, Ordering::SeqCst); Ok(Box::new(FakeSource { chunks: VecDeque::new(), stopped: Arc::new(AtomicBool::new(false)) }) as Box<dyn AudioSource + Send>) });
+        let h = harness_full(Arc::new(FailingPrepareAsr), Arc::new(FakeTranslator::default()), sources, Arc::new(Mutex::new(Vec::new())));
+        let err = h.service.start(&test_settings(), false).await.unwrap_err();
+        assert!(matches!(err, AppError::Provider { message, .. } if message.contains("prepare failed")));
+        assert_eq!(source_calls.load(Ordering::SeqCst), 0);
+        assert!(h.history.list_sessions().unwrap().is_empty());
+        assert!(!h.service.state().running);
+    }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn speculative_translation_and_stale_discard() {
-        let translator = Arc::new(FakeTranslator::default()); let asr: Arc<dyn AsrProvider> = Arc::new(FakeStreamingAsr { script: vec![(1600, "hel"), (3200, "hello"), (4800, "hello world")], endpoint_at: 12_800, final_text: "hello world" });
+        let translator = Arc::new(FakeTranslator::default()); let asr: Arc<dyn AsrProvider> = Arc::new(FakeStreamingAsr { script: vec![(1600, "hel"), (3200, "hello"), (4800, "hello world")], endpoint_at: 12_800, final_text: "hello world", decode_ms: 0, accept_delay_ms: 0 });
         let events = Arc::new(Mutex::new(Vec::new())); let events_for_source = events.clone(); let sources: SourceFactory = Arc::new(move |_, _| Ok(Box::new(GatedSource { chunks: vec![tone(100); 8].into(), sent: 0, events: events_for_source.clone() }) as Box<dyn AudioSource + Send>));
         let h = harness_full(asr, translator.clone(), sources, events); let mut settings = test_settings(); settings.translation.speculative_translation = true; run_once(&h, &settings).await;
         let partial = h.events.lock().unwrap().iter().find_map(|e| match e { PipelineEvent::Interim(i) if i.translated.is_some() => Some(i.clone()), _ => None }).expect("应发出带推测译文的 interim 事件"); let final_seg = subtitles(&h.events).into_iter().next().expect("最终字幕段");
         assert_eq!((partial.original.as_str(), partial.translated.as_deref(), partial.target_lang.as_deref(), partial.interim_id), ("hello world", Some("zh-CN:hello world"), Some("zh-CN"), final_seg.id as u64)); assert_eq!((final_seg.original.as_str(), final_seg.translated.as_deref()), ("hello world", Some("zh-CN:hello world")));
         assert_eq!((translator.calls.lock().unwrap().len(), h.history.usage_report(1, 0.0, 0.0).unwrap().total_requests), (2, 1));
-        let translator = Arc::new(FakeTranslator::default()); let asr: Arc<dyn AsrProvider> = Arc::new(FakeStreamingAsr { script: vec![(1600, "hel"), (3200, "hello"), (4800, "hello world")], endpoint_at: 4_800, final_text: "hello world" }); let h = harness_with(asr, translator.clone(), vec![tone(100); 3]);
+        let translator = Arc::new(FakeTranslator::default()); let asr: Arc<dyn AsrProvider> = Arc::new(FakeStreamingAsr { script: vec![(1600, "hel"), (3200, "hello"), (4800, "hello world")], endpoint_at: 4_800, final_text: "hello world", decode_ms: 0, accept_delay_ms: 0 }); let h = harness_with(asr, translator.clone(), vec![tone(100); 3]);
         h.service.start(&settings, false).await.unwrap(); wait_idle(&h.service).await; tokio::time::sleep(Duration::from_millis(500)).await; h.service.stop().await.unwrap();
         assert!(!any_event(&h.events, |e| matches!(e, PipelineEvent::Interim(i) if i.translated.is_some()))); assert_eq!(translator.calls.lock().unwrap().len(), 1);
     }
@@ -996,5 +1094,182 @@ mod tests {
         { let events = progress.lock().unwrap(); assert!(events.iter().any(|e| e.stage == "decode") && events.iter().any(|e| e.stage == "done" && e.finished)); }
         let broken = dir.path().join("broken.mp3"); std::fs::write(&broken, b"not audio").unwrap(); let h = harness_with(FakeAsr::new("unused", Some("en")), Arc::new(FakeTranslator::default()), Vec::new()); let session = h.history.create_session("auto", "zh-CN").unwrap();
         let err = h.service.import_media("task-2".into(), session, broken, test_settings(), Arc::new(AtomicBool::new(false)), Arc::new(|_| {})).await.unwrap_err(); assert_eq!(err.code(), "media.decode_failed"); assert!(h.history.list_sessions().unwrap().iter().all(|s| s.id != session));
+    }
+
+    struct SlowSource { stop: Arc<AtomicBool> }
+    impl AudioSource for SlowSource {
+        fn next_chunk(&mut self) -> AppResult<Option<Vec<f32>>> { if self.stop.load(Ordering::SeqCst) { return Ok(None); } std::thread::sleep(Duration::from_millis(2)); Ok(Some(silence(10))) }
+        fn stop(&mut self) { self.stop.store(true, Ordering::SeqCst); }
+    }
+    struct ErrorSource { first: bool }
+    impl AudioSource for ErrorSource {
+        fn next_chunk(&mut self) -> AppResult<Option<Vec<f32>>> { if self.first { self.first = false; Ok(Some(tone(100))) } else { Err(AppError::Audio("capture failed".into())) } }
+        fn stop(&mut self) {}
+    }
+    fn failing_factories(h: &mut Harness) {
+        let (asr, tr) = (h.builds.0.clone(), h.builds.1.clone());
+        h.service = Arc::new(PipelineService::new(h.history.clone(), Arc::new(|_| {}), ProviderFactory {
+            asr: Arc::new(move |_, _| { asr.fetch_add(1, Ordering::SeqCst); Err(AppError::Provider { provider: "asr".into(), message: "asr unavailable".into(), retryable: false }) }),
+            translate: Arc::new(move |_, _, _, _| { tr.fetch_add(1, Ordering::SeqCst); Err(AppError::Provider { provider: "translate".into(), message: "translate unavailable".into(), retryable: false }) }),
+        }, Arc::new(|_, _| Ok(Box::new(FakeSource { chunks: VecDeque::new(), stopped: Arc::new(AtomicBool::new(false)) }) as Box<dyn AudioSource + Send>)), Arc::new(TranslationCache::new(4)), h.runtime.clone()).with_audio_dir(h.audio_dir.clone()));
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn service_errors_resume_and_audio_dir_failure() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut h = harness_full(FakeAsr::new("unused", None), Arc::new(FakeTranslator::default()), Arc::new(|_, _| Err(AppError::Audio("no source".into()))), events.clone());
+        let settings = test_settings();
+        assert!(matches!(h.service.start(&settings, false).await.unwrap_err(), AppError::Audio(_)));
+        assert_eq!(h.service.test_asr(&settings).await.unwrap().text, "unused");
+        assert_eq!(h.service.test_translation(&settings, "hi").await.unwrap().text, "zh-CN:hi");
+        assert!(h.service.pause().await.unwrap().phase == PipelinePhase::Idle);
+        assert!(h.service.resume().await.unwrap().phase == PipelinePhase::Idle);
+        assert!(!h.service.state().running);
+        h.service.apply_settings(&settings).unwrap();
+        failing_factories(&mut h);
+        assert!(h.service.test_asr(&settings).await.is_err());
+        assert!(h.service.test_translation(&settings, "hi").await.is_err());
+        assert!(h.service.start(&settings, false).await.is_err());
+        // resume 恢复已有未结束会话
+        let h = harness_with(FakeAsr::new("hello world", Some("en")), Arc::new(FakeTranslator::default()), speech_chunks());
+        let open = h.history.create_session("en", "zh-CN").unwrap();
+        let started = h.service.start(&test_settings(), true).await.unwrap();
+        assert_eq!(started.session_id, Some(open));
+        wait_idle(&h.service).await; h.service.stop().await.unwrap();
+        // 音频目录不可创建时仍能启动
+        let mut h = harness_with(FakeAsr::new("hello world", Some("en")), Arc::new(FakeTranslator::default()), speech_chunks());
+        let bad_dir = h._dir.path().join("not-a-dir"); std::fs::write(&bad_dir, b"x").unwrap();
+        let service = PipelineService::new(h.history.clone(), Arc::new(|_| {}), ProviderFactory { asr: { let a = FakeAsr::new("hello world", Some("en")); Arc::new(move |_, _| Ok(a.clone())) }, translate: { let t = Arc::new(FakeTranslator::default()); Arc::new(move |_, _, _, _| Ok(t.clone() as Arc<dyn TranslateProvider>)) } }, Arc::new(|_, _| Ok(Box::new(FakeSource { chunks: speech_chunks().into(), stopped: Arc::new(AtomicBool::new(false)) }) as Box<dyn AudioSource + Send>)), Arc::new(TranslationCache::new(4)), h.runtime.clone()).with_audio_dir(bad_dir);
+        let mut settings = test_settings(); settings.history.keep_audio = true;
+        service.start(&settings, false).await.unwrap(); wait_idle(&service).await; service.stop().await.unwrap();
+        h.service = Arc::new(service);
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn pause_resume_apply_settings_and_resume_failure() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_source = calls.clone();
+        let sources: SourceFactory = Arc::new(move |_, _| {
+            if calls_for_source.fetch_add(1, Ordering::SeqCst) > 0 { return Err(AppError::Audio("reopen failed".into())); }
+            Ok(Box::new(SlowSource { stop: Arc::new(AtomicBool::new(false)) }) as Box<dyn AudioSource + Send>)
+        });
+        let h = harness_full(FakeAsr::new("unused", None), Arc::new(FakeTranslator::default()), sources, Arc::new(Mutex::new(Vec::new())));
+        let settings = test_settings();
+        h.service.start(&settings, false).await.unwrap();
+        assert_eq!(h.service.state().phase, PipelinePhase::Listening);
+        let paused = h.service.pause().await.unwrap();
+        assert_eq!(paused.phase, PipelinePhase::Paused);
+        assert_eq!(h.service.pause().await.unwrap().phase, PipelinePhase::Paused);
+        let mut changed = settings.clone(); changed.translation.target_language = "ja".into();
+        h.service.apply_settings(&changed).unwrap();
+        let failed = h.service.resume().await;
+        assert!(matches!(failed, Err(AppError::Audio(_))));
+        assert_eq!(h.service.state().phase, PipelinePhase::Paused);
+        assert!(h.service.resume().await.is_err());
+        h.service.stop().await.unwrap();
+        assert!(!h.service.state().running);
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn audio_capture_test_variants() {
+        let silent: SourceFactory = Arc::new(|_, _| Ok(Box::new(FakeSource { chunks: vec![silence(200)].into(), stopped: Arc::new(AtomicBool::new(false)) }) as Box<dyn AudioSource + Send>));
+        let h = harness_full(FakeAsr::new("should not run", None), Arc::new(FakeTranslator::default()), silent, Arc::new(Mutex::new(Vec::new())));
+        let result = h.service.test_audio_capture(&test_settings()).await.unwrap();
+        assert_eq!((result.text.as_str(), result.detected_language.clone(), result.voiced_ms), ("", None, 0));
+        assert!(result.duration_ms > 0 && result.peak < 1e-5);
+        let loud: SourceFactory = Arc::new(|_, _| Ok(Box::new(FakeSource { chunks: vec![tone(200)].into(), stopped: Arc::new(AtomicBool::new(false)) }) as Box<dyn AudioSource + Send>));
+        let h = harness_full(FakeAsr::new(" 你好 ", Some("zh")), Arc::new(FakeTranslator::default()), loud, Arc::new(Mutex::new(Vec::new())));
+        let result = h.service.test_audio_capture(&test_settings()).await.unwrap();
+        assert_eq!((result.text.as_str(), result.detected_language.as_deref(), result.peak > 0.0, result.voiced_ms > 0), ("你好", Some("zh"), true, true));
+        let empty: SourceFactory = Arc::new(|_, _| Ok(Box::new(FakeSource { chunks: VecDeque::new(), stopped: Arc::new(AtomicBool::new(false)) }) as Box<dyn AudioSource + Send>));
+        let h = harness_full(FakeAsr::new("x", None), Arc::new(FakeTranslator::default()), empty, Arc::new(Mutex::new(Vec::new())));
+        let result = h.service.test_audio_capture(&test_settings()).await.unwrap();
+        assert_eq!((result.duration_ms, result.text.as_str()), (0, ""));
+        let error: SourceFactory = Arc::new(|_, _| Ok(Box::new(ErrorSource { first: true }) as Box<dyn AudioSource + Send>));
+        let h = harness_full(FakeAsr::new("x", None), Arc::new(FakeTranslator::default()), error, Arc::new(Mutex::new(Vec::new())));
+        assert!(matches!(h.service.test_audio_capture(&test_settings()).await.unwrap_err(), AppError::Audio(_)));
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn retranslate_edge_cases_and_empty_originals() {
+        let translator = Arc::new(FakeTranslator::default());
+        let h = harness_with(FakeAsr::new("unused", None), translator.clone(), Vec::new());
+        let session = h.history.create_session("en", "zh-CN").unwrap();
+        let other = h.history.create_session("en", "zh-CN").unwrap();
+        let other_seg = add_seg(&h, other, 1_000, "other", None, None, false);
+        let empty_original = h.history.add_segment(session, NewSegment { ts_ms: 1_000, original: "   ", translated: None, translated_secondary: None, detected_lang: None, target_lang: None, speaker: None, duration_ms: 100, latency_ms: 0, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
+        let normal = add_seg(&h, session, 2_000, "hello", None, None, false);
+        let mut settings = test_settings();
+        assert!(matches!(h.service.retranslate_segment(9999, &settings).await.unwrap_err(), AppError::NotFound(_)));
+        settings.translation.enabled = false;
+        assert!(matches!(h.service.retranslate_segment(normal, &settings).await.unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(h.service.retranslate_segments(session, Some(vec![normal]), false, false, &settings).await.unwrap_err(), AppError::Validation(_)));
+        settings.translation.enabled = true;
+        let updated = h.service.retranslate_segments(session, Some(vec![other_seg, 9999, empty_original, normal]), false, false, &settings).await.unwrap();
+        assert_eq!(updated, 1);
+        assert_eq!(h.history.segment(normal).unwrap().translated.as_deref(), Some("zh-CN:hello"));
+        assert!(h.history.segment(empty_original).unwrap().translated.is_none());
+        assert!(h.history.segment(other_seg).unwrap().translated.is_none());
+        assert!(any_event(&h.events, |e| matches!(e, PipelineEvent::RetranslateProgress { total: 2, .. })));
+        // 翻译失败时记录日志并返回 0
+        let failing = harness_with(FakeAsr::new("unused", None), FakeTranslator::failing(), Vec::new());
+        let session = failing.history.create_session("en", "zh-CN").unwrap();
+        let seg = add_seg(&failing, session, 1_000, "hello", None, None, false);
+        assert_eq!(failing.service.retranslate_segments(session, Some(vec![seg]), false, false, &test_settings()).await.unwrap(), 0);
+        assert!(matches!(failing.service.retranslate_segment(seg, &test_settings()).await.unwrap_err(), AppError::Provider { .. }));
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn import_media_failure_paths_and_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let write_wav = |name: &str, samples: &[f32]| {
+            let path = dir.path().join(name);
+            let mut writer = hound::WavWriter::create(&path, hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int }).unwrap();
+            for sample in samples { writer.write_sample((sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).unwrap(); }
+            writer.finalize().unwrap(); path
+        };
+        let speech = write_wav("speech.wav", &[silence(100), tone(400), silence(500), tone(300), silence(400)].concat());
+        let settings = test_settings();
+        // 静音回退为等长切分：仍能识别
+        let silent = write_wav("silent.wav", &silence(1200));
+        let h = harness_with(FakeAsr::new("hello world", Some("en")), Arc::new(FakeTranslator::default()), Vec::new());
+        let session = h.history.create_session("auto", "zh-CN").unwrap();
+        let inserted = h.service.import_media("t1".into(), session, silent, settings.clone(), Arc::new(AtomicBool::new(false)), Arc::new(|_| {})).await.unwrap();
+        assert_eq!(inserted, 1);
+        // 翻译关闭：保留 translation_skipped
+        let h = harness_with(FakeAsr::new("hello world", Some("en")), Arc::new(FakeTranslator::default()), Vec::new());
+        let session = h.history.create_session("auto", "zh-CN").unwrap();
+        let mut disabled = settings.clone(); disabled.translation.enabled = false;
+        let inserted = h.service.import_media("t2".into(), session, speech.clone(), disabled, Arc::new(AtomicBool::new(false)), Arc::new(|_| {})).await.unwrap();
+        assert!(inserted >= 1);
+        assert!(h.history.session_segments(session).unwrap().iter().all(|s| s.translation_skipped && s.translated.is_none()));
+        // 翻译失败：写入未翻译段
+        let h = harness_with(FakeAsr::new("hello world", Some("en")), FakeTranslator::failing(), Vec::new());
+        let session = h.history.create_session("auto", "zh-CN").unwrap();
+        let inserted = h.service.import_media("t3".into(), session, speech.clone(), settings.clone(), Arc::new(AtomicBool::new(false)), Arc::new(|_| {})).await.unwrap();
+        assert!(inserted >= 1);
+        assert!(h.history.session_segments(session).unwrap().iter().all(|s| s.translated.is_none() && s.translation_skipped));
+        // 识别失败：返回错误并删除会话
+        struct FailingAsr;
+        #[async_trait] impl AsrProvider for FailingAsr { fn name(&self) -> &'static str { "failing" } async fn transcribe(&self, _: AsrInput) -> AppResult<AsrOutput> { Err(AppError::Provider { provider: "failing".into(), message: "asr failed".into(), retryable: false }) } }
+        let h = harness_with(Arc::new(FailingAsr), Arc::new(FakeTranslator::default()), Vec::new());
+        let session = h.history.create_session("auto", "zh-CN").unwrap();
+        let err = h.service.import_media("t4".into(), session, speech.clone(), settings.clone(), Arc::new(AtomicBool::new(false)), Arc::new(|_| {})).await.unwrap_err();
+        assert_eq!(err.code(), "provider");
+        assert!(h.history.list_sessions().unwrap().iter().all(|s| s.id != session));
+        // 空识别文本
+        let h = harness_with(FakeAsr::new("   ", Some("en")), Arc::new(FakeTranslator::default()), Vec::new());
+        let session = h.history.create_session("auto", "zh-CN").unwrap();
+        let err = h.service.import_media("t5".into(), session, speech.clone(), settings.clone(), Arc::new(AtomicBool::new(false)), Arc::new(|_| {})).await.unwrap_err();
+        assert_eq!(err.code(), "media.decode_failed");
+        // 取消：回调在 translate 阶段置位取消标记，保留已识别段
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_in_cb = cancel.clone();
+        let h = harness_with(FakeAsr::new("hello world", Some("en")), Arc::new(FakeTranslator::default()), Vec::new());
+        let session = h.history.create_session("auto", "zh-CN").unwrap();
+        let inserted = h.service.import_media("t6".into(), session, speech.clone(), settings.clone(), cancel.clone(), Arc::new(move |p| { if p.stage == "translate" { cancel_in_cb.store(true, Ordering::SeqCst); } })).await.unwrap();
+        assert!(inserted >= 1);
+        assert!(!h.history.session_segments(session).unwrap().is_empty());
+        // 写库失败（会话不存在）
+        let h = harness_with(FakeAsr::new("hello world", Some("en")), Arc::new(FakeTranslator::default()), Vec::new());
+        let err = h.service.import_media("t7".into(), 9999, speech.clone(), settings.clone(), Arc::new(AtomicBool::new(false)), Arc::new(|_| {})).await.unwrap_err();
+        assert!(matches!(err, AppError::Storage(_)));
+        // 提供方构建失败
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut h = harness_full(FakeAsr::new("hello world", Some("en")), Arc::new(FakeTranslator::default()), Arc::new(|_, _| Ok(Box::new(FakeSource { chunks: VecDeque::new(), stopped: Arc::new(AtomicBool::new(false)) }) as Box<dyn AudioSource + Send>)), events);
+        failing_factories(&mut h);
+        let session = h.history.create_session("auto", "zh-CN").unwrap();
+        let err = h.service.import_media("t8".into(), session, speech.clone(), settings.clone(), Arc::new(AtomicBool::new(false)), Arc::new(|_| {})).await.unwrap_err();
+        assert_eq!(err.code(), "provider");
     }
 }
