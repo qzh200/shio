@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0f9e8a?style=flat-square" alt="MIT license" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-red?style=flat-square" alt="License: MITNC-1.1" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0f2942?style=flat-square" alt="Platform: Windows 10/11" />
   <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2021" />
@@ -210,7 +210,9 @@ Pushing a `v*` tag (or manually running the workflow) validates versions, runs f
 
 ## License
 
-[MIT](LICENSE) © 2026 qzh200
+[MITNC-1.1 (MIT + No Capture)](LICENSE) © 2026 qzh200
+
+MITNC-1.1 is a **source-available** license (not OSI open source): it grants MIT-style rights — use, copy, modify, merge, publish, distribute, sublicense, and sell — to everyone except *Excluded Parties*, AI labs that train on public knowledge and then restrict public research or gate frontier models asymmetrically. Commercial use, forks, and resale are free for everyone else. See the [upstream license](https://github.com/the-shop/mitnc) for details.
 
 ## Acknowledgements
 

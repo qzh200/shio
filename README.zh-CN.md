@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0f9e8a?style=flat-square" alt="MIT 协议" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-red?style=flat-square" alt="许可证：MITNC-1.1" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0f2942?style=flat-square" alt="平台：Windows 10/11" />
   <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2021" />
@@ -208,9 +208,11 @@ docs/                        发布指南与 README 图片资源
 - 仓库不内置代码签名证书；未配置签名时发布产物为未签名版本。
 - 发布工作流仅产出 Windows NSIS 安装包。
 
-## 开源协议
+## 许可证
 
-[MIT](LICENSE) © 2026 qzh200
+[MITNC-1.1（MIT + No Capture）](LICENSE) © 2026 qzh200
+
+MITNC-1.1 是**源码可用（source-available）**许可证，并非 OSI 开源协议：除“被排除方”外，授予与 MIT 相同的权利——使用、复制、修改、合并、发布、分发、再许可与销售。“被排除方”指在公开数据上训练通用模型、却限制公开研究或以不对等方式封闭前沿模型的 AI 实验室；商业使用、分支与转售对其他人完全自由。详见[上游许可证](https://github.com/the-shop/mitnc)。
 
 ## 致谢
 
