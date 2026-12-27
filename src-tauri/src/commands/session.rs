@@ -195,7 +195,7 @@ mod tests {
         settings.audio.source = crate::domain::settings::AudioSourceKind::Process;
         settings.audio.process_names = vec!["definitely-not-running-shio-test.exe".into()];
         settings.asr.provider = crate::domain::settings::AsrProviderKind::Sherpa;
-        settings.asr.sherpa.model_dir = "Z:/missing-shio-sense-voice".into();
+        settings.asr.sherpa.model_dir = "Z:/missing-shio-x-asr".into();
         settings.translation.provider = crate::domain::settings::TranslationProviderKind::Custom;
         settings.translation.custom.url = "http://127.0.0.1:1/translate".into();
         st.update_settings(|_| Ok(settings.clone())).unwrap();

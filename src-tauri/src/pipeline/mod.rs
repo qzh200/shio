@@ -494,7 +494,7 @@ fn finalize_session(cfg: &WorkerConfig, session_id: i64, finalized: &AtomicBool)
     };
     (cfg.sink)(PipelineEvent::State(ended));
 }
-pub type AsrFactory = Arc<dyn Fn(&AsrSettings, &ProxySettings) -> AppResult<Arc<dyn AsrProvider>> + Send + Sync>;
+pub type AsrFactory = Arc<dyn Fn(&AsrSettings, &AudioSettings, &ProxySettings) -> AppResult<Arc<dyn AsrProvider>> + Send + Sync>;
 pub type TranslateFactory = Arc<dyn Fn(&TranslationSettings, &ProxySettings, &Arc<TranslationCache>) -> AppResult<Arc<dyn TranslateProvider>> + Send + Sync>;
 pub struct ProviderFactory { pub asr: AsrFactory, pub translate: TranslateFactory }
 impl ProviderFactory {
@@ -520,7 +520,7 @@ fn asr_fingerprint(settings: &Settings) -> String {
             format!("whisper_local|{}|{size}|{mtime}|{}|{}", settings.asr.local.model_path, settings.asr.local.use_gpu, settings.asr.local.num_threads)
         }
         AsrProviderKind::OpenAi => format!("openai|{}|{}|{}|{proxy}", settings.asr.openai.base_url, settings.asr.openai.model, hash_text(&settings.asr.openai.api_key)),
-        AsrProviderKind::Sherpa => format!("sherpa|{}|{}", settings.asr.sherpa.model_dir, settings.asr.sherpa.num_threads),
+        AsrProviderKind::Sherpa => format!("sherpa|{}|{}|{}|{}", settings.asr.sherpa.model_dir, settings.asr.sherpa.num_threads, settings.audio.silence_ms, settings.audio.max_segment_ms),
     }
 }
 /// 翻译器构建指纹：翻译设置与代理的 JSON 哈希（包含服务商/凭据/目标语言变化）。
@@ -591,7 +591,7 @@ impl PipelineService {
         self.asr_for(settings, asr_fingerprint(settings))
     }
     fn asr_for(&self, settings: &Settings, key: String) -> AppResult<Arc<dyn AsrProvider>> {
-        cached_from(&self.asr_cache, key, || (self.providers.asr)(&settings.asr, &settings.proxy))
+        cached_from(&self.asr_cache, key, || (self.providers.asr)(&settings.asr, &settings.audio, &settings.proxy))
     }
     fn cached_translator(&self, settings: &Settings) -> AppResult<Arc<dyn TranslateProvider>> {
         self.translator_for(&settings.translation, &settings.proxy)
@@ -1056,7 +1056,7 @@ mod tests {
         let sink: EventSink = { let events = events.clone(); Arc::new(move |e| events.lock().unwrap().push(e)) };
         let builds = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let providers = ProviderFactory {
-            asr: { let (b, a) = (builds.0.clone(), asr); Arc::new(move |_, _| { b.fetch_add(1, Ordering::SeqCst); Ok(a.clone()) }) },
+            asr: { let (b, a) = (builds.0.clone(), asr); Arc::new(move |_, _, _| { b.fetch_add(1, Ordering::SeqCst); Ok(a.clone()) }) },
             translate: { let (b, t) = (builds.1.clone(), translator); Arc::new(move |_, _, _| { b.fetch_add(1, Ordering::SeqCst); Ok(t.clone() as Arc<dyn TranslateProvider>) }) },
         };
         let service = Arc::new(PipelineService::new(history.clone(), sink, providers, sources, Arc::new(TranslationCache::new(16))).with_audio_dir(audio_dir.clone()));
@@ -1401,7 +1401,7 @@ mod tests {
     fn failing_factories(h: &mut Harness) {
         let (asr, tr) = (h.builds.0.clone(), h.builds.1.clone());
         h.service = Arc::new(PipelineService::new(h.history.clone(), Arc::new(|_| {}), ProviderFactory {
-            asr: Arc::new(move |_, _| { asr.fetch_add(1, Ordering::SeqCst); Err(AppError::Provider { provider: "asr".into(), message: "asr unavailable".into(), retryable: false }) }),
+            asr: Arc::new(move |_, _, _| { asr.fetch_add(1, Ordering::SeqCst); Err(AppError::Provider { provider: "asr".into(), message: "asr unavailable".into(), retryable: false }) }),
             translate: Arc::new(move |_, _, _| { tr.fetch_add(1, Ordering::SeqCst); Err(AppError::Provider { provider: "translate".into(), message: "translate unavailable".into(), retryable: false }) }),
         }, Arc::new(|_| Ok(Box::new(FakeSource { chunks: VecDeque::new(), stopped: Arc::new(AtomicBool::new(false)) }) as Box<dyn AudioSource + Send>)), Arc::new(TranslationCache::new(4))).with_audio_dir(h.audio_dir.clone()));
     }
@@ -1429,7 +1429,7 @@ mod tests {
         // 音频目录不可创建时仍能启动
         let mut h = harness_with(FakeAsr::new("hello world", Some("en")), Arc::new(FakeTranslator::default()), speech_chunks());
         let bad_dir = h._dir.path().join("not-a-dir"); std::fs::write(&bad_dir, b"x").unwrap();
-        let service = PipelineService::new(h.history.clone(), Arc::new(|_| {}), ProviderFactory { asr: { let a = FakeAsr::new("hello world", Some("en")); Arc::new(move |_, _| Ok(a.clone())) }, translate: { let t = Arc::new(FakeTranslator::default()); Arc::new(move |_, _, _| Ok(t.clone() as Arc<dyn TranslateProvider>)) } }, Arc::new(|_| Ok(Box::new(FakeSource { chunks: speech_chunks().into(), stopped: Arc::new(AtomicBool::new(false)) }) as Box<dyn AudioSource + Send>)), Arc::new(TranslationCache::new(4))).with_audio_dir(bad_dir);
+        let service = PipelineService::new(h.history.clone(), Arc::new(|_| {}), ProviderFactory { asr: { let a = FakeAsr::new("hello world", Some("en")); Arc::new(move |_, _, _| Ok(a.clone())) }, translate: { let t = Arc::new(FakeTranslator::default()); Arc::new(move |_, _, _| Ok(t.clone() as Arc<dyn TranslateProvider>)) } }, Arc::new(|_| Ok(Box::new(FakeSource { chunks: speech_chunks().into(), stopped: Arc::new(AtomicBool::new(false)) }) as Box<dyn AudioSource + Send>)), Arc::new(TranslationCache::new(4))).with_audio_dir(bad_dir);
         let mut settings = test_settings(); settings.history.keep_audio = true;
         service.start(&settings, false, None).await.unwrap(); wait_idle(&service).await; service.stop().await.unwrap();
         h.service = Arc::new(service);

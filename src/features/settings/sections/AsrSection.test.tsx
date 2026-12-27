@@ -21,8 +21,8 @@ vi.mock("sonner", () => ({ toast: toastMock }));
 const BASE_SETTINGS = makeSettings();
 const SECRET_STATUS: SecretStatus = { asrOpenai: false, translationDeepl: false, translationLlm: false, translationCustom: false, keyringAvailable: true };
 const WHISPER_TURBO: SpeechModelStatus = { id: "large-v3-turbo", kind: "whisper", label: "Large v3 Turbo · 高精度 · 547 MB", dir: "/models", downloaded: true, sizeBytes: 547_000_000, active: false };
-const SENSE_VOICE: SpeechModelStatus = { id: "sense-voice", kind: "sherpa_offline", label: "SenseVoice 实时（中英日韩粤）· 推荐 · 228 MB", dir: "/models/sherpa/sense-voice", downloaded: true, sizeBytes: 228_000_000, active: false };
-const ALL_MODELS: SpeechModelStatus[] = [WHISPER_TURBO, SENSE_VOICE];
+const X_ASR: SpeechModelStatus = { id: "x-asr-480ms", kind: "sherpa", label: "X-ASR 实时（中英，带标点）· 推荐 · 162 MB", dir: "/models/sherpa/x-asr-480ms", downloaded: true, sizeBytes: 162_000_000, active: false };
+const ALL_MODELS: SpeechModelStatus[] = [WHISPER_TURBO, X_ASR];
 
 function asrSettings(asr: Partial<AsrSettings> = {}, extra: Partial<Settings> = {}): Settings {
   return makeSettings({ ...extra, asr: { ...BASE_SETTINGS.asr, ...asr } });
@@ -58,7 +58,7 @@ beforeEach(() => {
 describe("AsrSection provider and model configuration", () => {
   it("renders whisper local cards, hides advanced params until expanded, and patches them", async () => {
     const user = userEvent.setup();
-    renderAsr(asrSettings({}, {}), { list_speech_models: [WHISPER_TURBO, SENSE_VOICE] });
+    renderAsr(asrSettings({}, {}), { list_speech_models: [WHISPER_TURBO, X_ASR] });
     expect(screen.getByRole("button", { name: "本地 Whisper" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "OpenAI 兼容" })).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByRole("button", { name: "Sherpa 本地" })).toHaveAttribute("aria-pressed", "false");
@@ -66,7 +66,7 @@ describe("AsrSection provider and model configuration", () => {
 
     const list = await screen.findByRole("list", { name: "模型列表" });
     expect(within(list).getByRole("listitem", { name: WHISPER_TURBO.label })).toBeInTheDocument();
-    expect(within(list).queryByRole("listitem", { name: SENSE_VOICE.label })).not.toBeInTheDocument();
+    expect(within(list).queryByRole("listitem", { name: X_ASR.label })).not.toBeInTheDocument();
 
     const advanced = screen.getByRole("button", { name: "高级选项" });
     expect(advanced).toHaveAttribute("aria-expanded", "false");
@@ -104,13 +104,13 @@ describe("AsrSection provider and model configuration", () => {
     await waitFor(() => expect(patchCalls()).toContainEqual({ asr: { provider: "whisper_local", local: { modelPath: "/models/ggml-large-v3-turbo-q5_0.bin" } } }));
   });
 
-  it("renders sherpa fields, commits threads and model directory, and selects SenseVoice", async () => {
+  it("renders sherpa fields, commits threads and model directory, and selects X-ASR", async () => {
     const user = userEvent.setup();
-    renderAsr(SHERPA_SETTINGS, { list_speech_models: [WHISPER_TURBO, SENSE_VOICE] });
+    renderAsr(SHERPA_SETTINGS, { list_speech_models: [WHISPER_TURBO, X_ASR] });
     expect(screen.getByRole("button", { name: "Sherpa 本地" })).toHaveAttribute("aria-pressed", "true");
 
     const list = await screen.findByRole("list", { name: "模型列表" });
-    expect(within(list).getByRole("listitem", { name: SENSE_VOICE.label })).toBeInTheDocument();
+    expect(within(list).getByRole("listitem", { name: X_ASR.label })).toBeInTheDocument();
     expect(within(list).queryByRole("listitem", { name: WHISPER_TURBO.label })).not.toBeInTheDocument();
 
     const advanced = screen.getByRole("button", { name: "高级选项" });
@@ -118,8 +118,8 @@ describe("AsrSection provider and model configuration", () => {
     expect(screen.queryByLabelText("模型目录")).not.toBeInTheDocument();
     await user.click(advanced);
 
-    expect(screen.getByLabelText("模型目录")).toHaveValue("~/.shio/models/sherpa/sense-voice");
-    expect(screen.getByText("SenseVoice 模型目录；当前模型不可用时下载会自动切换。")).toBeInTheDocument();
+    expect(screen.getByLabelText("模型目录")).toHaveValue("~/.shio/models/sherpa/x-asr-480ms");
+    expect(screen.getByText("X-ASR 模型目录；当前模型不可用时下载会自动切换。")).toBeInTheDocument();
 
     const threads = screen.getByRole("spinbutton", { name: "推理线程数" });
     expect(threads).toHaveValue(8);
@@ -130,15 +130,15 @@ describe("AsrSection provider and model configuration", () => {
 
     const dirInput = screen.getByLabelText("模型目录");
     fireEvent.focus(dirInput);
-    fireEvent.change(dirInput, { target: { value: "/custom/sense-voice" } });
+    fireEvent.change(dirInput, { target: { value: "/custom/x-asr-480ms" } });
     fireEvent.keyDown(dirInput, { key: "Enter" });
-    await waitFor(() => expect(patchCalls()).toContainEqual({ asr: { sherpa: { modelDir: "/custom/sense-voice" } } }));
+    await waitFor(() => expect(patchCalls()).toContainEqual({ asr: { sherpa: { modelDir: "/custom/x-asr-480ms" } } }));
 
     await user.click(screen.getByRole("button", { name: "国内镜像 hf-mirror" }));
     await waitFor(() => expect(patchCalls()).toContainEqual({ asr: { sherpa: { downloadSource: "mirror" } } }));
 
-    await user.click(screen.getByRole("button", { name: `设为当前 ${SENSE_VOICE.label}` }));
-    await waitFor(() => expect(patchCalls()).toContainEqual({ asr: { provider: "sherpa", sherpa: { modelDir: "/models/sherpa/sense-voice" } } }));
+    await user.click(screen.getByRole("button", { name: `设为当前 ${X_ASR.label}` }));
+    await waitFor(() => expect(patchCalls()).toContainEqual({ asr: { provider: "sherpa", sherpa: { modelDir: "/models/sherpa/x-asr-480ms" } } }));
   });
 
   it("renders openai fields and commits base URL, API key and model", async () => {
@@ -285,9 +285,9 @@ describe("AsrProviderFields", () => {
     setupHandlers();
     const onPatch = vi.fn();
     const disabled = renderWithProviders(<AsrProviderFields idPrefix="guide" value={SHERPA_SETTINGS.asr} onPatch={onPatch} disabled />);
-    expect(await screen.findByRole("button", { name: `设为当前 ${SENSE_VOICE.label}` })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: `设为当前 ${X_ASR.label}` })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "高级选项" }));
-    expect(screen.getByLabelText("模型目录")).toHaveValue("~/.shio/models/sherpa/sense-voice");
+    expect(screen.getByLabelText("模型目录")).toHaveValue("~/.shio/models/sherpa/x-asr-480ms");
     expect(screen.getByLabelText("模型目录")).toBeDisabled();
     expect(screen.getByRole("spinbutton", { name: "推理线程数" })).toBeDisabled();
     disabled.unmount();
@@ -299,15 +299,15 @@ describe("AsrProviderFields", () => {
     fireEvent.change(threads, { target: { value: "10" } });
     fireEvent.blur(threads);
     await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ sherpa: { numThreads: 10 } }));
-    await user.click(await screen.findByRole("button", { name: `设为当前 ${SENSE_VOICE.label}` }));
-    expect(onPatch).toHaveBeenCalledWith({ provider: "sherpa", sherpa: { modelDir: "/models/sherpa/sense-voice" } });
+    await user.click(await screen.findByRole("button", { name: `设为当前 ${X_ASR.label}` }));
+    expect(onPatch).toHaveBeenCalledWith({ provider: "sherpa", sherpa: { modelDir: "/models/sherpa/x-asr-480ms" } });
     await user.click(screen.getByRole("button", { name: "国内镜像 hf-mirror" }));
     expect(onPatch).toHaveBeenCalledWith({ sherpa: { downloadSource: "mirror" } });
     const dirInput = screen.getByLabelText("模型目录");
     fireEvent.focus(dirInput);
-    fireEvent.change(dirInput, { target: { value: "/custom/sense-voice" } });
+    fireEvent.change(dirInput, { target: { value: "/custom/x-asr-480ms" } });
     fireEvent.keyDown(dirInput, { key: "Enter" });
-    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ sherpa: { modelDir: "/custom/sense-voice" } }));
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ sherpa: { modelDir: "/custom/x-asr-480ms" } }));
   });
 
   it("renders openai fields through AsrProviderFields with an id prefix", async () => {

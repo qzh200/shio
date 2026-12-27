@@ -37,7 +37,7 @@ pub(crate) fn list_speech_models_in(models_dir: &Path, settings: &Settings) -> V
         let dir = model_catalog::model_dir_in(models_dir, spec);
         let active = match spec.kind {
             SpeechModelKind::Whisper => spec.files.first().map(|f| model_catalog::model_file_path_in(models_dir, spec, &f.file_name) == active_whisper).unwrap_or(false),
-            SpeechModelKind::SherpaOffline => dir == sherpa_dir,
+            SpeechModelKind::Sherpa => dir == sherpa_dir,
         };
         let size_bytes = spec.files.iter().filter_map(|f| std::fs::metadata(model_catalog::model_file_path_in(models_dir, spec, &f.file_name)).ok()).filter(|m| m.is_file()).map(|m| m.len()).sum();
         SpeechModelStatus { id: spec.id.clone(), kind: spec.kind, label: spec.label.clone(), dir: dir.to_string_lossy().into_owned(), downloaded: model_catalog::is_downloaded_in(models_dir, spec), size_bytes, active }
@@ -48,7 +48,7 @@ pub fn list_speech_models(state: State<'_, AppState>) -> Vec<SpeechModelStatus> 
     let settings = state.settings.read().unwrap().clone();
     list_speech_models_in(&paths::models_dir(), &settings)
 }
-fn saved_source(settings: &Settings, kind: SpeechModelKind) -> ModelDownloadSource { match kind { SpeechModelKind::SherpaOffline => settings.asr.sherpa.download_source, SpeechModelKind::Whisper => settings.asr.local.download_source } }
+fn saved_source(settings: &Settings, kind: SpeechModelKind) -> ModelDownloadSource { match kind { SpeechModelKind::Sherpa => settings.asr.sherpa.download_source, SpeechModelKind::Whisper => settings.asr.local.download_source } }
 pub(crate) fn delete_speech_model_in(models_dir: &Path, state: &AppState, id: &str) -> AppResult<()> {
     let Some(spec) = model_catalog::find_spec(id) else { return Err(AppError::Validation(format!("未知的模型：{id}"))); };
     let dir = model_catalog::model_dir_in(models_dir, spec);
@@ -56,7 +56,7 @@ pub(crate) fn delete_speech_model_in(models_dir: &Path, state: &AppState, id: &s
         let s = state.settings.read().unwrap();
         match spec.kind {
             SpeechModelKind::Whisper => { let a = expand_tilde(&s.asr.local.model_path); spec.files.iter().any(|f| model_catalog::model_file_path_in(models_dir, spec, &f.file_name) == a) }
-            SpeechModelKind::SherpaOffline => expand_tilde(&s.asr.sherpa.model_dir) == dir,
+            SpeechModelKind::Sherpa => expand_tilde(&s.asr.sherpa.model_dir) == dir,
         }
     };
     if in_use { return Err(AppError::Validation("当前正在使用该模型，请先切换其他模型".into())); }
@@ -101,44 +101,90 @@ async fn fetch_file<R: tauri::Runtime>(client: &reqwest::Client, url: &str, part
     }
     out.flush().await.map_err(|err| derr(format!("写入模型文件失败：{err}")))?; Ok(file_bytes)
 }
+/// 从官方 tar.bz2 归档解出模型文件：只取清单里的文件名，逐个校验大小与 SHA256 后移入模型目录。
+pub(crate) fn extract_model_archive(archive_path: &Path, dir: &Path, spec: &SpeechModelSpec) -> AppResult<()> {
+    let temp = dir.join(".extract");
+    if temp.exists() { std::fs::remove_dir_all(&temp)?; }
+    std::fs::create_dir_all(&temp)?;
+    let result: AppResult<()> = (|| {
+        let decoder = bzip2::read::BzDecoder::new(std::fs::File::open(archive_path)?);
+        let mut tar = tar::Archive::new(decoder);
+        let wanted: std::collections::HashSet<&str> = spec.files.iter().map(|f| f.file_name.as_str()).collect();
+        for entry in tar.entries()? {
+            let mut entry = entry?;
+            if !entry.header().entry_type().is_file() { continue; }
+            let path = entry.path()?;
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue; };
+            if !wanted.contains(name) { continue; }
+            let mut out = std::fs::File::create(temp.join(name))?;
+            std::io::copy(&mut entry, &mut out)?;
+        }
+        for file in &spec.files {
+            let extracted = temp.join(&file.file_name);
+            let actual = std::fs::metadata(&extracted).map_err(|_| derr(format!("模型归档缺少文件：{}", file.file_name)))?.len();
+            if !model_catalog::size_within_tolerance(actual, file.bytes) { return Err(derr(format!("模型归档中的 {} 大小与预期不符", file.file_name))); }
+            if let Some(expected) = file.sha256.as_deref() { verify_model_file(&extracted, expected)?; }
+            std::fs::rename(&extracted, dir.join(&file.file_name))?;
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&temp);
+    result
+}
 pub(crate) async fn download_speech_model_inner<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState, id: &str, spec: &SpeechModelSpec, source: Option<ModelDownloadSource>, dir: &Path, url_for: impl Fn(&SpeechModelSpec, &ModelFileSpec, ModelDownloadSource) -> String) -> AppResult<String> {
     let _guard = try_acquire_download(state, id)?;
     let (src, proxy) = { let s = state.settings.read().unwrap(); (resolve_download_source(source, saved_source(&s, spec.kind)), s.proxy.clone()) };
     tokio::fs::create_dir_all(dir).await?;
     let builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(30 * 60));
     let client = providers::apply_proxy(builder, &proxy)?.build().map_err(|err| derr(format!("初始化下载客户端失败：{err}")))?;
-    let expected_total: u64 = spec.files.iter().map(|f| u64::from(f.size_mb) * 1024 * 1024).sum();
-    let mut progress = DownloadProgress { app, name: id, done: 0, total: expected_total };
-    for file in &spec.files {
-        let (url, final_path, part_path) = (url_for(spec, file, src), dir.join(&file.file_name), dir.join(format!("{}.part", file.file_name)));
-        if let Ok(meta) = tokio::fs::metadata(&final_path).await {
-            if meta.is_file() && model_catalog::size_within_tolerance(meta.len(), file.size_mb) {
-                progress.done = progress.done.saturating_add(u64::from(file.size_mb) * 1024 * 1024);
-                prog(app, id, progress.done, progress.total.max(progress.done), false);
-                continue;
-            }
-        }
-        let file_bytes = match fetch_file(&client, &url, &part_path, &mut progress, u64::from(file.size_mb) * 1024 * 1024).await {
+    let archive = model_catalog::archive_download(spec, src);
+    let mut progress = DownloadProgress { app, name: id, done: 0, total: archive.as_ref().map_or_else(|| spec.files.iter().map(|f| f.bytes).sum(), |archive| archive.bytes) };
+    if let Some(archive) = archive {
+        // 官方源：下载 tar.bz2 归档，校验归档本身后只解出模型文件。
+        let archive_path = dir.join(format!("{}.part", archive.file_name));
+        let archive_bytes = match fetch_file(&client, archive.url, &archive_path, &mut progress, archive.bytes).await {
             Ok(bytes) => bytes,
-            Err(err) => { let _ = tokio::fs::remove_file(&part_path).await; return Err(err); }
+            Err(err) => { let _ = tokio::fs::remove_file(&archive_path).await; return Err(err); }
         };
-        let outcome: AppResult<()> = async {
-            if !model_catalog::size_within_tolerance(file_bytes, file.size_mb) { return Err(derr(format!("下载的文件 {} 大小与预期不符", file.file_name))); }
-            if let Some(expected) = file.sha256.as_deref() { verify_model_file(&part_path, expected)?; }
-            tokio::fs::rename(&part_path, &final_path).await.map_err(|err| derr(format!("保存模型文件失败：{err}")))
-        }.await;
-        if let Err(err) = outcome { let _ = tokio::fs::remove_file(&part_path).await; return Err(err); }
+        let outcome: AppResult<()> = (|| {
+            if archive_bytes != archive.bytes { return Err(derr(format!("下载的文件 {} 大小与预期不符", archive.file_name))); }
+            verify_model_file(&archive_path, archive.sha256)?;
+            extract_model_archive(&archive_path, dir, spec)
+        })();
+        let _ = tokio::fs::remove_file(&archive_path).await;
+        outcome?;
+    } else {
+        for file in &spec.files {
+            let (url, final_path, part_path) = (url_for(spec, file, src), dir.join(&file.file_name), dir.join(format!("{}.part", file.file_name)));
+            if let Ok(meta) = tokio::fs::metadata(&final_path).await {
+                if meta.is_file() && model_catalog::size_within_tolerance(meta.len(), file.bytes) {
+                    progress.done = progress.done.saturating_add(file.bytes);
+                    prog(app, id, progress.done, progress.total.max(progress.done), false);
+                    continue;
+                }
+            }
+            let file_bytes = match fetch_file(&client, &url, &part_path, &mut progress, file.bytes).await {
+                Ok(bytes) => bytes,
+                Err(err) => { let _ = tokio::fs::remove_file(&part_path).await; return Err(err); }
+            };
+            let outcome: AppResult<()> = async {
+                if !model_catalog::size_within_tolerance(file_bytes, file.bytes) { return Err(derr(format!("下载的文件 {} 大小与预期不符", file.file_name))); }
+                if let Some(expected) = file.sha256.as_deref() { verify_model_file(&part_path, expected)?; }
+                tokio::fs::rename(&part_path, &final_path).await.map_err(|err| derr(format!("保存模型文件失败：{err}")))
+            }.await;
+            if let Err(err) = outcome { let _ = tokio::fs::remove_file(&part_path).await; return Err(err); }
+        }
     }
-    let downloaded_path = if spec.kind == SpeechModelKind::SherpaOffline { dir.to_path_buf() } else { spec.files.first().map(|f| dir.join(&f.file_name)).unwrap_or_else(|| dir.to_path_buf()) };
+    let downloaded_path = if spec.kind == SpeechModelKind::Sherpa { dir.to_path_buf() } else { spec.files.first().map(|f| dir.join(&f.file_name)).unwrap_or_else(|| dir.to_path_buf()) };
     let path_str = downloaded_path.to_string_lossy().into_owned();
     if spec.kind == SpeechModelKind::Whisper && !whisper_models::is_usable_model_file(&active(state)) {
         let mut next = state.settings.read().unwrap().clone(); next.asr.local.model_path = path_str.clone();
         match persist_settings_redacted(state, next) { Ok(saved) => emit_changed(app, &saved), Err(err) => log::warn!("自动切换当前 Whisper 模型失败：{err}") }
-    } else if spec.kind == SpeechModelKind::SherpaOffline {
-        // 当前配置的 SenseVoice 模型可用时不自动切换：下载/更新不应改变正在使用的识别模型。
+    } else if spec.kind == SpeechModelKind::Sherpa {
+        // 当前配置的流式模型可用时不自动切换：下载/更新不应改变正在使用的识别模型。
         let current = state.settings.read().unwrap().clone();
         let current_dir = expand_tilde(&current.asr.sherpa.model_dir);
-        if !crate::providers::asr_sensevoice::looks_like_sense_voice(&current_dir) {
+        if !crate::providers::asr_sherpa::looks_like_streaming(&current_dir) {
             let mut next = current; next.asr.sherpa.model_dir = path_str.clone();
             match persist_settings_redacted(state, next) { Ok(saved) => emit_changed(app, &saved), Err(err) => log::warn!("自动切换 Sherpa 模型目录失败：{err}") }
         }
@@ -166,7 +212,7 @@ fn ri(ready: bool, ok_code: &str, ok_detail: &str, no_code: &str, no_detail: &st
 const ASR_READINESS: [(&str, &str, &str, &str); 3] = [
     ("asr.model_ready", "模型已就绪", "asr.model_missing", "尚未下载模型，请在设置中下载"),
     ("asr.config_ready", "服务已配置", "asr.config_missing", "请填写服务地址与 API Key"),
-    ("asr.sherpa_ready", "模型已就绪", "asr.sherpa_missing", "尚未下载 SenseVoice 识别模型，请在设置中下载"),
+    ("asr.sherpa_ready", "模型已就绪", "asr.sherpa_missing", "尚未下载 X-ASR 识别模型，请在设置中下载"),
 ];
 fn translation_readiness(t: &TranslationSettings) -> ReadinessItem {
     if !t.enabled { return ReadinessItem { ready: true, code: "translation.disabled".into(), detail: "翻译已关闭（仅识别）".into() }; }
@@ -182,7 +228,7 @@ pub(crate) fn evaluate_readiness(settings: &Settings) -> EngineReadiness {
     let has = |v: &str| !v.trim().is_empty();
     let (model, oa) = (expand_tilde(&settings.asr.local.model_path), &settings.asr.openai);
     let sherpa_dir = expand_tilde(&settings.asr.sherpa.model_dir);
-    let sherpa_ready = crate::providers::asr_sensevoice::looks_like_sense_voice(&sherpa_dir);
+    let sherpa_ready = crate::providers::asr_sherpa::looks_like_streaming(&sherpa_dir);
     let (ready, idx) = match settings.asr.provider {
         AsrProviderKind::WhisperLocal => (whisper_models::is_usable_model_file(&model), 0), AsrProviderKind::OpenAi => (has(&oa.base_url) && has(&oa.api_key), 1), AsrProviderKind::Sherpa => (sherpa_ready, 2),
     };
@@ -231,7 +277,7 @@ fn open_in_file_manager(path: &Path) -> AppResult<()> {
 mod tests {
     use super::*;
     use crate::domain::settings::{AsrProviderKind, TranslationProviderKind, TranslationSettings};
-    use crate::providers::model_catalog::SENSE_VOICE_MODEL_ID;
+    use crate::providers::model_catalog::X_ASR_MODEL_ID;
     use crate::providers::whisper_models::MIN_MODEL_BYTES;
     fn write_model(path: &Path, len: usize) { std::fs::create_dir_all(path.parent().unwrap()).unwrap(); std::fs::write(path, vec![0u8; len]).unwrap(); }
     fn ready_settings() -> (tempfile::TempDir, Settings) {
@@ -246,9 +292,9 @@ mod tests {
         s.asr.provider = AsrProviderKind::OpenAi; s.asr.openai.api_key = "  ".into(); code(&evaluate_readiness(&s).asr, false, "asr.config_missing"); s.asr.openai.base_url = "https://example.com/v1".into(); s.asr.openai.api_key = "sk-test".into(); code(&evaluate_readiness(&s).asr, true, "asr.config_ready");
 
         s.asr.provider = AsrProviderKind::Sherpa; s.asr.sherpa.model_dir = dir.path().join("missing-sherpa").to_string_lossy().into_owned();
-        let report = evaluate_readiness(&s); code(&report.asr, false, "asr.sherpa_missing"); assert_eq!(report.asr.detail, "尚未下载 SenseVoice 识别模型，请在设置中下载");
-        let offline = dir.path().join("sense-voice"); write_model(&offline.join("model.int8.onnx"), 1); write_model(&offline.join("tokens.txt"), 1);
-        s.asr.sherpa.model_dir = offline.to_string_lossy().into_owned(); code(&evaluate_readiness(&s).asr, true, "asr.sherpa_ready");
+        let report = evaluate_readiness(&s); code(&report.asr, false, "asr.sherpa_missing"); assert_eq!(report.asr.detail, "尚未下载 X-ASR 识别模型，请在设置中下载");
+        let streaming = dir.path().join("x-asr"); for name in ["encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt"] { write_model(&streaming.join(name), 1); }
+        s.asr.sherpa.model_dir = streaming.to_string_lossy().into_owned(); code(&evaluate_readiness(&s).asr, true, "asr.sherpa_ready");
         let (_dir, mut s) = ready_settings(); s.translation.enabled = false; let report = evaluate_readiness(&s); code(&report.translation, true, "translation.disabled"); assert_eq!(report.translation.detail, "翻译已关闭（仅识别）"); s.translation.enabled = true; type Case = (TranslationProviderKind, &'static str, &'static str, fn(&mut Settings)); let cases: [Case; 4] = [
             (TranslationProviderKind::DeepL, "translation.deepl_key_missing", "请填写 DeepL API Key", |s| s.translation.deepl.api_key = " key ".into()),
             (TranslationProviderKind::Llm, "translation.llm_config_missing", "请填写服务地址与模型", |s| { s.translation.llm.base_url = "http://localhost:11434/v1".into(); s.translation.llm.model = "model".into(); }),
@@ -269,11 +315,11 @@ mod tests {
     #[test]
     fn model_verification_tolerance() { let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("ggml-test.bin.part"); std::fs::write(&path, b"hello world").unwrap();
         let expected = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"; assert_eq!(sha256_file(&path).unwrap(), expected); verify_model_file(&path, &expected.to_uppercase()).unwrap();
-        assert!(matches!(verify_model_file(&path, &"0".repeat(64)).unwrap_err(), AppError::Provider { provider, message, .. } if provider == DOWNLOAD_PROVIDER && message.contains("SHA-256"))); let (mb, _gib) = (75u64 * 1024 * 1024, 1024u64 * 1024 * 1024); assert!(model_catalog::size_within_tolerance(mb, 75) && model_catalog::size_within_tolerance(mb * 95 / 100, 75) && !model_catalog::size_within_tolerance(mb * 94 / 100, 75) && !model_catalog::size_within_tolerance(0, 75));
+        assert!(matches!(verify_model_file(&path, &"0".repeat(64)).unwrap_err(), AppError::Provider { provider, message, .. } if provider == DOWNLOAD_PROVIDER && message.contains("SHA-256"))); let mb = 75u64 * 1024 * 1024; assert!(model_catalog::size_within_tolerance(mb, mb) && model_catalog::size_within_tolerance(mb * 95 / 100, mb) && !model_catalog::size_within_tolerance(mb * 94 / 100, mb) && !model_catalog::size_within_tolerance(0, mb));
     }
     #[test]
-    fn download_guard_and_data_stats() { let dir = tempfile::tempdir().unwrap(); let state = AppState::initialize(dir.path().to_path_buf(), std::sync::Arc::new(|_| {})).unwrap(); let guard = try_acquire_download(&state, "sense-voice").unwrap();
-        assert!(matches!(try_acquire_download(&state, "sense-voice"), Err(AppError::Validation(message)) if message == "该模型正在下载中")); drop(try_acquire_download(&state, "large-v3-turbo").unwrap()); drop(guard); try_acquire_download(&state, "sense-voice").unwrap();
+    fn download_guard_and_data_stats() { let dir = tempfile::tempdir().unwrap(); let state = AppState::initialize(dir.path().to_path_buf(), std::sync::Arc::new(|_| {})).unwrap(); let guard = try_acquire_download(&state, X_ASR_MODEL_ID).unwrap();
+        assert!(matches!(try_acquire_download(&state, X_ASR_MODEL_ID), Err(AppError::Validation(message)) if message == "该模型正在下载中")); drop(try_acquire_download(&state, "large-v3-turbo").unwrap()); drop(guard); try_acquire_download(&state, X_ASR_MODEL_ID).unwrap();
         let db = dir.path().join("shio.db"); let history = SqliteHistoryStore::open(&db, None).unwrap(); let session = history.create_session("en", "zh-CN").unwrap();
         history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 1, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
         let stats = compute_data_stats(&db, &history).unwrap(); assert_eq!((stats.session_count, stats.segment_count, stats.db_size_bytes > 0), (1, 1, true));
@@ -288,7 +334,7 @@ mod tests {
     fn sparse(path: &Path, len: u64) { std::fs::create_dir_all(path.parent().unwrap()).unwrap(); let file = std::fs::File::create(path).unwrap(); file.set_len(len).unwrap(); }
     fn fill_spec(root: &Path, spec: &SpeechModelSpec) -> PathBuf {
         let dir = model_catalog::model_dir_in(root, spec);
-        for file in &spec.files { std::fs::create_dir_all(&dir).unwrap(); if file.size_mb == 0 { std::fs::write(dir.join(&file.file_name), b"tokens").unwrap(); } else { sparse(&dir.join(&file.file_name), u64::from(file.size_mb) * 1024 * 1024); } }
+        for file in &spec.files { std::fs::create_dir_all(&dir).unwrap(); sparse(&dir.join(&file.file_name), file.bytes); }
         dir
     }
     #[test]
@@ -298,23 +344,24 @@ mod tests {
         let turbo = model_catalog::find_spec("large-v3-turbo").unwrap();
         let turbo_path = model_catalog::model_file_path_in(root, turbo, "ggml-large-v3-turbo-q5_0.bin");
         sparse(&turbo_path, 547 * 1024 * 1024);
-        let sense = model_catalog::find_spec(SENSE_VOICE_MODEL_ID).unwrap();
-        let sense_dir = fill_spec(root, sense);
+        let x_asr = model_catalog::find_spec(X_ASR_MODEL_ID).unwrap();
+        let x_asr_dir = fill_spec(root, x_asr);
         let mut settings = Settings::default();
         settings.asr.local.model_path = turbo_path.to_string_lossy().into_owned();
-        settings.asr.sherpa.model_dir = sense_dir.to_string_lossy().into_owned();
+        settings.asr.sherpa.model_dir = x_asr_dir.to_string_lossy().into_owned();
         let listed = list_speech_models_in(root, &settings);
         assert_eq!(listed.len(), 2);
         let turbo_status = listed.iter().find(|m| m.id == "large-v3-turbo").unwrap();
         assert!(turbo_status.active && turbo_status.downloaded && turbo_status.size_bytes == 547 * 1024 * 1024);
-        assert!(listed.iter().find(|m| m.id == SENSE_VOICE_MODEL_ID).unwrap().active);
+        let x_asr_status = listed.iter().find(|m| m.id == X_ASR_MODEL_ID).unwrap();
+        assert!(x_asr_status.active && x_asr_status.downloaded && x_asr_status.size_bytes == x_asr.files.iter().map(|f| f.bytes).sum::<u64>());
         // 删除规则
         let dir = tempfile::tempdir().unwrap();
         let (app, _) = mock_state(&dir);
         let st = app.state::<AppState>();
         st.update_settings(|_| Ok(settings.clone())).unwrap();
         assert!(matches!(delete_speech_model_in(root, &st, "large-v3-turbo").unwrap_err(), AppError::Validation(_)));
-        assert!(matches!(delete_speech_model_in(root, &st, SENSE_VOICE_MODEL_ID).unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(delete_speech_model_in(root, &st, X_ASR_MODEL_ID).unwrap_err(), AppError::Validation(_)));
         assert!(matches!(delete_speech_model_in(root, &st, "not-a-model").unwrap_err(), AppError::Validation(_)));
         assert!(matches!(delete_speech_model_in(root, &st, "base").unwrap_err(), AppError::Validation(_)));
         settings.asr.local.model_path = root.join("other.bin").to_string_lossy().into_owned();
@@ -322,8 +369,8 @@ mod tests {
         st.update_settings(|_| Ok(settings.clone())).unwrap();
         delete_speech_model_in(root, &st, "large-v3-turbo").unwrap();
         assert!(!turbo_path.exists());
-        delete_speech_model_in(root, &st, SENSE_VOICE_MODEL_ID).unwrap();
-        assert!(!sense_dir.exists());
+        delete_speech_model_in(root, &st, X_ASR_MODEL_ID).unwrap();
+        assert!(!x_asr_dir.exists());
         assert!(matches!(delete_speech_model_in(root, &st, "large-v3-turbo").unwrap_err(), AppError::NotFound(_)));
         assert_eq!(resolve_download_source(None, ModelDownloadSource::Mirror), ModelDownloadSource::Mirror);
         assert_eq!(resolve_download_source(Some(ModelDownloadSource::Official), ModelDownloadSource::Mirror), ModelDownloadSource::Official);
@@ -348,7 +395,7 @@ mod tests {
         let body = b"model-content-1234";
         wiremock::Mock::given(wiremock::matchers::method("GET")).and(wiremock::matchers::path("/missing.bin")).respond_with(wiremock::ResponseTemplate::new(404)).with_priority(1).mount(&server).await;
         wiremock::Mock::given(wiremock::matchers::method("GET")).respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(body)).with_priority(5).mount(&server).await;
-        let spec = |kind: SpeechModelKind, file_name: &str, sha256: Option<&str>, size_mb: u32| SpeechModelSpec { id: "test-model".into(), kind, label: "Test".into(), size_mb, files: vec![ModelFileSpec { file_name: file_name.into(), url_name: file_name.into(), size_mb, sha256: sha256.map(str::to_string) }] };
+        let spec = |kind: SpeechModelKind, file_name: &str, sha256: Option<&str>, bytes: u64| SpeechModelSpec { id: "test-model".into(), kind, label: "Test".into(), size_mb: 0, files: vec![ModelFileSpec { file_name: file_name.into(), url_name: file_name.into(), size_mb: 0, bytes, sha256: sha256.map(str::to_string) }] };
         let url_for = |_: &SpeechModelSpec, file: &ModelFileSpec, _: ModelDownloadSource| format!("{}/{}", server.uri(), file.file_name);
         let models_dir = dir.path().join("models");
         st.update_settings(|s| { let mut n = s.clone(); n.asr.local.model_path = dir.path().join("missing-active.bin").to_string_lossy().into_owned(); Ok(n) }).unwrap();
@@ -373,7 +420,7 @@ mod tests {
         assert!(err.to_string().contains("SHA-256"));
         assert!(!models_dir.join("ggml-badsha.bin.part").exists());
         // 大小不符
-        let wrong_size = spec(SpeechModelKind::Whisper, "ggml-size.bin", None, 1);
+        let wrong_size = spec(SpeechModelKind::Whisper, "ggml-size.bin", None, 1024 * 1024);
         let err = download_speech_model_inner(app.handle(), &st, "test-model", &wrong_size, None, &models_dir, url_for).await.unwrap_err();
         assert!(err.to_string().contains("大小与预期不符"));
         // HTTP 404 与网络错误
@@ -395,24 +442,56 @@ mod tests {
         let _guard = try_acquire_download(&st, "test-model").unwrap();
         assert!(download_speech_model_inner(app.handle(), &st, "test-model", &whisper, None, &models_dir, url_for).await.is_err());
         drop(_guard);
-        // SenseVoice 模型：当前模型不可用时下载后自动切换
+        // Sherpa 流式模型：当前模型不可用时下载后自动切换
         st.update_settings(|s| { let mut n = s.clone(); n.asr.sherpa.model_dir = dir.path().join("missing-sherpa").to_string_lossy().into_owned(); Ok(n) }).unwrap();
-        let sense = spec(SpeechModelKind::SherpaOffline, "model.int8.onnx", None, 0);
-        let sense_dir = dir.path().join("sense-voice-model");
-        std::fs::create_dir_all(&sense_dir).unwrap(); std::fs::write(sense_dir.join("tokens.txt"), b"tok").unwrap();
-        let path = download_speech_model_inner(app.handle(), &st, "test-model", &sense, None, &sense_dir, url_for).await.unwrap();
-        assert_eq!(path, sense_dir.to_string_lossy());
+        let sherpa = spec(SpeechModelKind::Sherpa, "tokens.txt", None, 0);
+        let sherpa_dir = dir.path().join("x-asr-model");
+        std::fs::create_dir_all(&sherpa_dir).unwrap();
+        for (name, content) in [("encoder.int8.onnx", b"e".as_slice()), ("decoder.onnx", b"d"), ("joiner.int8.onnx", b"j"), ("tokens.txt", b"tok")] { std::fs::write(sherpa_dir.join(name), content).unwrap(); }
+        let path = download_speech_model_inner(app.handle(), &st, "test-model", &sherpa, None, &sherpa_dir, url_for).await.unwrap();
+        assert_eq!(path, sherpa_dir.to_string_lossy());
         assert_eq!(st.settings.read().unwrap().asr.sherpa.model_dir, path);
-        // 当前 SenseVoice 模型已可用：下载其他模型不再改变正在使用的模型目录
-        let other_dir = dir.path().join("other-sense-voice");
-        let path = download_speech_model_inner(app.handle(), &st, "test-model", &sense, None, &other_dir, url_for).await.unwrap();
+        // 当前流式模型已可用：下载其他模型不再改变正在使用的模型目录
+        let other_dir = dir.path().join("other-sherpa-model");
+        let path = download_speech_model_inner(app.handle(), &st, "test-model", &sherpa, None, &other_dir, url_for).await.unwrap();
         assert_eq!(path, other_dir.to_string_lossy());
-        assert_eq!(st.settings.read().unwrap().asr.sherpa.model_dir, sense_dir.to_string_lossy());
+        assert_eq!(st.settings.read().unwrap().asr.sherpa.model_dir, sherpa_dir.to_string_lossy());
         // 已存在且大小合格的文件跳过下载，不发起网络请求
         let skip_dir = dir.path().join("skip-model");
         std::fs::create_dir_all(&skip_dir).unwrap();
         std::fs::write(skip_dir.join("tokens.txt"), b"existing").unwrap();
-        let skip_spec = spec(SpeechModelKind::SherpaOffline, "tokens.txt", None, 0);
+        let skip_spec = spec(SpeechModelKind::Sherpa, "tokens.txt", None, 8);
         assert_eq!(download_speech_model_inner(app.handle(), &st, "test-model", &skip_spec, None, &skip_dir, bad_url).await.unwrap(), skip_dir.to_string_lossy());
+    }
+    #[test]
+    fn extract_archive_keeps_only_listed_files_and_verifies_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("model.tar.bz2");
+        let (encoder, tokens) = (b"encoder-bytes".to_vec(), b"tokens-bytes".to_vec());
+        {
+            let file = std::fs::File::create(&archive_path).unwrap();
+            let mut builder = tar::Builder::new(bzip2::write::BzEncoder::new(file, bzip2::Compression::default()));
+            for (name, content) in [("model/encoder.int8.onnx", encoder.as_slice()), ("model/tokens.txt", tokens.as_slice()), ("model/README.md", b"ignore".as_slice()), ("model/test_wavs/0.wav", b"wav".as_slice())] {
+                let mut header = tar::Header::new_gnu(); header.set_size(content.len() as u64); header.set_mode(0o644); header.set_cksum();
+                builder.append_data(&mut header, name, content).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        let spec_for = |encoder_sha: Option<&str>| SpeechModelSpec { id: "test-model".into(), kind: SpeechModelKind::Sherpa, label: "Test".into(), size_mb: 0, files: vec![
+            ModelFileSpec { file_name: "encoder.int8.onnx".into(), url_name: "encoder.int8.onnx".into(), size_mb: 0, bytes: encoder.len() as u64, sha256: encoder_sha.map(str::to_string) },
+            ModelFileSpec { file_name: "tokens.txt".into(), url_name: "tokens.txt".into(), size_mb: 0, bytes: tokens.len() as u64, sha256: None },
+        ] };
+        let target = dir.path().join("target");
+        let good_sha = format!("{:x}", Sha256::digest(&encoder));
+        extract_model_archive(&archive_path, &target, &spec_for(Some(&good_sha))).unwrap();
+        assert_eq!((std::fs::read(target.join("encoder.int8.onnx")).unwrap(), std::fs::read(target.join("tokens.txt")).unwrap()), (encoder.clone(), tokens.clone()));
+        assert!(!target.join("README.md").exists() && !target.join("test_wavs").exists() && !target.join(".extract").exists());
+        // 校验失败：不落盘并清理临时目录
+        let bad = dir.path().join("bad");
+        let err = extract_model_archive(&archive_path, &bad, &spec_for(Some(&"0".repeat(64)))).unwrap_err();
+        assert!(err.to_string().contains("SHA-256") && !bad.join("encoder.int8.onnx").exists() && !bad.join(".extract").exists());
+        // 归档缺少清单文件
+        let missing = SpeechModelSpec { id: "test-model".into(), kind: SpeechModelKind::Sherpa, label: "Test".into(), size_mb: 0, files: vec![ModelFileSpec { file_name: "absent.onnx".into(), url_name: "absent.onnx".into(), size_mb: 0, bytes: 10, sha256: None }] };
+        assert!(extract_model_archive(&archive_path, &dir.path().join("missing"), &missing).unwrap_err().to_string().contains("缺少文件"));
     }
 }

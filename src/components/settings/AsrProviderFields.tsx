@@ -18,13 +18,13 @@ export function AsrProviderFields({ idPrefix, value, labelPrefix = "", disabled 
       </AdvancedSection>
     </div>;
   if (value.provider === "sherpa") return <div className="flex flex-col gap-4">
-      <ModelManager kinds={["sherpa_offline"]} downloadSource={value.sherpa.downloadSource} onSelectModel={(model) => void onPatch({ provider: "sherpa", sherpa: { modelDir: model.dir } })} disabled={disabled} />
+      <ModelManager kinds={["sherpa"]} downloadSource={value.sherpa.downloadSource} onSelectModel={(model) => void onPatch({ provider: "sherpa", sherpa: { modelDir: model.dir } })} disabled={disabled} />
       <AdvancedSection>
         <NumberSliderField label={t("推理线程数")} value={value.sherpa.numThreads} min={1} max={16} step={1} unit={t("线程")} hint={t("提高线程数可降低识别延迟，但会占用更多 CPU。")} disabled={disabled} onCommit={(numThreads) => onPatch({ sherpa: { numThreads } })} />
         <SegmentedField label={t("模型下载源")} className="sm:col-span-2" labelId={`${idPrefix}-sherpa-download-source`} value={value.sherpa.downloadSource} options={MODEL_DOWNLOAD_SOURCE_OPTIONS.map((option) => ({ value: option.value, label: t(option.label) }))} hint={t("网络较慢时可切换到镜像源。")} disabled={disabled} onChange={(downloadSource) => onPatch({ sherpa: { downloadSource } })} />
         <Field id={`${idPrefix}-sherpa-dir`} label={t("模型目录")} className="sm:col-span-2">
           <SettingTextInput id={`${idPrefix}-sherpa-dir`} value={value.sherpa.modelDir} mono disabled={disabled} onCommit={(modelDir) => onPatch({ sherpa: { modelDir } })} />
-          <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("SenseVoice 模型目录；当前模型不可用时下载会自动切换。")}</p>
+          <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("X-ASR 模型目录；当前模型不可用时下载会自动切换。")}</p>
         </Field>
       </AdvancedSection>
     </div>;

@@ -2,7 +2,7 @@ export const ONBOARDING_EN_MESSAGES: Record<string, string> = {
   "先选择 Shio 要聆听的音频来源。": "First, choose the audio source Shio should listen to.",
   "先用实际声音验证识别，再按需设置翻译。": "Verify recognition with real audio, then set up translation if you need it.",
   "确认识别结果和字幕模式，即可开始使用。": "Review the recognition result and subtitle mode before getting started.",
-  "SenseVoice（推荐）": "SenseVoice (recommended)",
+  "X-ASR（推荐）": "X-ASR (recommended)",
   "试音在本机识别，不上传音频或保存会话记录。": "The audio test runs on this device. It does not upload audio or save a session.",
   "试音会将采集的音频发送给 {recipient}，不会保存会话记录。": "The audio test sends captured audio to {recipient} without saving a session.",
   "试音时请说话或播放一段人声。": "Speak or play a clip with speech during the audio test.",

@@ -14,7 +14,7 @@ const settings = makeSettings();
 const asrReady = { ready: true, code: "asr.model_ready", detail: "模型已就绪" };
 const translationReady = { ready: true, code: "translation.ready", detail: "可直接使用" };
 const readyReadiness: EngineReadiness = { asr: asrReady, translation: translationReady, issues: [] };
-const missingModel = { ready: false, code: "asr.sherpa_missing", detail: "尚未下载 SenseVoice 识别模型，请在设置中下载" };
+const missingModel = { ready: false, code: "asr.sherpa_missing", detail: "尚未下载 X-ASR 识别模型，请在设置中下载" };
 const missingTranslation = { ready: false, code: "translation.deepl_key_missing", detail: "请填写 DeepL API Key" };
 const recognized: AudioCaptureTestResult = { text: "This came from my audio source.", detectedLanguage: "en", rms: 0.08, peak: 0.2, threshold: 0.012, voicedMs: 1100, durationMs: 3000 };
 const captureButton = () => screen.getByRole("button", { name: "试音 3 秒" });
@@ -46,19 +46,19 @@ async function tryAudio(user: UserEvent) {
 beforeEach(() => { invokeMock.mockReset(); });
 
 describe("OnboardingDialog", () => {
-  it("requires a downloaded model before testing and offers an inline SenseVoice download", async () => {
+  it("requires a downloaded model before testing and offers an inline X-ASR download", async () => {
     let downloaded = false;
-    const model: SpeechModelStatus = { id: "sense-voice", kind: "sherpa_offline", label: "SenseVoice", dir: "C:/models/sense-voice", downloaded: false, sizeBytes: 0, active: false };
+    const model: SpeechModelStatus = { id: "x-asr-480ms", kind: "sherpa", label: "X-ASR", dir: "C:/models/x-asr-480ms", downloaded: false, sizeBytes: 0, active: false };
     const user = await open({
       engine_readiness: () => downloaded ? readyReadiness : { ...readyReadiness, asr: missingModel, issues: [{ ...missingModel, section: "asr" }] },
       list_speech_models: () => [{ ...model, downloaded, active: downloaded }],
       download_speech_model: () => { downloaded = true; return model.dir; },
     });
     await next(user);
-    await user.click(screen.getByRole("button", { name: "SenseVoice（推荐）" }));
+    await user.click(screen.getByRole("button", { name: "X-ASR（推荐）" }));
     expect(await screen.findByText("Sherpa 模型未就绪，请下载模型")).toBeInTheDocument();
     expect(captureButton()).toBeDisabled();
-    await user.click(await screen.findByRole("button", { name: "下载 SenseVoice" }));
+    await user.click(await screen.findByRole("button", { name: "下载 X-ASR" }));
     await waitFor(() => expect(captureButton()).toBeEnabled());
   });
 
@@ -86,7 +86,7 @@ describe("OnboardingDialog", () => {
     expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { general: { onboarded: true }, translation: { enabled: false } } });
   });
 
-  it.each(["麦克风", "SenseVoice（推荐）"])("requires a new audio test after changing to %s", async (option) => {
+  it.each(["麦克风", "X-ASR（推荐）"])("requires a new audio test after changing to %s", async (option) => {
     const user = await open();
     await next(user);
     await tryAudio(user);

@@ -95,7 +95,7 @@ impl Default for AudioSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct AsrSettings { pub provider: AsrProviderKind, pub openai: OpenAiAsrConfig, pub local: LocalWhisperConfig, pub sherpa: SherpaConfig }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "snake_case")] pub enum AsrProviderKind { #[default] WhisperLocal, #[serde(rename = "openai")] OpenAi, Sherpa }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct SherpaConfig { pub model_dir: String, pub download_source: ModelDownloadSource, pub num_threads: u32 }
-impl Default for SherpaConfig { fn default() -> Self { Self { model_dir: "~/.shio/models/sherpa/sense-voice".into(), download_source: ModelDownloadSource::Official, num_threads: 8 } } }
+impl Default for SherpaConfig { fn default() -> Self { Self { model_dir: "~/.shio/models/sherpa/x-asr-480ms".into(), download_source: ModelDownloadSource::Official, num_threads: 8 } } }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct OpenAiAsrConfig { pub base_url: String, pub api_key: String, pub model: String }
 impl Default for OpenAiAsrConfig { fn default() -> Self { Self { base_url: "https://api.openai.com/v1".into(), api_key: String::new(), model: "whisper-1".into() } } }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum ModelDownloadSource { #[default] Official, Mirror }
@@ -259,7 +259,7 @@ mod tests {
     fn defaults_roundtrip_and_legacy_load() {
         let s = Settings::default();
         assert_eq!((s.audio.silence_ms, s.audio.min_speech_ms, s.audio.max_segment_ms, s.audio.auto_reconnect, s.asr.sherpa.num_threads, s.asr.local.num_threads), (450, 600, 10000, true, 8, 0));
-        assert_eq!((s.asr.sherpa.model_dir.as_str(), s.asr.local.model_path.as_str(), s.translation.source_language.as_str(), s.translation.target_language.as_str(), s.translation.secondary_target_language.as_str(), s.translation.retry_max_attempts), ("~/.shio/models/sherpa/sense-voice", "~/.shio/models/ggml-large-v3-turbo-q5_0.bin", "auto", "zh-CN", "en", 3));
+        assert_eq!((s.asr.sherpa.model_dir.as_str(), s.asr.local.model_path.as_str(), s.translation.source_language.as_str(), s.translation.target_language.as_str(), s.translation.secondary_target_language.as_str(), s.translation.retry_max_attempts), ("~/.shio/models/sherpa/x-asr-480ms", "~/.shio/models/ggml-large-v3-turbo-q5_0.bin", "auto", "zh-CN", "en", 3));
         assert_eq!((s.general.main_window_width, s.general.main_window_height, s.general.theme, s.general.shortcuts.toggle_pause.as_str(), s.general.shortcuts.toggle_click_through.as_str()), (980, 680, ThemeMode::System, "Ctrl+Shift+P", "Ctrl+Shift+L"));
         assert_eq!((s.history.enabled, s.history.encrypt, s.overlay.style_preset), (true, false, OverlayStylePreset::Classic));
         assert!(s.validate().is_ok());

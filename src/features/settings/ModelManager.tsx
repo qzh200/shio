@@ -19,7 +19,7 @@ export function whisperModelPath(model: SpeechModelStatus): string | null {
   return fileName ? `${model.dir.replace(/[\\/]+$/, "")}/${fileName}` : null;
 }
 export interface ModelManagerProps { className?: string; /** 只显示指定类型的模型卡片；省略时显示全部模型。 */ kinds?: ReadonlyArray<SpeechModelKind>; downloadSource: ModelDownloadSource; onSelectModel?: (model: SpeechModelStatus) => void; /** 禁用模型选择与下载操作。 */ disabled?: boolean; }
-/** 语音模型管理：展示 Whisper large-v3-turbo 与 SenseVoice 模型卡片，支持下载、切换与删除。 */
+/** 语音模型管理：展示 Whisper large-v3-turbo 与 X-ASR 模型卡片，支持下载、切换与删除。 */
 export function ModelManager({ className, kinds, downloadSource, onSelectModel, disabled = false }: ModelManagerProps) {
   const { t } = useI18n(), queryClient = useQueryClient(), modelsQuery = useQuery({ queryKey: SPEECH_MODELS_QUERY_KEY, queryFn: listSpeechModels });
   const readDownloads = () => queryClient.getQueryData<Record<string, ModelDownloadPayload>>(MODEL_DOWNLOADS_QUERY_KEY) ?? {};

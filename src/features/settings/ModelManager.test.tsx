@@ -17,9 +17,9 @@ vi.mock("sonner", () => ({ toast: toastMock }));
 
 const WHISPER_TURBO: SpeechModelStatus = { id: "large-v3-turbo", kind: "whisper", label: "Large v3 Turbo · 高精度 · 547 MB", dir: "/data/models", downloaded: true, sizeBytes: 547 * 1024 * 1024, active: true };
 const WHISPER_TURBO_IDLE: SpeechModelStatus = { ...WHISPER_TURBO, active: false };
-const SENSE_VOICE: SpeechModelStatus = { id: "sense-voice", kind: "sherpa_offline", label: "SenseVoice 实时（中英日韩粤）· 推荐 · 228 MB", dir: "/data/models/sherpa/sense-voice", downloaded: false, sizeBytes: 0, active: false };
-const SENSE_VOICE_DOWNLOADED: SpeechModelStatus = { ...SENSE_VOICE, downloaded: true, sizeBytes: 228 * 1024 * 1024 };
-const MODELS: SpeechModelStatus[] = [WHISPER_TURBO, SENSE_VOICE];
+const X_ASR: SpeechModelStatus = { id: "x-asr-480ms", kind: "sherpa", label: "X-ASR 实时（中英，带标点）· 推荐 · 162 MB", dir: "/data/models/sherpa/x-asr-480ms", downloaded: false, sizeBytes: 0, active: false };
+const SENSE_VOICE_DOWNLOADED: SpeechModelStatus = { ...X_ASR, downloaded: true, sizeBytes: 162 * 1024 * 1024 };
+const MODELS: SpeechModelStatus[] = [WHISPER_TURBO, X_ASR];
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (reason?: unknown) => void };
 function deferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void, reject!: (reason?: unknown) => void;
@@ -82,7 +82,7 @@ describe("ModelManager cards", () => {
     expect(await screen.findByText("暂无可用模型")).toBeInTheDocument();
     first.unmount();
 
-    renderManager({ kinds: ["whisper"] }, { list_speech_models: [SENSE_VOICE] });
+    renderManager({ kinds: ["whisper"] }, { list_speech_models: [X_ASR] });
     expect(await screen.findByText("暂无可用模型")).toBeInTheDocument();
   });
 
@@ -102,10 +102,10 @@ describe("ModelManager cards", () => {
     expect(deleteActive).toBeDisabled();
     expect(deleteActive).toHaveAttribute("title", "当前正在使用的模型无法删除");
 
-    const senseVoice = within(list).getByRole("listitem", { name: SENSE_VOICE.label });
+    const senseVoice = within(list).getByRole("listitem", { name: X_ASR.label });
     expect(within(senseVoice).getByText("尚未下载")).toBeInTheDocument();
-    expect(within(senseVoice).queryByRole("button", { name: `删除 ${SENSE_VOICE.label}` })).not.toBeInTheDocument();
-    expect(within(senseVoice).getByRole("button", { name: `下载 ${SENSE_VOICE.label}` })).toBeEnabled();
+    expect(within(senseVoice).queryByRole("button", { name: `删除 ${X_ASR.label}` })).not.toBeInTheDocument();
+    expect(within(senseVoice).getByRole("button", { name: `下载 ${X_ASR.label}` })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "推荐模型" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "导入本地模型" })).not.toBeInTheDocument();
     expect(screen.queryByText("模型下载源")).not.toBeInTheDocument();
@@ -117,9 +117,9 @@ describe("ModelManager cards", () => {
     expect(within(downloadedWhisper).getByText("已下载")).toBeInTheDocument();
     await user.click(within(downloadedWhisper).getByRole("button", { name: `设为当前 ${WHISPER_TURBO_IDLE.label}` }));
     expect(onSelectModel).toHaveBeenCalledWith(WHISPER_TURBO_IDLE);
-    const downloadedSense = within(idleList).getByRole("listitem", { name: SENSE_VOICE.label });
-    expect(within(downloadedSense).getByText("已保存：/data/models/sherpa/sense-voice")).toBeInTheDocument();
-    expect(within(downloadedSense).getByText("228.0 MB")).toBeInTheDocument();
+    const downloadedSense = within(idleList).getByRole("listitem", { name: X_ASR.label });
+    expect(within(downloadedSense).getByText("已保存：/data/models/sherpa/x-asr-480ms")).toBeInTheDocument();
+    expect(within(downloadedSense).getByText("162.0 MB")).toBeInTheDocument();
     idle.unmount();
   });
 
@@ -128,12 +128,12 @@ describe("ModelManager cards", () => {
     const whisperList = await screen.findByRole("list", { name: "模型列表" });
     expect(within(whisperList).getAllByRole("listitem")).toHaveLength(1);
     expect(within(whisperList).getByRole("listitem", { name: WHISPER_TURBO.label })).toBeInTheDocument();
-    expect(within(whisperList).queryByRole("listitem", { name: SENSE_VOICE.label })).not.toBeInTheDocument();
+    expect(within(whisperList).queryByRole("listitem", { name: X_ASR.label })).not.toBeInTheDocument();
     first.unmount();
 
-    renderManager({ kinds: ["sherpa_offline"] });
+    renderManager({ kinds: ["sherpa"] });
     const sherpaList = await screen.findByRole("list", { name: "模型列表" });
-    expect(within(sherpaList).getByRole("listitem", { name: SENSE_VOICE.label })).toBeInTheDocument();
+    expect(within(sherpaList).getByRole("listitem", { name: X_ASR.label })).toBeInTheDocument();
     expect(within(sherpaList).queryByRole("listitem", { name: WHISPER_TURBO.label })).not.toBeInTheDocument();
   });
 
@@ -143,8 +143,8 @@ describe("ModelManager cards", () => {
     expect(screen.queryByRole("button", { name: /设为当前/ })).not.toBeInTheDocument();
     first.unmount();
 
-    renderManager({ disabled: true, onSelectModel: vi.fn() }, { list_speech_models: [WHISPER_TURBO_IDLE, SENSE_VOICE] });
-    expect(await screen.findByRole("button", { name: `下载 ${SENSE_VOICE.label}` })).toBeDisabled();
+    renderManager({ disabled: true, onSelectModel: vi.fn() }, { list_speech_models: [WHISPER_TURBO_IDLE, X_ASR] });
+    expect(await screen.findByRole("button", { name: `下载 ${X_ASR.label}` })).toBeDisabled();
     expect(screen.getByRole("button", { name: `设为当前 ${WHISPER_TURBO_IDLE.label}` })).toBeDisabled();
   });
 });
@@ -155,17 +155,17 @@ describe("ModelManager download flow", () => {
     const pending = deferred<void>();
     const { client } = renderManager({}, { download_speech_model: () => pending.promise });
     await screen.findByRole("list", { name: "模型列表" });
-    await user.click(screen.getByRole("button", { name: `下载 ${SENSE_VOICE.label}` }));
-    const progress = await screen.findByRole("progressbar", { name: `${SENSE_VOICE.label} 下载进度` });
+    await user.click(screen.getByRole("button", { name: `下载 ${X_ASR.label}` }));
+    const progress = await screen.findByRole("progressbar", { name: `${X_ASR.label} 下载进度` });
     expect(progress).toHaveAttribute("aria-valuenow", "0");
     expect(screen.getByText("已下载 0 B")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: `下载 ${SENSE_VOICE.label}` })).toBeDisabled();
-    expect(screen.getByRole("button", { name: `下载 ${SENSE_VOICE.label}` })).toHaveAttribute("title", "该模型正在下载中");
+    expect(screen.getByRole("button", { name: `下载 ${X_ASR.label}` })).toBeDisabled();
+    expect(screen.getByRole("button", { name: `下载 ${X_ASR.label}` })).toHaveAttribute("title", "该模型正在下载中");
     expect(screen.getByRole("button", { name: `删除 ${WHISPER_TURBO.label}` })).toBeDisabled();
-    expect(invokeMock).toHaveBeenCalledWith("download_speech_model", { id: "sense-voice", source: "official" });
+    expect(invokeMock).toHaveBeenCalledWith("download_speech_model", { id: "x-asr-480ms", source: "official" });
 
     pending.resolve();
-    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith(`模型 ${SENSE_VOICE.label} 下载完成`));
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith(`模型 ${X_ASR.label} 下载完成`));
     await waitFor(() => expect(screen.queryByRole("progressbar")).not.toBeInTheDocument());
     expect(client.getQueryData<Record<string, ModelDownloadPayload>>(MODEL_DOWNLOADS_QUERY_KEY)).toEqual({});
     expect(callsTo("list_speech_models").length).toBeGreaterThanOrEqual(2);
@@ -173,19 +173,19 @@ describe("ModelManager download flow", () => {
 
   it("uses the mirror source when downloadSource is mirror", async () => {
     const user = userEvent.setup();
-    renderManager({ downloadSource: "mirror" }, { list_speech_models: [WHISPER_TURBO_IDLE, SENSE_VOICE] });
+    renderManager({ downloadSource: "mirror" }, { list_speech_models: [WHISPER_TURBO_IDLE, X_ASR] });
     await screen.findByRole("list", { name: "模型列表" });
-    await user.click(screen.getByRole("button", { name: `下载 ${SENSE_VOICE.label}` }));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("download_speech_model", { id: "sense-voice", source: "mirror" }));
+    await user.click(screen.getByRole("button", { name: `下载 ${X_ASR.label}` }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("download_speech_model", { id: "x-asr-480ms", source: "mirror" }));
   });
 
   it("renders seeded download progress with total bytes and guards duplicate starts", async () => {
-    const seeded: Record<string, ModelDownloadPayload> = { "sense-voice": { name: "sense-voice", downloaded: 50 * 1024 * 1024, total: 100 * 1024 * 1024, done: false } };
-    renderManager({ onSelectModel: vi.fn() }, { list_speech_models: [WHISPER_TURBO_IDLE, SENSE_VOICE] }, seeded);
-    const progress = await screen.findByRole("progressbar", { name: `${SENSE_VOICE.label} 下载进度` });
+    const seeded: Record<string, ModelDownloadPayload> = { "x-asr-480ms": { name: "x-asr-480ms", downloaded: 50 * 1024 * 1024, total: 100 * 1024 * 1024, done: false } };
+    renderManager({ onSelectModel: vi.fn() }, { list_speech_models: [WHISPER_TURBO_IDLE, X_ASR] }, seeded);
+    const progress = await screen.findByRole("progressbar", { name: `${X_ASR.label} 下载进度` });
     expect(progress).toHaveAttribute("aria-valuenow", "50");
     expect(screen.getByText("50.0 MB / 100.0 MB")).toBeInTheDocument();
-    const download = screen.getByRole("button", { name: `下载 ${SENSE_VOICE.label}` });
+    const download = screen.getByRole("button", { name: `下载 ${X_ASR.label}` });
     expect(download).toBeDisabled();
     fireEvent.click(download);
     fireEvent.click(download);
@@ -198,12 +198,12 @@ describe("ModelManager download flow", () => {
     const user = userEvent.setup();
     renderManager({}, { download_speech_model: () => Promise.reject(new Error("网络中断")) });
     await screen.findByRole("list", { name: "模型列表" });
-    await user.click(screen.getByRole("button", { name: `下载 ${SENSE_VOICE.label}` }));
+    await user.click(screen.getByRole("button", { name: `下载 ${X_ASR.label}` }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("下载模型失败：网络中断");
     expect(toastMock.error).toHaveBeenCalledWith("下载模型失败：网络中断");
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: `下载 ${SENSE_VOICE.label}` })).toBeEnabled();
+    expect(screen.getByRole("button", { name: `下载 ${X_ASR.label}` })).toBeEnabled();
   });
 
   it("does not start a download when a progress entry is marked done", async () => {
@@ -212,8 +212,8 @@ describe("ModelManager download flow", () => {
     renderManager({}, {}, done);
     await screen.findByRole("list", { name: "模型列表" });
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: `下载 ${SENSE_VOICE.label}` }));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("download_speech_model", { id: "sense-voice", source: "official" }));
+    await user.click(screen.getByRole("button", { name: `下载 ${X_ASR.label}` }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("download_speech_model", { id: "x-asr-480ms", source: "official" }));
   });
 });
 
@@ -224,22 +224,22 @@ describe("ModelManager delete flow", () => {
     renderManager({}, { delete_speech_model: () => pending.promise, list_speech_models: [WHISPER_TURBO_IDLE, SENSE_VOICE_DOWNLOADED] });
     await screen.findByRole("list", { name: "模型列表" });
 
-    await user.click(screen.getByRole("button", { name: `删除 ${SENSE_VOICE.label}` }));
+    await user.click(screen.getByRole("button", { name: `删除 ${X_ASR.label}` }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("删除模型");
-    expect(dialog).toHaveTextContent(`确定删除本地模型「${SENSE_VOICE.label}」吗？删除后需要重新下载才能使用。`);
+    expect(dialog).toHaveTextContent(`确定删除本地模型「${X_ASR.label}」吗？删除后需要重新下载才能使用。`);
     await user.click(within(dialog).getByRole("button", { name: "取消" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(callsTo("delete_speech_model")).toHaveLength(0);
 
-    await user.click(screen.getByRole("button", { name: `删除 ${SENSE_VOICE.label}` }));
+    await user.click(screen.getByRole("button", { name: `删除 ${X_ASR.label}` }));
     const confirmDialog = await screen.findByRole("dialog");
     await user.click(within(confirmDialog).getByRole("button", { name: "确认删除" }));
-    expect(invokeMock).toHaveBeenCalledWith("delete_speech_model", { id: "sense-voice" });
+    expect(invokeMock).toHaveBeenCalledWith("delete_speech_model", { id: "x-asr-480ms" });
     expect(within(confirmDialog).getByRole("button", { name: "确认删除" })).toBeDisabled();
     expect(within(confirmDialog).getByRole("button", { name: "取消" })).toBeDisabled();
     pending.resolve();
-    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith(`已删除模型 ${SENSE_VOICE.label}`));
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith(`已删除模型 ${X_ASR.label}`));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(callsTo("list_speech_models").length).toBeGreaterThanOrEqual(2);
   });
@@ -248,7 +248,7 @@ describe("ModelManager delete flow", () => {
     const user = userEvent.setup();
     renderManager({}, { delete_speech_model: () => Promise.reject(new Error("权限不足")), list_speech_models: [WHISPER_TURBO_IDLE, SENSE_VOICE_DOWNLOADED] });
     await screen.findByRole("list", { name: "模型列表" });
-    await user.click(screen.getByRole("button", { name: `删除 ${SENSE_VOICE.label}` }));
+    await user.click(screen.getByRole("button", { name: `删除 ${X_ASR.label}` }));
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "确认删除" }));
     const alert = await within(dialog).findByRole("alert");
@@ -258,7 +258,7 @@ describe("ModelManager delete flow", () => {
     await user.click(within(dialog).getByRole("button", { name: "取消" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
-    await user.click(screen.getByRole("button", { name: `删除 ${SENSE_VOICE.label}` }));
+    await user.click(screen.getByRole("button", { name: `删除 ${X_ASR.label}` }));
     const reopened = await screen.findByRole("dialog");
     expect(within(reopened).queryByRole("alert")).not.toBeInTheDocument();
   });

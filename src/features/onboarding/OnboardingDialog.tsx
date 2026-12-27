@@ -193,7 +193,7 @@ export function OnboardingDialog({ settings }: OnboardingDialogProps) {
             {readinessNotice}
             <div className="panel-inset flex flex-col gap-3 p-4">
               {readiness ? <ReadinessRow title={t("语音识别")} ready={readiness.asr.ready} detail={localizeReadiness(readiness.asr, t)} /> : <h3 className="text-[13px] font-semibold text-ink">{t("语音识别")}</h3>}
-              <SegmentedField label={t("识别后端")} value={asr.provider} options={ASR_PROVIDER_OPTIONS.map(({ value, label }) => ({ value, label: value === "sherpa" ? t("SenseVoice（推荐）") : t(label), icon: ASR_PROVIDER_ICONS[value] }))} onChange={(provider) => void changeSettings({ asr: { provider } })} disabled={busy} />
+              <SegmentedField label={t("识别后端")} value={asr.provider} options={ASR_PROVIDER_OPTIONS.map(({ value, label }) => ({ value, label: value === "sherpa" ? t("X-ASR（推荐）") : t(label), icon: ASR_PROVIDER_ICONS[value] }))} onChange={(provider) => void changeSettings({ asr: { provider } })} disabled={busy} />
               <AsrProviderFields idPrefix="onboarding-asr" value={asr} labelPrefix="识别" disabled={busy} onPatch={(body) => changeSettings({ asr: body })} />
               <p id="onboarding-capture-disclosure" className="text-xs leading-relaxed text-ink-muted">
                 {modelIsLocal ? t("试音在本机识别，不上传音频或保存会话记录。") : t("试音会将采集的音频发送给 {recipient}，不会保存会话记录。", { recipient: recipient(t(ASR_LABELS.openai), asr.openai.baseUrl) })}
