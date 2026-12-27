@@ -3,9 +3,9 @@
 ## 功能
 - **实时翻译**：开始前可选择仅原文或双语、目标语言和是否保存本场，不修改全局默认；字幕流区分音源、识别与翻译问题，并标记重连和过载缺口。支持暂停与继续、搜索与复制、批量补译失败段、结束后直接导出 SRT/TXT，以及离线音视频导入。无历史的实时会话只能手动导出内存中保留的最近 1000 段。
 - **音频**：系统输出回环 / 麦克风 / 混音 / 指定应用多选与排除；断开自动重连；抗混叠重采样到 16k；试音 3 秒；噪声抑制、自动增益、回声消除；语音自动开始；原始质量录音与导出。
-- **识别**：本地 Whisper large-v3-turbo（官方 / 镜像下载，大小与 SHA256 校验，默认 Vulkan GPU 构建，可选 `gpu-cuda`）、Sherpa 离线 SenseVoice（中英日韩粤，CPU 快速，默认推荐）、OpenAI 兼容 ASR；Silero VAD 门控。
+- **识别**：本地 Whisper large-v3-turbo（官方 / 镜像下载，大小与 SHA256 校验，默认 Vulkan GPU 构建，可选 `gpu-cuda`）、Sherpa 流式 X-ASR（中英双语带标点，CPU 流式，默认推荐）、OpenAI 兼容 ASR；Silero VAD 门控。
 - **翻译**：Google（429/403 回退）、DeepL、LLM（服务 / 领域预设、提示词模板、上下文）、自定义 HTTP；重试退避、主备降级、LRU 缓存、双向翻译、额外目标语言、译文偏好记忆；网络代理（自动 / 自定义 / 关闭）。
-- **悬浮窗**：置顶透明、拖拽缩放并记忆、锁定、点击穿透、吸附、跟随活动显示器、并排 / 堆叠、阴影 / 描边 / 高亮 / RTL、固定字幕、样式预设、字体、自动字号、快捷面板与快捷操作；设置页所见即所得预览。
+- **悬浮窗**：置顶透明、拖拽缩放并记忆、锁定、点击穿透、吸附、跟随活动显示器、并排 / 堆叠、阴影 / 描边 / 高亮 / RTL、样式预设、字体、自动字号、快捷面板与快捷操作；设置页所见即所得预览。
 - **历史**：SQLite + FTS5 全文搜索、分页与虚拟滚动、编辑、收藏、批量重译 / 删除、导出 Markdown/SRT/TXT（双语 / 原文 / 译文）、录音回放与导出。
 - **隐私与数据**：实时页分别说明在线服务接收的内容与本地保存范围；全局关闭历史后，本场不能恢复保存。数据与隐私提供已保存会话数、总时长、备份与恢复、数据库加密和诊断导出。
 - **设置**：10 个自动保存分区（高频项直出、调参收进「高级选项」），`patch_settings` 字段级合并校验；API Key 仅存系统凭据库；下次会话生效标记与一键重启会话；中文 / English；稳定错误码与就绪本地化。
@@ -29,12 +29,12 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test && cargo
 ## 数据与配置
 - `~/.shio/settings.json`：原子写盘，不含明文 API Key；旧字段用默认值，旧 `audio.processName` 迁移为 `audio.processNames`。
 - `~/.shio/shio.db`：SQLite WAL + FTS5（trigram / bigram）；`sessions`（title/favorite/ephemeral）、`segments`（translated_secondary/translated_extra/target_lang/edited/translation_skipped/asr_ms/translate_ms）及译文记忆表；可选 SQLCipher 加密（密钥存凭据库 `db_key`）。
-- `~/.shio/audio/session-<id>.wav`、`~/.shio/models/{ggml-large-v3-turbo-q5_0.bin,sherpa/sense-voice/}`、`~/.shio/logs/{shio.log,shio-panic.log}`。
+- `~/.shio/audio/session-<id>.wav`、`~/.shio/models/{ggml-large-v3-turbo-q5_0.bin,sherpa/x-asr-480ms/}`、`~/.shio/logs/{shio.log,shio-panic.log}`。
 - 待生效切换文件：`shio.db.migrating` / `shio.db.restore` / `settings.json.restore` / `audio.restore/`，下次启动原子切换并自动重启；备份 ZIP 口令加密（`SHIOENC1`，Argon2id + AES-256-GCM）。
 ## 发布
 推送 `v*` 标签或手动触发 `.github/workflows/release.yml`：校验版本、前端检查、Rust 测试与 clippy、构建 Windows NSIS 安装包并发布草稿 Release（含 `.sig` 与 `latest.json`）。按 [`docs/RELEASE.md`](docs/RELEASE.md) 配置签名密钥与 updater 端点，`pnpm check:release` 自检。
 ## 已知限制
 - 仅 Windows 完整支持音频采集；Linux 为 `pactl` / `parecord` 尽力实现（不支持按应用采集）；macOS 仅平台骨架（`audio.platform_unsupported`）。
-- Whisper 与 SenseVoice 为整段识别；SenseVoice 实时路径以 Silero VAD 端点与 partial 译文模拟流式，无逐字流式译文。
+- Whisper 为整段识别；X-ASR 实时路径按 chunk 流式解码（端点规则由静音结束时长与最长分段时长配置），partial 译文防抖推测翻译。
 - 后端错误为中文并带稳定错误码，前端按错误码本地化常用错误。
 - 自动更新需替换真实 updater 端点、公钥与签名私钥；仅产出 Windows NSIS 安装包，无代码签名配置。
