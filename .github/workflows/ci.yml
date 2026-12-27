@@ -1,7 +1,7 @@
 name: CI
 
 # 每次推送与 PR 在 Windows 上校验版本一致性、前端类型/代码风格/单测/构建，
-# 以及 Rust clippy、单测与构建。windows-latest 预装 CMake，whisper.cpp 与 sherpa 运行库可直接编译。
+# 以及 Rust clippy、单测与构建。windows-latest 预装 CMake，Vulkan SDK 由下方步骤安装后编译 whisper.cpp Vulkan 后端。
 on:
   push:
     branches: ["**"]
@@ -50,6 +50,14 @@ jobs:
 
       - name: Fetch sherpa-onnx runtime libs
         run: node scripts/fetch-sherpa.mjs
+
+      - name: Setup Vulkan SDK
+        shell: pwsh
+        run: |
+          choco install vulkan-sdk -y --no-progress
+          $sdk = Get-ChildItem "C:\VulkanSDK" -Directory | Sort-Object Name | Select-Object -Last 1
+          if (-not $sdk) { throw "Vulkan SDK not found" }
+          "VULKAN_SDK=$($sdk.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Check version sync
         run: pnpm check:versions

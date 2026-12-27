@@ -61,7 +61,7 @@ symphonia = { version = "0.5", features = ["mp3", "wav", "flac", "ogg", "aac", "
 ts-rs = { version = "12", features = ["serde-compat", "no-serde-warnings"] }
 
 [features]
-default = []
+default = ["gpu-vulkan"]
 gpu-vulkan = ["whisper-rs/vulkan"]
 gpu-cuda = ["whisper-rs/cuda"]
 
@@ -69,7 +69,13 @@ gpu-cuda = ["whisper-rs/cuda"]
 wasapi = "0.28"
 windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_KernelStreaming", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
 
+# Vulkan SDK >= 1.4.370 的 shaderc 拒绝重复的 RoundingModeRTE 执行模式声明；
+# 本地补丁给 rte.glsl 加 include guard，其余保持 whisper-rs-sys 0.15.0 原样。
+[patch.crates-io]
+whisper-rs-sys = { path = "third_party/whisper-rs-sys" }
+
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 wiremock = "0.6"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
