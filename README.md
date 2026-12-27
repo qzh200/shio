@@ -39,7 +39,7 @@ src-tauri/src/            Rust 后端（commands、pipeline、providers、audio�
                           web_overlay、media_import、tray、type_export）
 scripts/check-versions.mjs        校验三处版本号一致
 scripts/check-release-config.mjs  发布前检查 updater 端点 / 公钥 / 签名密钥配置
-scripts/gen-types.mjs             运行 ts-rs 导出测试并生成 src/types/generated/index.ts（--check 校验同步）
+scripts/gen-types.mjs             运行 ts-rs 导出测试（含桶文件 index.ts）并校验生成结果（--check）
 scripts/fetch-sherpa.mjs          下载 sherpa-onnx win-x64 静态 MD 运行库到 src-tauri/vendor/sherpa/lib
 docs/RELEASE.md                   发布与签名指南
 .github/workflows/ci.yml          CI：类型检查、lint、前端单测、Rust 测试、clippy、构建
