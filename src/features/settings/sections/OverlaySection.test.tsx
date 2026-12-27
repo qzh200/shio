@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applySettingsPatch, makeSettings } from "@/test/fixtures";
@@ -34,6 +34,7 @@ function setupInvoke(overrides: Record<string, unknown> = {}) {
     snap_overlay: undefined,
     reset_overlay_position: BASE_SETTINGS,
     toggle_overlay: undefined,
+    get_overlay_visible: true,
     get_web_overlay_info: WEB_INFO,
     ...overrides,
   }));
@@ -303,9 +304,10 @@ describe("OverlaySection switches and selects", () => {
   it("toggles overlay visibility and updates label and status badge", async () => {
     const user = userEvent.setup();
     const pending = deferred<void>();
-    renderSection(overlay(), "system", { toggle_overlay: () => pending.promise });
-    expect(screen.getByRole("status", { name: "" })).toHaveTextContent("显示中");
-    const hide = screen.getByRole("button", { name: "隐藏悬浮窗" });
+    let visible = true;
+    renderSection(overlay(), "system", { get_overlay_visible: () => visible, toggle_overlay: async () => { await pending.promise; visible = !visible; } });
+    expect(await screen.findByRole("status", { name: "" })).toHaveTextContent("显示中");
+    const hide = await screen.findByRole("button", { name: "隐藏悬浮窗" });
     await user.click(hide);
     expect(hide).toBeDisabled();
     expect(hide).toHaveAttribute("aria-busy", "true");
@@ -319,10 +321,31 @@ describe("OverlaySection switches and selects", () => {
     expect(commandCalls("toggle_overlay")).toHaveLength(2);
   });
 
+  it("loads the real overlay visibility, including the hidden state", async () => {
+    const pending = deferred<boolean>();
+    renderSection(overlay(), "system", { get_overlay_visible: () => pending.promise });
+    expect(screen.getByRole("button", { name: "读取中…" })).toBeDisabled();
+    expect(screen.getByRole("status", { name: "" })).toHaveTextContent("读取中…");
+    pending.resolve(false);
+    expect(await screen.findByRole("button", { name: "显示悬浮窗" })).toBeEnabled();
+    expect(screen.getByRole("status", { name: "" })).toHaveTextContent("已隐藏");
+  });
+
+  it("follows overlay visibility changes made outside the settings page", async () => {
+    renderSection();
+    expect(await screen.findByRole("status", { name: "" })).toHaveTextContent("显示中");
+    act(() => { bus.emit("overlay-visibility", false); });
+    expect(await screen.findByRole("button", { name: "显示悬浮窗" })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "" })).toHaveTextContent("已隐藏");
+    act(() => { bus.emit("overlay-visibility", true); });
+    expect(await screen.findByRole("button", { name: "隐藏悬浮窗" })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "" })).toHaveTextContent("显示中");
+  });
+
   it("keeps the visibility state and reports toggle failures", async () => {
     const user = userEvent.setup();
     renderSection(overlay(), "system", { toggle_overlay: () => Promise.reject(new Error("无法切换")) });
-    await user.click(screen.getByRole("button", { name: "隐藏悬浮窗" }));
+    await user.click(await screen.findByRole("button", { name: "隐藏悬浮窗" }));
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith("切换悬浮窗失败：无法切换"));
     expect(screen.getByRole("button", { name: "隐藏悬浮窗" })).toBeEnabled();
     expect(screen.getByRole("status", { name: "" })).toHaveTextContent("显示中");

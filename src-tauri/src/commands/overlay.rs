@@ -3,7 +3,7 @@ use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::{OverlayPosition, OverlaySettings, OverlaySnap, OverlayWindowMode, Settings};
 use crate::domain::stats::WebOverlayInfo;
 use crate::domain::subtitle::SubtitleSegment;
-use crate::frontend_events::{NavigatePayload, OverlayPinPayload, EVENT_NAVIGATE, EVENT_OVERLAY_PIN};
+use crate::frontend_events::{NavigatePayload, OverlayPinPayload, EVENT_NAVIGATE, EVENT_OVERLAY_PIN, EVENT_OVERLAY_VISIBILITY};
 use crate::state::AppState;
 use crate::storage::secrets;
 use std::sync::atomic::Ordering;
@@ -318,24 +318,30 @@ pub(crate) fn toggle_overlay_original_generic<R: Runtime>(app: &AppHandle<R>) ->
 pub(crate) fn toggle_overlay_translation_generic<R: Runtime>(app: &AppHandle<R>) -> AppResult<Settings> { toggle_flag(app, |o| o.show_translation, |o, v| o.show_translation = v) }
 #[tauri::command] pub fn toggle_overlay_show_original(app: H) -> Res<Settings> { let saved = toggle_overlay_original_generic(&app)?; crate::tray::refresh(&app); Ok(saved) }
 #[tauri::command] pub fn toggle_overlay_show_translation(app: H) -> Res<Settings> { let saved = toggle_overlay_translation_generic(&app)?; crate::tray::refresh(&app); Ok(saved) }
+pub(crate) fn overlay_visible_generic<R: Runtime>(app: &AppHandle<R>) -> AppResult<bool> { owin(app)?.is_visible().map_err(werr) }
+fn emit_overlay_visibility<R: Runtime>(app: &AppHandle<R>) { let _ = app.emit(EVENT_OVERLAY_VISIBILITY, overlay_visible_generic(app).unwrap_or(false)); }
 pub fn show_overlay_generic<R: Runtime>(app: &AppHandle<R>) -> Res<()> {
     owin(app)?.show().map_err(werr)?;
     if let Some(sec) = app.get_webview_window(SECONDARY_OVERLAY_LABEL) { let _ = sec.show(); }
+    emit_overlay_visibility(app);
     Ok(())
 }
 #[tauri::command] pub fn show_overlay(app: H) -> Res<()> { show_overlay_generic(&app)?; crate::tray::refresh(&app); Ok(()) }
 pub fn hide_overlay_generic<R: Runtime>(app: &AppHandle<R>) -> Res<()> {
     owin(app)?.hide().map_err(werr)?;
     if let Some(sec) = app.get_webview_window(SECONDARY_OVERLAY_LABEL) { let _ = sec.hide(); }
+    emit_overlay_visibility(app);
     Ok(())
 }
 #[tauri::command] pub fn hide_overlay(app: H) -> Res<()> { hide_overlay_generic(&app)?; crate::tray::refresh(&app); Ok(()) }
 pub fn toggle_overlay_generic<R: Runtime>(app: &AppHandle<R>) -> Res<()> {
     let show = !owin(app)?.is_visible().map_err(werr)?;
     for w in overlay_windows(app) { let _ = if show { w.show() } else { w.hide() }; }
+    emit_overlay_visibility(app);
     Ok(())
 }
 #[tauri::command] pub fn toggle_overlay(app: H) -> Res<()> { toggle_overlay_generic(&app)?; crate::tray::refresh(&app); Ok(()) }
+#[tauri::command] pub fn get_overlay_visible(app: H) -> Res<bool> { overlay_visible_generic(&app) }
 pub fn show_main_window_generic<R: Runtime>(app: &AppHandle<R>) -> Res<()> {
     let win = app.get_webview_window("main").ok_or_else(|| AppError::NotFound("主窗口不存在".into()))?;
     win.show().map_err(werr)?;
@@ -496,6 +502,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(380)).await;
         // 显示/隐藏/切换
         show_overlay_generic(app.handle()).unwrap();
+        assert!(overlay_visible_generic(app.handle()).is_ok());
         hide_overlay_generic(app.handle()).unwrap();
         toggle_overlay_generic(app.handle()).unwrap();
         show_main_window_generic(app.handle()).unwrap();
@@ -523,6 +530,7 @@ mod tests {
         assert!(show_overlay_generic(empty_app.handle()).is_err());
         assert!(hide_overlay_generic(empty_app.handle()).is_err());
         assert!(toggle_overlay_generic(empty_app.handle()).is_err());
+        assert!(overlay_visible_generic(empty_app.handle()).is_err());
         assert!(show_main_window_generic(empty_app.handle()).is_err());
         assert!(open_overlay_settings_generic(empty_app.handle()).is_err());
         apply_overlay_settings(empty_app.handle(), &overlay);

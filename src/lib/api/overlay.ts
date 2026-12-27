@@ -1,6 +1,6 @@
 import type { OverlaySnap, OverlayWindowMode, Settings, SubtitleSegment, WebOverlayInfo } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
-export const showOverlay = () => invoke<void>("show_overlay"); export const hideOverlay = () => invoke<void>("hide_overlay"); export const toggleOverlay = () => invoke<void>("toggle_overlay"); export const showMainWindow = () => invoke<void>("show_main_window");
+export const showOverlay = () => invoke<void>("show_overlay"); export const hideOverlay = () => invoke<void>("hide_overlay"); export const toggleOverlay = () => invoke<void>("toggle_overlay"); export const getOverlayVisible = () => invoke<boolean>("get_overlay_visible"); export const showMainWindow = () => invoke<void>("show_main_window");
 export const openOverlaySettings = () => invoke<void>("open_overlay_settings");
 export const setOverlayClickThrough = (enabled: boolean) => invoke<Settings>("set_overlay_click_through", { enabled }); export const resetOverlayPosition = () => invoke<Settings>("reset_overlay_position");
 export const toggleOverlayShowOriginal = () => invoke<Settings>("toggle_overlay_show_original"); export const toggleOverlayShowTranslation = () => invoke<Settings>("toggle_overlay_show_translation");

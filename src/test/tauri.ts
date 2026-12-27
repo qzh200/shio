@@ -11,11 +11,11 @@ export function handleInvoke(handlers: InvokeHandlers) {
 }
 /** 生成 `invoke` 的 vi.fn，配合 `vi.mock("@tauri-apps/api/core", ...)` 使用。 */
 export function mockInvoke(handlers: InvokeHandlers) { return vi.fn(handleInvoke(handlers)); }
-const EVENT_NAMES = ["subtitle", "subtitle-interim", "pipeline-state", "pipeline-error", "pipeline-dropped", "retranslate-progress", "audio-level", "settings-changed", "model-download", "update-progress", "navigate", "media-progress", "preset-auto-switched", "overlay-pin"] as const;
+const EVENT_NAMES = ["subtitle", "subtitle-interim", "pipeline-state", "pipeline-error", "pipeline-dropped", "retranslate-progress", "audio-level", "settings-changed", "model-download", "update-progress", "navigate", "media-progress", "preset-auto-switched", "overlay-pin", "overlay-visibility"] as const;
 type EventName = (typeof EVENT_NAMES)[number];
 const API_NAMES: Record<EventName, string> = {
   subtitle: "onSubtitle", "subtitle-interim": "onSubtitleInterim", "pipeline-state": "onPipelineState", "pipeline-error": "onPipelineError", "pipeline-dropped": "onPipelineDropped", "retranslate-progress": "onRetranslateProgress", "audio-level": "onAudioLevel",
-  "settings-changed": "onSettingsChanged", "model-download": "onModelDownload", "update-progress": "onUpdateProgress", navigate: "onNavigate", "media-progress": "onMediaProgress", "preset-auto-switched": "onPresetAutoSwitched", "overlay-pin": "onOverlayPin",
+  "settings-changed": "onSettingsChanged", "model-download": "onModelDownload", "update-progress": "onUpdateProgress", navigate: "onNavigate", "media-progress": "onMediaProgress", "preset-auto-switched": "onPresetAutoSwitched", "overlay-pin": "onOverlayPin", "overlay-visibility": "onOverlayVisibility",
 };
 /** 内存事件总线：与 `@/lib/api/events` 的导出同名，可直接作为 `vi.mock` 工厂返回值。 */
 export function createEventMocks() {

@@ -26,7 +26,7 @@ export const EN_MESSAGES: Record<string, string> = {
   "切换点击穿透": "Toggle Click-through", "让悬浮窗不再拦截鼠标点击": "Let mouse clicks pass through the overlay", "命令面板": "Command Palette", "展开/收起侧边栏": "Toggle Sidebar", "「{label}」需要包含修饰键（如 Ctrl+Shift+Space）": "\"{label}\" must include a modifier key (e.g. Ctrl+Shift+Space)",
   "「{label}」包含不支持的修饰键": "\"{label}\" uses an unsupported modifier key", "「{label}」需要指定非修饰键": "\"{label}\" needs a non-modifier key", "「{label}」与「{other}」的快捷键冲突": "\"{label}\" conflicts with \"{other}\"", "打开命令面板": "Open command palette", "搜索命令": "Search commands",
   "调整顶栏高度": "Resize top bar", "拖拽调整顶栏高度，双击恢复默认": "Drag to resize the top bar; double-click to reset", "窗口内快捷键与全局快捷键一览；按": "Window and global shortcuts at a glance. Press", "可随时再次打开本帮助。": "to reopen this help at any time.", "窗口内": "Window",
-  "全局（任意窗口生效）": "Global (works in any window)", "正在读取设置…": "Loading settings…", "在设置中修改": "Edit in Settings", "展开侧边栏": "Expand sidebar", "展开侧边栏 (Ctrl+B)": "Expand sidebar (Ctrl+B)",
+  "全局（任意窗口生效）": "Global (works in any window)", "正在读取设置…": "Loading settings…", "读取中…": "Loading…", "在设置中修改": "Edit in Settings", "展开侧边栏": "Expand sidebar", "展开侧边栏 (Ctrl+B)": "Expand sidebar (Ctrl+B)",
   "收起侧边栏": "Collapse sidebar", "收起侧边栏 (Ctrl+B)": "Collapse sidebar (Ctrl+B)", "主导航": "Main navigation", "收起设置分区": "Collapse settings sections", "展开设置分区": "Expand settings sections",
   "发现新版本 v{version}，点击更新": "New version v{version} available — click to update", "更新中…": "Updating…", "点击更新": "Update", "调整侧边栏宽度": "Resize sidebar", "拖拽调整侧边栏宽度，双击恢复默认": "Drag to resize the sidebar; double-click to reset",
   "剪切": "Cut", "复制": "Copy", "粘贴": "Paste", "全选": "Select All", "重置侧边栏宽度": "Reset sidebar width",
