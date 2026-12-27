@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { onAudioLevel, onModelDownload, onNavigate, onPipelineDropped, onPipelineError, onPipelineState, onRetranslateProgress, onSettingsChanged, onSubtitle, onSubtitleInterim, onUpdateProgress } from "./events";
+import { onAudioLevel, onMediaProgress, onModelDownload, onNavigate, onOverlayPin, onPipelineDropped, onPipelineError, onPipelineState, onPresetAutoSwitched, onRetranslateProgress, onSettingsChanged, onSubtitle, onSubtitleInterim, onUpdateProgress } from "./events";
 const listen = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
 beforeEach(() => { listen.mockReset(); listen.mockResolvedValue(() => {}); });
@@ -8,7 +8,7 @@ describe("event subscriptions", () => {
     const received: unknown[] = [];
     const subscriptions = [
       [onSubtitle, "subtitle"], [onSubtitleInterim, "subtitle-interim"], [onPipelineState, "pipeline-state"], [onPipelineError, "pipeline-error"], [onPipelineDropped, "pipeline-dropped"], [onRetranslateProgress, "retranslate-progress"],
-      [onAudioLevel, "audio-level"], [onSettingsChanged, "settings-changed"], [onModelDownload, "model-download"], [onUpdateProgress, "update-progress"], [onNavigate, "navigate"],
+      [onAudioLevel, "audio-level"], [onSettingsChanged, "settings-changed"], [onModelDownload, "model-download"], [onUpdateProgress, "update-progress"], [onNavigate, "navigate"], [onMediaProgress, "media-progress"], [onPresetAutoSwitched, "preset-auto-switched"], [onOverlayPin, "overlay-pin"],
     ] as const;
     for (const [subscribe] of subscriptions) await subscribe((payload: unknown) => received.push(payload));
     expect(listen.mock.calls.map(([event]) => event)).toEqual(subscriptions.map(([, event]) => event));

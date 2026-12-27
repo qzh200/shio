@@ -89,11 +89,11 @@ describe("AppShell", () => {
   });
   it("switches pages when a navigate event arrives and ignores invalid payloads", async () => {
     renderWithProviders(<AppShell />); await screen.findByText("等待音频");
-    await act(async () => { bus.emit("navigate", "stats"); });
+    await act(async () => { bus.emit("navigate", { page: "stats", section: null }); });
     expect(await screen.findByRole("button", { name: "实时翻译" })).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText("等待音频")).not.toBeInTheDocument());
     expect(await screen.findByText("暂无统计数据")).toBeInTheDocument();
-    await act(async () => { bus.emit("navigate", "bogus-page"); });
+    await act(async () => { bus.emit("navigate", { page: "bogus-page", section: null }); });
     expect(screen.queryByText("等待音频")).not.toBeInTheDocument(); expect(screen.getByText("暂无统计数据")).toBeInTheDocument();
   });
 });

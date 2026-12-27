@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as app from "./app"; import * as history from "./history"; import * as overlay from "./overlay";
-import * as providers from "./providers"; import * as session from "./session"; import * as settings from "./settings";
+import * as providers from "./providers"; import * as session from "./session"; import * as sync from "./sync"; import * as settings from "./settings";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 beforeEach(() => { invoke.mockReset(); invoke.mockResolvedValue(undefined); });
@@ -23,6 +23,26 @@ const CALLS: Call[] = [
   [() => providers.engineReadiness(), "engine_readiness"], [() => providers.engineReadiness(draft), "engine_readiness", { settings: draft }], [() => providers.importGlossary(), "import_glossary"], [() => providers.exportGlossary(profiles), "export_glossary", { profiles }], [() => providers.clearTranslationCache(), "clear_translation_cache"],
   [() => providers.detectDocker(), "detect_docker"], [() => app.shortcutStatus(), "shortcut_status"], [() => app.checkUpdate(), "check_update"], [() => app.installUpdate(), "install_update"], [() => app.exportDiagnostics(), "export_diagnostics"],
   [() => app.dataStats(), "data_stats"], [() => app.runtimeStats(), "runtime_stats"], [() => app.openLogsDir(), "open_logs_dir"],
+  [() => app.resetRuntimeStats(), "reset_runtime_stats"], [() => app.pickDirectory(), "pick_directory"], [() => settings.exportPresets(), "export_presets"], [() => settings.importPresets(), "import_presets"],
+  [() => history.listSessionsPage(10, 0, { tags: ["a"], from: null, to: null, language: null, speaker: null }), "list_sessions_page", { limit: 10, offset: 0, filter: { tags: ["a"], from: null, to: null, language: null, speaker: null } }],
+  [() => history.retranslateSegments(1, [2, 3], true), "retranslate_segments", { sessionId: 1, segmentIds: [2, 3], force: true }], [() => history.cancelRetranslate(1), "cancel_retranslate", { sessionId: 1 }],
+  [() => history.updateSegment(9, { original: "hi", translated: "嗨", translatedSecondary: "", translatedExtra: ["a"], speaker: "A" }), "update_segment", { segmentId: 9, original: "hi", translated: "嗨", translatedSecondary: "", translatedExtra: ["a"], speaker: "A" }],
+  [() => history.exportSession(5, "srt", { variant: "translated", startMs: 1, endMs: 2 }), "export_session", { sessionId: 5, format: "srt", variant: "translated", startMs: 1, endMs: 2 }], [() => history.exportLibrary("md", "original"), "export_library", { format: "md", variant: "original" }],
+  [() => history.deleteSessions([1, 2]), "delete_sessions", { ids: [1, 2] }], [() => history.deleteSegments([3]), "delete_segments", { ids: [3] }], [() => history.setSessionsTags([1], ["tag"]), "set_sessions_tags", { ids: [1], tags: ["tag"] }],
+  [() => history.replaceInSession(1, "a", "b", "both"), "replace_in_session", { sessionId: 1, query: "a", replacement: "b", fields: "both" }], [() => history.updateSegmentSpeaker(3, "Alice"), "update_segment_speaker", { segmentId: 3, speaker: "Alice" }],
+  [() => history.updateSegmentSpeaker(3, null), "update_segment_speaker", { segmentId: 3, speaker: null }], [() => history.exportSessions([1, 2], "srt"), "export_sessions", { ids: [1, 2], format: "srt" }], [() => history.exportSessions([1], "srt", "bilingual"), "export_sessions", { ids: [1], format: "srt", variant: "bilingual" }],
+  [() => history.listTranslationMemory(), "list_translation_memory"], [() => history.deleteTranslationMemory(4), "delete_translation_memory", { id: 4 }], [() => history.clearTranslationMemory(), "clear_translation_memory"],
+  [() => history.usageReport(30), "usage_report", { days: 30 }], [() => history.exportUsageReport("csv"), "export_usage_report", { format: "csv" }], [() => history.backupData("pass"), "backup_data", { passphrase: "pass" }],
+  [() => history.restoreBackup("pass"), "restore_backup", { passphrase: "pass" }], [() => history.listTags(), "list_tags"], [() => history.setSessionTags(1, ["t"]), "set_session_tags", { sessionId: 1, tags: ["t"] }],
+  [() => history.listBookmarks(1), "list_bookmarks", { sessionId: 1 }], [() => history.addBookmark(1, 100, "label"), "add_bookmark", { sessionId: 1, tsMs: 100, label: "label" }], [() => history.deleteBookmark(2), "delete_bookmark", { bookmarkId: 2 }],
+  [() => history.renameSpeaker(1, "A", "B"), "rename_speaker", { sessionId: 1, from: "A", to: "B" }], [() => history.glossaryCandidates(), "glossary_candidates"], [() => history.glossaryCandidates(1), "glossary_candidates", { sessionId: 1 }],
+  [() => history.glossaryCandidates(null, 20), "glossary_candidates", { limit: 20 }], [() => history.mergeSessions([1, 2]), "merge_sessions", { sessionIds: [1, 2] }], [() => history.mergeSessions([1], "合并"), "merge_sessions", { sessionIds: [1], title: "合并" }],
+  [() => history.splitSession(1, 2), "split_session", { sessionId: 1, atSegmentId: 2 }], [() => history.importSubtitles("srt", "data"), "import_subtitles", { format: "srt", content: "data" }], [() => history.summarizeSession(1), "summarize_session", { sessionId: 1 }],
+  [() => history.listVoiceprints(), "list_voiceprints"], [() => history.registerVoiceprint("Alice", 5), "register_voiceprint", { name: "Alice", segmentId: 5 }], [() => history.deleteVoiceprint(6), "delete_voiceprint", { id: 6 }],
+  [() => providers.importSpeechModel(), "import_speech_model"], [() => providers.importSpeechModel("C:/m.bin"), "import_speech_model", { path: "C:/m.bin" }], [() => providers.recommendSpeechModel(), "recommend_speech_model"],
+  [() => overlay.snapOverlay("top-right"), "snap_overlay", { slot: "top-right" }], [() => overlay.setOverlayWindowMode("split"), "set_overlay_window_mode", { mode: "split" }], [() => overlay.setOverlayPin(3), "set_overlay_pin", { segmentId: 3 }],
+  [() => overlay.getOverlayPin(), "get_overlay_pin"], [() => overlay.getWebOverlayInfo(), "get_web_overlay_info"],
+  [() => sync.syncExport("pass"), "sync_export", { passphrase: "pass" }], [() => sync.syncImport("pass"), "sync_import", { passphrase: "pass" }], [() => sync.syncNow(), "sync_now"], [() => sync.syncStatus(), "sync_status"], [() => sync.setSyncPassphrase("pass"), "set_sync_passphrase", { passphrase: "pass" }], [() => sync.setSyncPassphrase(null), "set_sync_passphrase", { passphrase: null }],
 ];
 describe("api contract", () => {
   it("forwards exact command names and camelCase args", async () => {
