@@ -13,6 +13,7 @@
     "fetch:sherpa": "node scripts/fetch-sherpa.mjs",
     "typecheck": "tsc --noEmit",
     "check:versions": "node scripts/check-versions.mjs",
+    "check:release": "node scripts/check-release-config.mjs",
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
     "lint": "eslint .",
