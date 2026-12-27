@@ -2,7 +2,5 @@
 use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
 pub fn notify(app: &AppHandle, title: &str, body: &str) {
-    if let Err(err) = app.notification().builder().title(title).body(body).show() {
-        log::warn!("发送系统通知失败（{title}）：{err}");
-    }
+    if let Err(err) = app.notification().builder().title(title).body(body).show() { log::warn!("发送系统通知失败（{title}）：{err}"); }
 }
