@@ -15,17 +15,16 @@ vi.mock("@/lib/api/events", () => bus.api);
 
 const READY: EngineReadiness = { asr: { ready: true, code: "asr.model_ready", detail: "ok" }, translation: { ready: true, code: "translation.ready", detail: "ok" }, issues: [] };
 const RUNNING: PipelineState = { running: true, sessionId: 1, phase: "listening", error: null };
-const SEGMENT: SubtitleSegment = { id: 1, sessionId: 1, tsMs: 1_700_000_000_000, original: "hello", translated: "你好", translatedSecondary: null, detectedLang: "en", targetLang: "zh-CN", speaker: null, durationMs: 900, latencyMs: 200, translatedExtra: [], edited: false, translationSkipped: false, asrMs: 0, translateMs: 0 };
+const SEGMENT: SubtitleSegment = { id: 1, sessionId: 1, tsMs: 1_700_000_000_000, original: "hello", translated: "你好", translatedSecondary: null, detectedLang: "en", targetLang: "zh-CN", durationMs: 900, latencyMs: 200, translatedExtra: [], edited: false, translationSkipped: false, asrMs: 0, translateMs: 0 };
 const FAILED: SubtitleSegment = { ...SEGMENT, id: 2, tsMs: SEGMENT.tsMs + 1000, original: "world", translated: null, translationSkipped: false };
-const RUNTIME = { droppedSegments: 0, retryAttempts: 0, cacheHits: 0, cacheMisses: 0, cacheEntries: 0, reconnects: 0, micMuted: false, fallbacks: 0, providerFailures: 0, lastProvider: null };
 const OPEN_SESSION = { id: 5, startedAt: "2026-12-25T10:00:00+08:00", endedAt: null, sourceLang: "en", targetLang: "zh-CN", title: null, favorite: false, segmentCount: 2, preview: "上次内容" };
 
 function setupInvoke(overrides: Record<string, unknown> = {}) {
   invokeMock.mockImplementation(handleInvoke({
-    get_settings: makeSettings(), pipeline_state: IDLE_PIPELINE_STATE, last_open_session: null, list_audio_devices: [], list_audio_processes: [], engine_readiness: READY, runtime_stats: RUNTIME,
-    import_media_file: null, cancel_media_import: true, add_bookmark: { id: 1, sessionId: 1, tsMs: SEGMENT.tsMs, label: "hello", createdAt: "2026-12-26T10:00:00+08:00" },
-    start_session: RUNNING, stop_session: IDLE_PIPELINE_STATE, pause_session: { ...RUNNING, phase: "paused" }, resume_session: RUNNING, patch_settings: makeSettings(), toggle_mic_mute: true,
-    apply_scene_preset: makeSettings(), retranslate_segment: SEGMENT, end_open_session: undefined, export_session: "C:\\exports\\srt.srt", delete_session: undefined, ...overrides,
+    get_settings: makeSettings(), pipeline_state: IDLE_PIPELINE_STATE, last_open_session: null, list_audio_devices: [], list_audio_processes: [], engine_readiness: READY,
+    import_media_file: null, cancel_media_import: true,
+    start_session: RUNNING, stop_session: IDLE_PIPELINE_STATE, pause_session: { ...RUNNING, phase: "paused" }, resume_session: RUNNING, patch_settings: makeSettings(),
+    retry_live_segments: [{ ...FAILED, translated: "世界" }], end_open_session: undefined, export_session: "C:\\exports\\srt.srt", delete_session: undefined, ...overrides,
   }));
 }
 const emit = (...events: Array<[Parameters<typeof bus.emit>[0], unknown]>) => act(async () => { for (const [name, payload] of events) bus.emit(name, payload); });
@@ -33,6 +32,43 @@ async function renderLive(props: LivePageProps = {}) { renderWithProviders(<Live
 beforeEach(() => { invokeMock.mockReset(); bus.reset(); setupInvoke(); Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn(async () => {}) } }); });
 
 describe("LivePage extra interactions", () => {
+  it("keeps a private original-only run local and exports the retained rows explicitly", async () => {
+    const user = userEvent.setup();
+    const defaults = makeSettings();
+    const privateRun: PipelineState = { ...RUNNING, sessionId: -2, effective: { asrProvider: "sherpa", fallbackProviders: [], targetLanguage: "zh-CN", saveHistory: false, keepAudio: false } };
+    setupInvoke({ get_settings: makeSettings({ history: { ...defaults.history, enabled: false } }), start_session: privateRun,
+      stop_session: { ...privateRun, running: false, phase: "idle" }, export_live_subtitles: "C:\\exports\\private.txt" });
+    await renderLive();
+    await user.click(await screen.findByRole("button", { name: "只看原文" }));
+    expect(screen.getByRole("switch", { name: "保存本场" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "开始会话" }));
+    expect(invokeMock).toHaveBeenCalledWith("start_session", { resume: false, options: { translationEnabled: false } });
+    const row = { ...FAILED, sessionId: -2, translationSkipped: true };
+    await emit(["subtitle", row]);
+    await user.click(screen.getByRole("button", { name: "停止会话" }));
+    await user.click(await screen.findByRole("button", { name: "导出本场 TXT" }));
+    expect(invokeMock).toHaveBeenCalledWith("export_live_subtitles", expect.objectContaining({ segments: [row], format: "txt" }));
+    expect(invokeMock).not.toHaveBeenCalledWith("export_session", expect.anything());
+  });
+  it("retains the first subtitle received before the running session snapshot", async () => {
+    let resolveState!: (state: PipelineState) => void;
+    setupInvoke({ pipeline_state: new Promise<PipelineState>((resolve) => { resolveState = resolve; }) });
+    await renderLive();
+    await emit(["subtitle", SEGMENT], ["subtitle", { ...SEGMENT, sessionId: 99, id: 99, original: "from another run" }]);
+    await act(async () => resolveState(RUNNING));
+    expect(await screen.findByText("你好")).toBeInTheDocument();
+    expect(screen.queryByText("from another run")).not.toBeInTheDocument();
+  });
+
+  it("uses the requested original-only mode when retrying an audio start error", async () => {
+    const user = userEvent.setup();
+    await renderLive();
+    await emit(["pipeline-error", { phase: "音频", message: "device unavailable" }]);
+    await user.click(screen.getByRole("button", { name: "只看原文" }));
+    await user.click(screen.getByRole("button", { name: "重新开始" }));
+    expect(invokeMock).toHaveBeenCalledWith("start_session", { resume: false, options: { translationEnabled: false } });
+  });
+
   it("patches device, microphone device and excluded processes from the live controls", async () => {
     const user = userEvent.setup(), base = makeSettings();
     const initial = makeSettings({ audio: { ...base.audio, source: "mix", deviceId: null, micDeviceId: null, excludeProcesses: [] } });
@@ -51,30 +87,6 @@ describe("LivePage extra interactions", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { micDeviceId: "spk" } } }));
   });
 
-  it("toggles microphone mute while running and reports failures", async () => {
-    const user = userEvent.setup(), base = makeSettings();
-    setupInvoke({ get_settings: makeSettings({ audio: { ...base.audio, source: "microphone" } }), pipeline_state: RUNNING, runtime_stats: { ...RUNTIME, micMuted: false }, toggle_mic_mute: true });
-    await renderLive();
-    const button = await screen.findByTestId("mic-mute-toggle");
-    await user.click(button);
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("toggle_mic_mute"));
-    expect(await screen.findByText("取消静音")).toBeInTheDocument();
-    setupInvoke({ get_settings: makeSettings({ audio: { ...base.audio, source: "microphone" } }), pipeline_state: RUNNING, runtime_stats: { ...RUNTIME, micMuted: true }, toggle_mic_mute: () => { throw new Error("denied"); } });
-    await user.click(await screen.findByTestId("mic-mute-toggle"));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("toggle_mic_mute"));
-  });
-
-  it("changes the scene preset and reports preset failures", async () => {
-    const user = userEvent.setup();
-    setupInvoke({ apply_scene_preset: (args?: Record<string, unknown>) => ({ ...makeSettings(), general: { ...makeSettings().general, presets: makeSettings().general.presets.map((p) => p.id === args?.id ? { ...p, name: "会议" } : p) } }) });
-    await renderLive();
-    const preset = await screen.findByRole("combobox", { name: "场景预设" });
-    await waitFor(() => expect(preset).toBeEnabled());
-    await user.click(preset); await user.click(await screen.findByRole("option", { name: "会议" }));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("apply_scene_preset", { id: "meeting" }));
-    setupInvoke({ apply_scene_preset: () => { throw new Error("preset failed"); } });
-  });
-
   it("retries a failed subtitle and copies subtitles from the feed", async () => {
     const user = userEvent.setup();
     await renderLive();
@@ -84,18 +96,39 @@ describe("LivePage extra interactions", () => {
     await user.click(screen.getAllByRole("button", { name: "复制字幕" })[0]);
     expect(writeText).toHaveBeenCalledWith("hello\n你好");
     await user.click(screen.getByRole("button", { name: "重试翻译" }));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("retranslate_segment", { segmentId: 2 }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("retry_live_segments", { sessionId: 1, segmentIds: [2] }));
+    expect(await screen.findByText("世界")).toBeInTheDocument();
   });
 
-  it("reports retry failure and bookmark failure", async () => {
+  it("reports retry failure", async () => {
     const user = userEvent.setup();
-    setupInvoke({ retranslate_segment: () => { throw new Error("retry failed"); }, add_bookmark: () => { throw new Error("bookmark failed"); } });
+    setupInvoke({ retry_live_segments: () => { throw new Error("retry failed"); } });
     await renderLive();
     await emit(["pipeline-state", RUNNING], ["subtitle", SEGMENT], ["subtitle", FAILED]);
     await user.click(await screen.findByRole("button", { name: "重试翻译" }));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("retranslate_segment", { segmentId: 2 }));
-    await user.click(screen.getByTestId("bookmark-button"));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("add_bookmark", expect.anything()));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("retry_live_segments", { sessionId: 1, segmentIds: [2] }));
+  });
+
+  it("only sends retained failed rows from a private run and keeps the successful translation", async () => {
+    const user = userEvent.setup(), sessionId = -9;
+    const failed = { ...FAILED, sessionId };
+    setupInvoke({ retry_live_segments: [{ ...failed, translated: "世界" }] });
+    await renderLive();
+    await emit(["pipeline-state", { ...RUNNING, sessionId, effective: { asrProvider: "sherpa", translationProvider: "google", fallbackProviders: [], targetLanguage: "zh-CN", saveHistory: false, keepAudio: false } }],
+      ["subtitle", { ...SEGMENT, sessionId }], ["subtitle", failed]);
+    await user.click(await screen.findByRole("button", { name: "补译失败段" }));
+    expect(invokeMock).toHaveBeenCalledWith("retry_live_segments", { sessionId, segments: [failed] });
+    expect(await screen.findByText("世界")).toBeInTheDocument();
+    expect(screen.getByText("你好")).toBeInTheDocument();
+  });
+
+  it("marks the gap in the subtitle feed when the audio source disconnects", async () => {
+    await renderLive();
+    await emit(["pipeline-state", RUNNING], ["subtitle", SEGMENT], ["pipeline-state", { ...RUNNING, phase: "reconnecting" }]);
+    expect(await screen.findByText("音源中断，正在自动重新连接。")).toBeInTheDocument();
+    expect(screen.getByRole("log")).toHaveTextContent("音源中断，此处可能缺少字幕");
+    await emit(["pipeline-state", RUNNING]);
+    expect(screen.getByRole("log")).toHaveTextContent("音源中断，此处可能缺少字幕");
   });
 
   it("shows phase-specific error titles and navigates to the matching settings section", async () => {
@@ -127,9 +160,9 @@ describe("LivePage extra interactions", () => {
   it("confirms audio source switching while running and cancels from the dialog", async () => {
     const user = userEvent.setup();
     await renderLive();
-    await waitFor(() => expect(screen.getByRole("button", { name: "开始翻译" })).toBeEnabled());
-    await user.click(screen.getByRole("button", { name: "开始翻译" }));
-    await screen.findByRole("button", { name: "停止翻译" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "开始会话" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "开始会话" }));
+    await screen.findByRole("button", { name: "停止会话" });
     await user.click(screen.getByRole("button", { name: "麦克风" }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("切换音频来源");
@@ -172,14 +205,14 @@ describe("LivePage extra interactions", () => {
     await screen.findByTestId("open-session-banner");
     await user.click(screen.getByRole("button", { name: "结束该会话" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("end_open_session"));
-    await emit(["pipeline-dropped", { sessionId: 1, dropped: 4 }]);
+    await emit(["pipeline-state", RUNNING], ["pipeline-dropped", { sessionId: 1, dropped: 4 }]);
     expect(await screen.findByTestId("dropped-segments-badge")).toHaveTextContent("已跳过 4 段");
   });
 
   it("supports feed scrolling, jump-to-latest, search toggle and truncation notice", async () => {
     const user = userEvent.setup(), onOpenHistory = vi.fn();
     await renderLive({ onOpenHistory });
-    await emit(["subtitle", SEGMENT]);
+    await emit(["pipeline-state", RUNNING], ["subtitle", SEGMENT]);
     const log = await screen.findByRole("log", { name: "字幕流" });
     Object.defineProperty(log, "scrollHeight", { configurable: true, value: 1000 });
     Object.defineProperty(log, "clientHeight", { configurable: true, value: 400 });

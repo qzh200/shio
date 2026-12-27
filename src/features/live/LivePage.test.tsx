@@ -14,11 +14,10 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 vi.mock("@/lib/api/events", () => bus.api);
 const READY: EngineReadiness = { asr: { ready: true, code: "asr.model_ready", detail: "Whisper 模型已就绪" }, translation: { ready: true, code: "translation.ready", detail: "Google 可用" }, issues: [] };
 const RUNNING_STATE: PipelineState = { running: true, sessionId: 1, phase: "listening", error: null };
-const SEGMENT: SubtitleSegment = { id: 1, sessionId: 1, tsMs: 1_700_000_000_000, original: "hello", translated: "你好", translatedSecondary: null, detectedLang: "en", targetLang: "zh-CN", speaker: null, durationMs: 900, latencyMs: 200, translatedExtra: [], edited: false, translationSkipped: false, asrMs: 0, translateMs: 0 };
-const RUNTIME_STATS = { droppedSegments: 0, retryAttempts: 0, cacheHits: 0, cacheMisses: 0, cacheEntries: 0, reconnects: 0, micMuted: false, fallbacks: 0, providerFailures: 0, lastProvider: null };
+const SEGMENT: SubtitleSegment = { id: 1, sessionId: 1, tsMs: 1_700_000_000_000, original: "hello", translated: "你好", translatedSecondary: null, detectedLang: "en", targetLang: "zh-CN", durationMs: 900, latencyMs: 200, translatedExtra: [], edited: false, translationSkipped: false, asrMs: 0, translateMs: 0 };
 const OPEN_SESSION = { id: 5, startedAt: "2026-12-25T10:00:00+08:00", endedAt: null, sourceLang: "en", targetLang: "zh-CN", title: null, favorite: false, segmentCount: 2, preview: "上次内容" };
 function setupInvoke(overrides: Record<string, unknown> = {}) {
-  invokeMock.mockImplementation(handleInvoke({ get_settings: makeSettings(), pipeline_state: IDLE_PIPELINE_STATE, last_open_session: null, list_audio_devices: [], list_audio_processes: [], engine_readiness: READY, runtime_stats: RUNTIME_STATS, import_media_file: null, cancel_media_import: false, add_bookmark: { id: 1, sessionId: 1, tsMs: 1_700_000_000_000, label: "hello", createdAt: "2026-12-26T10:00:00+08:00" }, start_session: RUNNING_STATE, stop_session: IDLE_PIPELINE_STATE, notify_user: undefined, end_open_session: undefined, ...overrides }));
+  invokeMock.mockImplementation(handleInvoke({ get_settings: makeSettings(), pipeline_state: IDLE_PIPELINE_STATE, last_open_session: null, list_audio_devices: [], list_audio_processes: [], engine_readiness: READY, import_media_file: null, cancel_media_import: false, start_session: RUNNING_STATE, stop_session: IDLE_PIPELINE_STATE, notify_user: undefined, end_open_session: undefined, ...overrides }));
 }
 const emit = (...events: Array<[Parameters<typeof bus.emit>[0], unknown]>) => act(async () => { for (const [name, payload] of events) bus.emit(name, payload); });
 const renderLive = async (props: LivePageProps = {}) => { renderWithProviders(<LivePage {...props} />, { pipeline: true }); await screen.findByText("等待音频"); };
@@ -27,12 +26,13 @@ describe("LivePage", () => {
   it("shows the idle empty state and starts a session", async () => {
     const user = userEvent.setup();
     await renderLive();
-    expect(screen.getByText("选择音频来源并点击「开始翻译」，识别与译文会实时出现在这里。")).toBeInTheDocument();
-    const startButton = screen.getByRole("button", { name: "开始翻译" });
+    expect(screen.getByText("选择音频来源并点击「开始会话」，识别与译文会实时出现在这里。")).toBeInTheDocument();
+    const startButton = screen.getByRole("button", { name: "开始会话" });
     await waitFor(() => expect(startButton).toBeEnabled()); await user.click(startButton);
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_session", { resume: false }));
-    expect(await screen.findByRole("button", { name: "停止翻译" })).toBeInTheDocument(); expect(screen.getByText("监听中")).toBeInTheDocument();
-    expect(await screen.findByText("检测到语音后，字幕会显示在这里。")).toBeInTheDocument(); expect(screen.queryByText(/Sherpa/)).not.toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "停止会话" })).toBeInTheDocument(); expect(screen.getByText("监听中")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "暂停" })).toBeInTheDocument();
+    expect(screen.getByText("等待音频")).toBeInTheDocument(); expect(screen.queryByText("检测到语音后，字幕会显示在这里。")).not.toBeInTheDocument(); expect(screen.queryByText(/Sherpa/)).not.toBeInTheDocument();
   });
   it("renders subtitle events and interim placeholders", async () => {
     await renderLive(); await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("get_settings"));
@@ -57,7 +57,7 @@ describe("LivePage", () => {
   });
   it("shows the error banner and dropped-segment badge from pipeline events", async () => {
     await renderLive();
-    await emit(["pipeline-error", { phase: "翻译", message: "provider failed" }], ["pipeline-dropped", { sessionId: 1, dropped: 3 }]);
+    await emit(["pipeline-state", RUNNING_STATE], ["pipeline-error", { phase: "翻译", message: "provider failed" }], ["pipeline-dropped", { sessionId: 1, dropped: 3 }]);
     expect(await screen.findByText("翻译出错")).toBeInTheDocument(); expect(screen.getByText("provider failed")).toBeInTheDocument();
     expect(screen.getByTestId("dropped-segments-badge")).toHaveTextContent("已跳过 3 段");
   });
@@ -103,14 +103,24 @@ describe("LivePage", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("end_open_session"));
     await waitFor(() => expect(screen.queryByTestId("open-session-banner")).not.toBeInTheDocument());
   });
-  it("shows transcription-only badge and privacy note without duplicate sidebar badges", async () => {
-    const base = makeSettings();
+  it("shows transcription-only badge, settings link and privacy note without duplicate sidebar badges", async () => {
+    const user = userEvent.setup(), onOpenSettings = vi.fn(), base = makeSettings();
     setupInvoke({ get_settings: makeSettings({ translation: { ...base.translation, enabled: false }, history: { ...base.history, enabled: false } }) });
-    await renderLive(); await waitFor(() => expect(screen.getByTestId("transcription-only-badge")).toBeInTheDocument());
+    await renderLive({ onOpenSettings });
+    expect(await screen.findByText("选择音频来源并点击「开始会话」，识别结果会实时出现在这里。")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("transcription-only-badge")).toBeInTheDocument());
+    expect(screen.getByTestId("transcription-only-badge")).toHaveTextContent("仅识别");
     expect(screen.queryByTestId("privacy-mode-badge")).not.toBeInTheDocument(); expect(screen.queryByTestId("provider-health-badge")).not.toBeInTheDocument();
     expect(screen.getByText("隐私模式：导入为临时会话，不写入历史，完成后可导出后删除。")).toBeInTheDocument();
-    await emit(["pipeline-state", RUNNING_STATE], ["subtitle-interim", { sessionId: 1, interimId: 3, tsMs: Date.now(), original: "hello", detectedLang: "en", durationMs: 300, translated: "你好（推测）", targetLang: "zh-CN" }]);
+    await user.click(screen.getByRole("button", { name: "开启翻译" }));
+    expect(onOpenSettings).toHaveBeenCalledWith("translation");
+    await emit(["pipeline-state", RUNNING_STATE]);
+    expect(screen.queryByText("正在聆听，检测到语音后会自动生成字幕。")).not.toBeInTheDocument();
+    expect(screen.queryByText("不保存历史或录音")).not.toBeInTheDocument();
+    await emit(["subtitle-interim", { sessionId: 1, interimId: 3, tsMs: Date.now(), original: "hello", detectedLang: "en", durationMs: 300, translated: "你好（推测）", targetLang: "zh-CN" }]);
     expect(await screen.findByTestId("interim-translation-3")).toHaveTextContent("你好（推测）"); expect(screen.queryByText("翻译中…")).not.toBeInTheDocument();
+    await emit(["subtitle", { ...SEGMENT, translated: null, translationSkipped: true }]);
+    expect(await screen.findByText("hello")).toBeInTheDocument(); expect(screen.queryByText("未翻译")).not.toBeInTheDocument();
   });
   it("imports offline media directly, shows progress and cancels running tasks", async () => {
     const user = userEvent.setup();
@@ -136,16 +146,6 @@ describe("LivePage", () => {
     await user.click(screen.getByRole("button", { name: "删除" }));
     await waitFor(() => expect(screen.queryByText("broken.mp3")).not.toBeInTheDocument());
   });
-  it("adds a bookmark for the latest subtitle while running", async () => {
-    const user = userEvent.setup();
-    await renderLive(); expect(screen.queryByTestId("bookmark-button")).not.toBeInTheDocument();
-    await emit(["pipeline-state", RUNNING_STATE]); expect(screen.queryByTestId("bookmark-button")).not.toBeInTheDocument();
-    await emit(["subtitle", SEGMENT]);
-    const bookmarkButton = await screen.findByTestId("bookmark-button");
-    expect(bookmarkButton).toHaveTextContent("标记当前字幕");
-    await user.click(bookmarkButton);
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("add_bookmark", { sessionId: 1, tsMs: SEGMENT.tsMs, label: "hello" }));
-  });
   it("patches only the audio source when switching and keeps saved device selections", async () => {
     const user = userEvent.setup(), base = makeSettings();
     setupInvoke({ get_settings: makeSettings({ audio: { ...base.audio, source: "loopback", deviceId: "dev-1", micDeviceId: "mic-1", processNames: ["chrome.exe"] } }) });
@@ -158,19 +158,22 @@ describe("LivePage", () => {
     await renderLive();
     expect(await screen.findByLabelText("系统声音设备")).toBeInTheDocument(); expect(screen.getByLabelText("麦克风设备")).toBeInTheDocument();
   });
-  it("locks the preset select while running", async () => {
+  it("keeps VAD threshold and percent on the audio level meter without a status label", async () => {
     await renderLive();
-    const preset = await screen.findByRole("combobox", { name: "场景预设" });
-    await waitFor(() => expect(preset).toBeEnabled());
-    await emit(["pipeline-state", RUNNING_STATE]);
-    expect(await screen.findByTestId("preset-locked-hint")).toHaveTextContent("停止会话后可切换场景预设"); expect(screen.getByRole("combobox", { name: "场景预设" })).toBeDisabled();
-  });
-  it("shows a real RMS meter with a single VAD threshold label", async () => {
-    await renderLive();
-    expect(screen.getByTestId("vad-threshold-label")).toHaveTextContent("阈值 0.012"); expect(screen.getByTestId("vad-threshold-label")).not.toHaveAttribute("title"); expect(screen.getAllByTestId("vad-threshold-line")).toHaveLength(1);
+    const meter = screen.getByRole("meter", { name: "音频电平" });
+    expect(meter).toHaveAttribute("title", "当前 0% · 阈值 0.012");
+    expect(meter).toHaveAttribute("aria-valuetext", "当前 0%");
+    expect(screen.queryByTestId("audio-level-status")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("vad-threshold-label")).not.toBeInTheDocument(); expect(screen.queryByText("阈值 0.012")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("vad-threshold-line")).toHaveLength(1);
     await emit(["pipeline-state", RUNNING_STATE], ["audio-level", { rms: 0.5 }]);
-    const meter = await screen.findByRole("meter", { name: "音频电平" });
-    expect(meter).toHaveAttribute("aria-valuenow", "50"); expect(screen.getByText("当前 50%")).toBeInTheDocument();
+    expect(meter).toHaveAttribute("aria-valuenow", "50"); expect(meter).toHaveAttribute("title", "当前 50% · 阈值 0.012");
+    expect(meter).toHaveAttribute("aria-valuetext", "当前 50%");
+    expect(screen.getByText("当前 50%")).toBeInTheDocument();
+    await emit(["audio-level", { rms: 0.005 }]);
+    expect(meter).toHaveAttribute("aria-valuenow", "1");
+    await emit(["audio-level", { rms: 0.001 }]);
+    expect(meter).toHaveAttribute("aria-valuenow", "0");
   });
   it("supports selecting multiple target apps for process audio", async () => {
     const user = userEvent.setup(), base = makeSettings();
@@ -181,7 +184,7 @@ describe("LivePage", () => {
   it("searches subtitles with Ctrl+F, navigates matches and clears on Escape", async () => {
     const user = userEvent.setup();
     await renderLive();
-    await emit(["subtitle", SEGMENT], ["subtitle", { ...SEGMENT, id: 2, tsMs: SEGMENT.tsMs + 1000, original: "world", translated: "世界" }]);
+    await emit(["pipeline-state", RUNNING_STATE], ["subtitle", SEGMENT], ["subtitle", { ...SEGMENT, id: 2, tsMs: SEGMENT.tsMs + 1000, original: "world", translated: "世界" }]);
     expect(await screen.findByText("你好")).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "f", ctrlKey: true });
     const input = await screen.findByRole("searchbox", { name: "搜索关键字" });
@@ -199,15 +202,15 @@ describe("LivePage", () => {
     renderWithProviders(<LivePage />, { pipeline: true });
     expect(await screen.findByTestId("settings-error")).toHaveTextContent("设置加载失败");
     fail = false; await user.click(screen.getByRole("button", { name: "重试" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "开始翻译" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "开始会话" })).toBeEnabled());
   });
   it("closes the switch dialog when saving audio settings fails", async () => {
     const user = userEvent.setup();
     setupInvoke({ patch_settings: () => { throw new Error("disk full"); } });
     await renderLive();
-    const startButton = screen.getByRole("button", { name: "开始翻译" });
+    const startButton = screen.getByRole("button", { name: "开始会话" });
     await waitFor(() => expect(startButton).toBeEnabled()); await user.click(startButton);
-    await screen.findByRole("button", { name: "停止翻译" }); await user.click(screen.getByRole("button", { name: "麦克风" }));
+    await screen.findByRole("button", { name: "停止会话" }); await user.click(screen.getByRole("button", { name: "麦克风" }));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "确认切换" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -221,5 +224,14 @@ describe("LivePage", () => {
     await emit(["pipeline-state", IDLE_PIPELINE_STATE]);
     const summary = await screen.findByTestId("session-summary");
     expect(summary).toHaveTextContent("会话已结束"); expect(summary).not.toHaveTextContent("平均延迟"); expect(screen.getAllByRole("button", { name: "查看历史记录" })).toHaveLength(1);
+  });
+  it("shows session stats without a latency breakdown", async () => {
+    await renderLive();
+    await emit(["pipeline-state", RUNNING_STATE], ["subtitle", { ...SEGMENT, asrMs: 1200, translateMs: 250 }]);
+    expect(await screen.findByTestId("stat-segments")).toHaveTextContent("1");
+    expect(screen.getByTestId("stat-latency")).toHaveTextContent("200 ms");
+    expect(screen.getByTestId("stat-duration")).toBeInTheDocument();
+    expect(screen.queryByTestId("latency-breakdown")).not.toBeInTheDocument();
+    expect(screen.queryByText(/识别计算均值/)).not.toBeInTheDocument();
   });
 });
