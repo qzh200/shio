@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -10,9 +10,12 @@ import type { ModelDownloadPayload } from "@/types";
 import { AppShell } from "@/components/layout/AppShell";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { OverlayApp } from "@/features/overlay/OverlayApp";
+import { StartupSplash } from "@/components/layout/StartupSplash";
 function AppContent() {
   const windowLabel = getCurrentWindow().label, queryClient = useQueryClient();
   const { data: settings } = useQuery({ queryKey: ["settings"], queryFn: getSettings });
+  const [splashDone, setSplashDone] = useState(false);
+  const dismissSplash = useCallback(() => setSplashDone(true), []);
   const resolvedTheme: ResolvedTheme = useTheme(settings?.general.theme ?? "system");
   useEffect(() => {
     let disposed = false; const unlisteners: UnlistenFn[] = [];
@@ -27,7 +30,7 @@ function AppContent() {
   }, [queryClient]);
   const overlay = windowLabel === "overlay" || windowLabel === "overlay-secondary";
   const toaster = <Toaster theme={resolvedTheme} position={overlay ? "bottom-center" : "bottom-right"} richColors closeButton toastOptions={overlay ? undefined : { classNames: { toast: "!rounded-xl !border !border-[var(--border-strong)] !shadow-lift !font-sans" } }} />;
-  return <>{overlay ? <OverlayApp /> : <AppShell />}{toaster}</>;
+  return <>{overlay ? <OverlayApp /> : <AppShell />}{!overlay && !splashDone ? <StartupSplash ready={settings !== undefined} onDismiss={dismissSplash} /> : null}{toaster}</>;
 }
 export default function App() {
   const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 10_000, refetchOnWindowFocus: false } } }));

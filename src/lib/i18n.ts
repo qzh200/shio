@@ -16,7 +16,7 @@ export const EN_MESSAGES: Record<string, string> = {
   "隐藏": "Hide", "显示": "Show", "未绑定": "Unbound", "已保存": "Saved", "未配置": "Not configured",
   "已取消": "Cancelled", "当前": "Current", "选择输入设备": "Select input device", "选择语言": "Select a language", "系统默认设备": "System default device",
   "原设备不可用": "Device unavailable", "（默认）": " (default)", "输入设备": "Input device", "音频来源": "Audio source", "音频输入": "Audio input",
-  "加载设置…": "Loading settings…", "设置加载失败": "Failed to load settings", "正在保存设置…": "Saving settings…", "正在切换会话状态…": "Switching session state…", "正在读取音频设备…": "Loading audio devices…",
+  "正在启动": "Starting", "加载设置…": "Loading settings…", "设置加载失败": "Failed to load settings", "正在保存设置…": "Saving settings…", "正在切换会话状态…": "Switching session state…", "正在读取音频设备…": "Loading audio devices…",
   "读取音频设备失败：{error}": "Failed to load audio devices: {error}", "未检测到可用设备，将使用系统默认设备。": "No devices detected; using the system default device.", "已复制到剪贴板": "Copied to clipboard", "复制失败：{error}": "Copy failed: {error}", "当前环境不支持剪贴板": "Clipboard is not supported in this environment",
   "未知时间": "Unknown time", "自动检测": "Auto-detect", "{prefix}：{error}": "{prefix}: {error}", "{seconds} 秒": "{seconds}s", "{minutes} 分 {seconds} 秒": "{minutes}m {seconds}s",
   "{count} 条": "{count} items", "{count} 段": "{count} segments", "系统声音": "System Audio", "麦克风": "Microphone", "系统声音 + 麦克风": "System + Microphone",

@@ -6,15 +6,12 @@ import { Kbd } from "@/components/ui/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { BrandMark } from "./BrandMark";
 
 const REVEAL = "pointer-events-none opacity-0 outline-none transition-[opacity,background-color,color] duration-150 hover:bg-[var(--surface-2)] hover:text-ink focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/70 motion-reduce:transition-none";
 const CONTROL = "flex w-[46px] items-center justify-center outline-none transition-colors duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70";
 const CONTROL_IDLE = "text-ink-muted hover:bg-[var(--surface-2)] hover:text-ink active:bg-[var(--surface-3)]";
 const CONTROL_CLOSE = "text-ink-muted hover:bg-[#c42b1c] hover:text-white active:bg-[#b0261a]";
-
-function BrandMark({ className }: { className?: string }) {
-  return <svg viewBox="0 0 32 32" fill="none" aria-hidden="true" focusable="false" className={cn("block shrink-0", className)}><path d="M6 17.5 C 10 11.8, 14.6 11.8, 17.5 15.6 S 23.2 19.4, 26 14.5" stroke="var(--text-strong)" strokeWidth="3" strokeLinecap="round" /><rect x="9.4" y="22.8" width="13.2" height="2.6" rx="1.3" fill="hsl(var(--primary))" /></svg>;
-}
 
 /** 自绘窗口标题栏：左侧品牌与侧边栏折叠、标题/设置分区面包屑、拖拽区（双击最大化）、搜索入口与右侧窗口控制按钮。 */
 export function TitleBar({ collapsed, width, version, onToggleCollapsed, title, sectionTitle, onOpenPalette }: { collapsed: boolean; width: number; version?: string; onToggleCollapsed: () => void; title: string; sectionTitle?: string; onOpenPalette: () => void }) {
