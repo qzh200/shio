@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref, type UIEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref, type UIEvent } from "react";
 import { AnimatePresence, motion, useReducedMotion, type Transition } from "framer-motion";
-import { ArrowDown, AudioLines, Eye, EyeOff, GripHorizontal, Languages, Lock, Minus, PanelTopClose, PanelTopOpen, Pause, Pin, PinOff, Play, Plus, PointerOff, RotateCcw, Settings as SettingsIcon, ShieldOff, Square, TriangleAlert, Unlock, X, type LucideIcon } from "lucide-react";
+import { ArrowDown, AudioLines, Eye, EyeOff, GripHorizontal, Lock, Minus, PanelTopClose, PanelTopOpen, Pause, Pin, PinOff, Play, Plus, PointerOff, RotateCcw, Settings as SettingsIcon, ShieldOff, Square, TriangleAlert, Unlock, X, type LucideIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ContextMenu, useContextMenu, type ContextMenuItem } from "@/components/layout/ContextMenu";
@@ -9,7 +9,6 @@ import { PHASE_META, sessionPhase } from "@/lib/pipeline-status";
 import { cn } from "@/lib/utils";
 import type { ResolvedTheme } from "@/lib/theme";
 import type { InterimSubtitle, OverlayContrast, OverlaySettings, PipelineState, SubtitleSegment } from "@/types";
-import { parseGlossary, splitByTerms } from "./glossary";
 import { OVERLAY_LINE_HEIGHT, resolveOverlayStyle, resolveOverlayTextEffects, textDirection } from "./overlayStyle";
 
 const CLICK_THROUGH_HINT = "点击穿透已开启，可在主窗口或托盘关闭", IDLE_FADE_MS = 15_000;
@@ -31,8 +30,8 @@ function OverlayToggleChip({ label, text, tooltip, pressed, disabled = false, on
   const feedback = disabled ? "cursor-not-allowed opacity-70" : pressed ? "hover:bg-primary/25 hover:text-primary active:scale-95" : "hover:bg-foreground/[0.12] hover:text-ink active:scale-95";
   return <Tooltip><TooltipTrigger asChild><button type="button" aria-label={label} aria-pressed={pressed} aria-disabled={disabled || undefined} onClick={disabled ? undefined : onClick} className={cn(toggleBtnCls, palette, feedback)}><Icon className="h-3.5 w-3.5" aria-hidden="true" />{text}</button></TooltipTrigger><TooltipContent side="bottom">{tooltip}</TooltipContent></Tooltip>;
 }
-function OverlayFrame({ secondary, idle, reducedMotion, onContextMenu, children }: { secondary?: boolean; idle?: boolean; reducedMotion?: boolean; onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => void; children: ReactNode }) {
-  return <div data-testid="overlay-frame" {...(secondary ? { "data-secondary": "true" } : { "data-idle": idle ? "true" : "false" })} onContextMenu={onContextMenu} className={secondary ? "relative h-full w-full" : cn("group/frame relative h-full w-full", !reducedMotion && "transition-opacity duration-500", idle && "opacity-60 hover:opacity-100")}>{children}</div>;
+function OverlayFrame({ idle, reducedMotion, onContextMenu, children }: { idle?: boolean; reducedMotion?: boolean; onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => void; children: ReactNode }) {
+  return <div data-testid="overlay-frame" data-idle={idle ? "true" : "false"} onContextMenu={onContextMenu} className={cn("group/frame relative h-full w-full", !reducedMotion && "transition-opacity duration-500", idle && "opacity-60 hover:opacity-100")}>{children}</div>;
 }
 function OverlaySurface({ contrast, style }: { contrast: OverlayContrast; style: CSSProperties }) {
   return <div data-testid="overlay-card" aria-hidden="true" className={cn("overlay-surface pointer-events-none absolute inset-0 overflow-hidden rounded-2xl", contrast === "high" && "overlay-contrast-high")} style={style} />;
@@ -50,13 +49,13 @@ function OverlayLine({ id, enter, transition, opacity, dir, className, style, ch
   return <motion.div data-testid={`overlay-line-${id}`} initial={enter} animate={{ opacity, y: 0 }} transition={transition} dir={dir} className={className} style={style}>{children}</motion.div>;
 }
 interface OverlayCardProps {
-  settings: OverlaySettings; glossary?: string; lines: SubtitleSegment[]; interim: InterimSubtitle | null; state: PipelineState; level: number; theme: ResolvedTheme; privacyMode?: boolean; pinned?: SubtitleSegment | null; secondary?: boolean; translationEnabled?: boolean;
+  settings: OverlaySettings; lines: SubtitleSegment[]; interim: InterimSubtitle | null; state: PipelineState; level: number; theme: ResolvedTheme; privacyMode?: boolean; pinned?: SubtitleSegment | null; translationEnabled?: boolean;
   onStart: () => void; onStop: () => void; onHide: () => void; onOpenMain: () => void; onOpenOverlaySettings: () => void; onToggleShowOriginal: () => void; onToggleShowTranslation: () => void; onPatchSettings: (patch: Partial<OverlaySettings>) => void;
-  onPin: (segmentId: number | null) => void; onCycleTargetLanguage: () => void; onPause: () => void; onResume: () => void; onAdjustFontSize: (delta: number) => void; onResetPosition: () => void;
+  onPin: (segmentId: number | null) => void; onPause: () => void; onResume: () => void; onAdjustFontSize: (delta: number) => void; onResetPosition: () => void;
 }
 export function OverlayCard({
-  settings, glossary = "", lines, interim, state, level, theme, privacyMode = false, pinned = null, secondary = false, translationEnabled = true,
-  onStart, onStop, onHide, onOpenMain, onOpenOverlaySettings, onToggleShowOriginal, onToggleShowTranslation, onPatchSettings, onPin, onCycleTargetLanguage, onPause, onResume, onAdjustFontSize, onResetPosition,
+  settings, lines, interim, state, level, theme, privacyMode = false, pinned = null, translationEnabled = true,
+  onStart, onStop, onHide, onOpenMain, onOpenOverlaySettings, onToggleShowOriginal, onToggleShowTranslation, onPatchSettings, onPin, onPause, onResume, onAdjustFontSize, onResetPosition,
 }: OverlayCardProps) {
   const { t } = useI18n();
   const reducedMotion = useReducedMotion() ?? false, meta = PHASE_META[sessionPhase(state.phase)], pulse = state.running && state.phase !== "idle" && state.phase !== "error" && state.phase !== "paused";
@@ -68,7 +67,6 @@ export function OverlayCard({
   const [idle, setIdle] = useState(false), [stickToBottom, setStickToBottom] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
   const { menu: contextMenuState, open: openContextMenu, close: closeContextMenu } = useContextMenu();
-  const { sourceTerms, targetTerms } = useMemo(() => { const pairs = parseGlossary(glossary); return { sourceTerms: pairs.map((pair) => pair.source), targetTerms: pairs.map((pair) => pair.target) }; }, [glossary]);
   useEffect(() => { setIdle(false); if (!state.running || state.phase === "paused") return; const timer = window.setTimeout(() => setIdle(true), IDLE_FADE_MS); return () => window.clearTimeout(timer); }, [state.running, state.phase, lines, interim]);
   useEffect(() => { if (lines.length === 0) setStickToBottom(true); }, [lines.length]);
   useEffect(() => { if (!stickToBottom) return; const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight; }, [lines, interim, stickToBottom]);
@@ -79,41 +77,13 @@ export function OverlayCard({
   const surfaceStyle: CSSProperties = { opacity: resolved.opacity, ...(resolved.background ? { background: resolved.background } : {}), ...(resolved.transparent ? { background: "transparent" } : {}) };
   const contentStyle: CSSProperties = { ...subtitleVars, fontSize: `${effectiveFontSize}px`, lineHeight: OVERLAY_LINE_HEIGHT, ...(settings.fontFamily ? { fontFamily: settings.fontFamily } : {}) };
   const textEffectStyle = (fontSize: string | number): CSSProperties => ({ fontSize, lineHeight: OVERLAY_LINE_HEIGHT, textShadow: effects.textShadow, ...(effects.textStroke ? { WebkitTextStroke: effects.textStroke } : {}) });
-  const renderText = (text: string, terms: string[]) => !settings.highlightTerms || terms.length === 0 ? text : splitByTerms(text, terms).map((part, index) => part.match ? <mark key={index} className="rounded bg-accent-soft px-0.5 text-primary">{part.text}</mark> : <span key={index}>{part.text}</span>);
   const privacyBadge = privacyMode ? <Badge variant="warning" data-testid="overlay-privacy-badge" title={t("隐私模式：不保存历史与音频")} className="pointer-events-none shrink-0 gap-1 border border-warning/40 px-1.5 py-0.5 text-[10px] leading-4"><ShieldOff className="h-2.5 w-2.5" aria-hidden="true" />{t("隐私模式")}</Badge> : null;
-  if (secondary) {
-    return (
-      <OverlayFrame secondary onContextMenu={(event) => event.preventDefault()}>
-        <OverlaySurface contrast={resolved.contrast} style={surfaceStyle} />
-        <OverlayContent style={contentStyle}>
-          <OverlayTopBar dragAttr={dragAttr} className={cn("flex h-8 shrink-0 select-none items-center justify-center gap-2 px-3", settings.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing")}>
-            <GripHorizontal className="h-3 w-3 opacity-40" aria-hidden="true" />{privacyBadge}
-          </OverlayTopBar>
-          {lines.length === 0 && interim === null ? <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-center"><span className="overlay-text text-sm text-ink-muted">{t("等待译文…")}</span></div> : (
-            <OverlayScroll scrollRef={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto px-4 pb-3 pt-1">
-              <div className="flex flex-col gap-1.5">
-                {lines.map((segment, index) => {
-                  const isLatest = index === lines.length - 1, dimmed = settings.highlightCurrent && !isLatest, failed = segment.translated === null && !segment.translationSkipped;
-                  return (
-                    <OverlayLine key={segment.id} id={segment.id} enter={enter} transition={transition} opacity={dimmed ? 0.55 : 1} dir={textDirection(segment.targetLang, settings.autoDirection)} style={textEffectStyle("1em")}
-                      className={cn("overlay-text m-0 whitespace-pre-wrap break-words", dimmed ? "opacity-55" : "opacity-100", isLatest && settings.highlightCurrent ? "font-semibold" : "font-medium", failed && "text-ink-muted")}>{segment.translated ?? (failed ? t("翻译失败") : "")}</OverlayLine>
-                  );
-                })}
-                {interim ? <motion.p key={`interim-${interim.sessionId}-${interim.interimId}`} data-testid="overlay-interim" initial={enter} animate={{ opacity: 0.9, y: 0 }} transition={transition} dir={textDirection(interim.targetLang, settings.autoDirection)} className={interimCls} style={textEffectStyle("1em")}>{interim.translated && interim.translated.trim().length > 0 ? interim.translated : t("翻译中…")}</motion.p> : null}
-              </div>
-            </OverlayScroll>
-          )}
-        </OverlayContent>
-      </OverlayFrame>
-    );
-  }
   const latestLine = lines.length > 0 ? lines[lines.length - 1] : null;
   const pinLabel = t("固定本句"), canPin = pinned !== null || latestLine !== null, paused = state.phase === "paused";
   const togglePin = () => { if (pinned) onPin(null); else if (latestLine) onPin(latestLine.id); };
   const originalForced = !settings.showTranslation, originalShown = originalForced || settings.showOriginal;
   const handleContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
     const items: ContextMenuItem[] = [
-      { label: t("切换目标语言"), icon: Languages, onSelect: onCycleTargetLanguage },
       { label: t("字号增大"), icon: Plus, disabled: settings.autoFont, onSelect: () => onAdjustFontSize(1) },
       { label: t("字号减小"), icon: Minus, disabled: settings.autoFont, onSelect: () => onAdjustFontSize(-1) },
       { label: settings.locked ? t("解锁位置") : t("锁定位置"), icon: settings.locked ? Unlock : Lock, onSelect: () => onPatchSettings({ locked: !settings.locked }) },
@@ -182,19 +152,18 @@ export function OverlayCard({
                     const hasTranslation = settings.showTranslation && segment.translated !== null, failed = settings.showTranslation && segment.translated === null && !segment.translationSkipped;
                     const showOriginalLine = !settings.showTranslation || settings.showOriginal || segment.translated === null;
                     const sideBySide = settings.layout === "side-by-side" && settings.showTranslation && settings.showOriginal && segment.translated !== null;
-                    const speakerChip = settings.speakerLabels && segment.speaker ? <span data-testid="overlay-speaker" className="inline-flex shrink-0 items-center rounded-full bg-foreground/[0.08] px-1.5 py-0.5 text-[10px] font-medium leading-4 text-ink-muted">{segment.speaker}</span> : null;
                     const directionChip = settings.directionLabels && segment.detectedLang && segment.targetLang ? <span data-testid="overlay-direction" className="inline-flex shrink-0 items-center rounded-full border border-foreground/[0.15] px-1.5 py-0.5 font-mono text-[9.5px] font-medium uppercase leading-4 text-ink-muted">{segment.detectedLang.toUpperCase()} → {segment.targetLang.toUpperCase()}</span> : null;
                     const translatedBlock = hasTranslation ? (
                       <>
-                        <p className={cn("overlay-text m-0 whitespace-pre-wrap break-words tracking-[-0.01em]", isLatest && settings.highlightCurrent ? "font-semibold" : "font-medium")} style={textEffectStyle("1em")} dir={textDirection(segment.targetLang, settings.autoDirection)}>{renderText(segment.translated!, targetTerms)}</p>
-                        {segment.translatedSecondary ? <p data-testid="overlay-secondary" className="overlay-text m-0 whitespace-pre-wrap break-words font-normal tracking-[-0.01em]" style={textEffectStyle("0.86em")} dir="auto">{renderText(segment.translatedSecondary, targetTerms)}</p> : null}
-                        {segment.translatedExtra.map((text, extraIndex) => <p key={extraIndex} data-testid="overlay-extra" className="overlay-text m-0 whitespace-pre-wrap break-words font-normal tracking-[-0.01em]" style={textEffectStyle("0.78em")} dir="auto">{renderText(text, targetTerms)}</p>)}
+                        <p className={cn("overlay-text m-0 whitespace-pre-wrap break-words tracking-[-0.01em]", isLatest && settings.highlightCurrent ? "font-semibold" : "font-medium")} style={textEffectStyle("1em")} dir={textDirection(segment.targetLang, settings.autoDirection)}>{segment.translated!}</p>
+                        {segment.translatedSecondary ? <p data-testid="overlay-secondary" className="overlay-text m-0 whitespace-pre-wrap break-words font-normal tracking-[-0.01em]" style={textEffectStyle("0.86em")} dir="auto">{segment.translatedSecondary}</p> : null}
+                        {segment.translatedExtra.map((text, extraIndex) => <p key={extraIndex} data-testid="overlay-extra" className="overlay-text m-0 whitespace-pre-wrap break-words font-normal tracking-[-0.01em]" style={textEffectStyle("0.78em")} dir="auto">{text}</p>)}
                       </>
                     ) : failed ? <div className="flex items-center gap-1.5"><Badge variant="destructive" className="gap-1 px-2 py-0.5 text-[11px]"><TriangleAlert className="h-3 w-3" aria-hidden="true" />{t("翻译失败")}</Badge></div> : null;
-                    const originalBlock = showOriginalLine ? <p className={cn(originalCls, !settings.showTranslation && "font-medium text-ink", !settings.showTranslation && isLatest && settings.highlightCurrent && "font-semibold")} style={textEffectStyle(settings.showTranslation ? "0.78em" : "1em")} dir={textDirection(segment.detectedLang, settings.autoDirection)}>{renderText(segment.original, sourceTerms)}</p> : null;
+                    const originalBlock = showOriginalLine ? <p className={cn(originalCls, !settings.showTranslation && "font-medium text-ink", !settings.showTranslation && isLatest && settings.highlightCurrent && "font-semibold")} style={textEffectStyle(settings.showTranslation ? "0.78em" : "1em")} dir={textDirection(segment.detectedLang, settings.autoDirection)}>{segment.original}</p> : null;
                     return (
                       <OverlayLine key={segment.id} id={segment.id} enter={enter} transition={transition} opacity={dimmed ? 0.6 : 1} className={cn("flex shrink-0 flex-col gap-0.5", dimmed ? "opacity-60" : "opacity-100", sideBySide && "grid grid-cols-2 items-start gap-x-4 gap-y-0.5")}>
-                        {speakerChip || (hasTranslation && directionChip) ? <div className={cn("flex flex-wrap items-center gap-1.5", sideBySide && "col-span-2")}>{speakerChip}{hasTranslation ? directionChip : null}</div> : null}
+                        {hasTranslation && directionChip ? <div className={cn("flex flex-wrap items-center gap-1.5", sideBySide && "col-span-2")}>{directionChip}</div> : null}
                         {sideBySide ? <>{originalBlock}<div className="flex min-w-0 flex-col gap-0.5">{translatedBlock}</div></> : <>{translatedBlock}{originalBlock}</>}
                       </OverlayLine>
                     );

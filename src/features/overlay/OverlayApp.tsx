@@ -8,7 +8,7 @@ import { useOverlay } from "./useOverlay";
 
 export function OverlayApp() {
   const queryClient = useQueryClient(), { t } = useI18n();
-  const { settings, settingsError, retrySettings, lines, interim, state, level, pinned, secondary, start, stop, pause, resume, hide, openMain, openOverlaySettings, cycleTargetLanguage, toggleShowOriginal, toggleShowTranslation, patchOverlay, adjustFontSize, pin, resetPosition } = useOverlay();
+  const { settings, settingsError, retrySettings, lines, interim, state, level, pinned, start, stop, pause, resume, hide, openMain, openOverlaySettings, toggleShowOriginal, toggleShowTranslation, patchOverlay, adjustFontSize, pin, resetPosition } = useOverlay();
   const resolvedTheme = useTheme(settings?.general.theme ?? "system");
   // 悬浮窗通过本地状态持有设置；同步到查询缓存，供 useI18n 读取界面语言。
   useEffect(() => { if (settings) queryClient.setQueryData(["settings"], settings); }, [settings, queryClient]);
@@ -26,10 +26,10 @@ export function OverlayApp() {
   }
   if (!settings) return <div data-testid="overlay-root" className="h-full w-full" style={{ background: "transparent" }} />;
   return (
-    <div data-testid="overlay-root" data-mode={secondary ? "secondary" : "primary"} className="h-full w-full" style={{ background: "transparent" }} onContextMenu={(event) => event.preventDefault()}>
-      <OverlayCard settings={settings.overlay} glossary={settings.translation.glossary} lines={lines} interim={interim} state={state} level={level} theme={resolvedTheme} privacyMode={!settings.history.enabled} pinned={pinned} secondary={secondary} translationEnabled={settings.translation.enabled}
+    <div data-testid="overlay-root" className="h-full w-full" style={{ background: "transparent" }} onContextMenu={(event) => event.preventDefault()}>
+      <OverlayCard settings={settings.overlay} lines={lines} interim={interim} state={state} level={level} theme={resolvedTheme} privacyMode={!settings.history.enabled} pinned={pinned} translationEnabled={settings.translation.enabled}
         onStart={start} onStop={stop} onHide={hide} onOpenMain={openMain} onOpenOverlaySettings={openOverlaySettings} onToggleShowOriginal={toggleShowOriginal} onToggleShowTranslation={toggleShowTranslation} onPatchSettings={patchOverlay}
-        onCycleTargetLanguage={cycleTargetLanguage} onPause={pause} onResume={resume} onAdjustFontSize={adjustFontSize} onPin={pin} onResetPosition={resetPosition} />
+        onPause={pause} onResume={resume} onAdjustFontSize={adjustFontSize} onPin={pin} onResetPosition={resetPosition} />
     </div>
   );
 }

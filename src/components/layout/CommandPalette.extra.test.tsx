@@ -15,21 +15,17 @@ vi.mock("@/lib/api/events", () => bus.api);
 const baseSettings = makeSettings({ general: { ...makeSettings().general, onboarded: true } });
 const RUNNING: PipelineState = { running: true, sessionId: 1, phase: "listening", error: null };
 const PAUSED: PipelineState = { running: true, sessionId: 1, phase: "paused", error: null };
-const RUNTIME = { droppedSegments: 0, retryAttempts: 0, cacheHits: 0, cacheMisses: 0, cacheEntries: 0, reconnects: 0, micMuted: false, fallbacks: 0, providerFailures: 0, lastProvider: null };
 
 function setupInvoke(overrides: Record<string, unknown> = {}) {
   invokeMock.mockImplementation(handleInvoke({
-    get_settings: baseSettings, pipeline_state: IDLE_PIPELINE_STATE, last_open_session: null, runtime_stats: RUNTIME,
+    get_settings: baseSettings, pipeline_state: IDLE_PIPELINE_STATE, last_open_session: null,
     patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(baseSettings, args?.patch),
     start_session: RUNNING, stop_session: IDLE_PIPELINE_STATE, pause_session: PAUSED, resume_session: RUNNING, toggle_overlay: undefined,
-    toggle_mic_mute: true, cycle_target_language: { ...baseSettings, translation: { ...baseSettings.translation, targetLanguage: "ja" } },
-    apply_scene_preset: { ...baseSettings, translation: { ...baseSettings.translation, targetLanguage: "en" } },
     toggle_overlay_show_translation: { ...baseSettings, overlay: { ...baseSettings.overlay, showTranslation: false } },
     toggle_overlay_show_original: { ...baseSettings, overlay: { ...baseSettings.overlay, showOriginal: false } },
     set_overlay_click_through: { ...baseSettings, overlay: { ...baseSettings.overlay, clickThrough: true } },
     reset_overlay_position: baseSettings, check_update: null, open_data_dir: undefined,
-    sync_now: { importedSessions: 1, skippedSessions: 2, importedSegments: 3, exportedSessions: 4, path: "/sync", conflicts: [], mergedSegments: 0 },
-    reset_runtime_stats: RUNTIME, export_diagnostics: "/tmp/diag.zip", ...overrides,
+    export_diagnostics: "/tmp/diag.zip", ...overrides,
   }));
 }
 function renderPalette(overrides: Partial<Parameters<typeof CommandPalette>[0]> = {}) {
@@ -46,7 +42,7 @@ async function runCommand(query: string, optionName: RegExp | string = query) {
 beforeEach(() => { invokeMock.mockReset(); bus.reset(); window.localStorage.clear(); setupInvoke(); });
 
 describe("CommandPalette commands", () => {
-  it("runs session, audio, preset and overlay commands", async () => {
+  it("runs session, audio and overlay commands", async () => {
     renderPalette(); await screen.findByRole("dialog");
     await waitFor(() => expect(screen.getByRole("option", { name: /开始翻译会话/ })).toBeEnabled());
     await runCommand("音频来源：系统声音", /音频来源：系统声音/);
@@ -55,10 +51,6 @@ describe("CommandPalette commands", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_session", { resume: false }));
     await runCommand("显示 / 隐藏悬浮字幕窗");
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("toggle_overlay"));
-    await runCommand("切换目标语言");
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("cycle_target_language"));
-    await runCommand("应用预设：会议");
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("apply_scene_preset", { id: "meeting" }));
     await runCommand("隐藏译文");
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("toggle_overlay_show_translation"));
     await runCommand("隐藏原文");
@@ -69,8 +61,6 @@ describe("CommandPalette commands", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { overlay: { locked: true } } }));
     await runCommand("重置悬浮窗位置");
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("reset_overlay_position"));
-    await runCommand("静音麦克风");
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("toggle_mic_mute"));
   });
 
   it("runs theme, privacy and app utility commands", async () => {
@@ -86,22 +76,16 @@ describe("CommandPalette commands", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("check_update"));
     await runCommand("打开数据目录");
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("open_data_dir"));
-    await runCommand("立即同步");
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("sync_now"));
-    await runCommand("清零运行时统计");
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("reset_runtime_stats"));
     await runCommand("导出诊断信息");
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("export_diagnostics"));
   });
 
-  it("handles command failures, cancellation and missing settings gracefully", async () => {
-    setupInvoke({ check_update: () => { throw new Error("offline"); }, export_diagnostics: null, sync_now: () => { throw new Error("sync failed"); } });
+  it("handles command failures and cancellation gracefully", async () => {
+    setupInvoke({ check_update: () => { throw new Error("offline"); }, export_diagnostics: null });
     renderPalette(); await screen.findByRole("dialog");
     await waitFor(() => expect(screen.getByRole("option", { name: /检查更新/ })).toBeEnabled());
     await runCommand("检查更新");
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("check_update"));
-    await runCommand("立即同步");
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("sync_now"));
     await runCommand("导出诊断信息");
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("export_diagnostics"));
   });
@@ -149,7 +133,7 @@ describe("CommandPalette commands", () => {
     expect(screen.getAllByRole("option", { name: /前往 历史记录/ }).length).toBeGreaterThanOrEqual(1);
   });
 
-  it("updates cached settings after a preset or theme command", async () => {
+  it("updates cached settings after a theme command", async () => {
     const updated: Settings = { ...baseSettings, general: { ...baseSettings.general, theme: "dark" } };
     setupInvoke({ patch_settings: () => updated });
     renderPalette(); await screen.findByRole("dialog");

@@ -4,11 +4,8 @@ export const UNKNOWN_ERROR_MESSAGE = "未知错误";
 const ERROR_CODE_MESSAGES: Record<string, { zh: string; en: string }> = {
   "provider.rate_limited": { zh: "请求过于频繁，请稍后重试", en: "Rate limited. Please try again later." }, "provider.auth": { zh: "服务商凭据无效，请检查 API Key 或密钥", en: "Invalid provider credentials. Check the API key or secret." },
   "provider.timeout": { zh: "服务商请求超时", en: "Provider request timed out." }, "provider.network": { zh: "网络请求失败，请检查网络或代理设置", en: "Network request failed. Check the network or proxy settings." },
-  "provider.quota": { zh: "服务商额度不足或已达上限", en: "Provider quota exceeded." }, "keyring.unavailable": { zh: "系统凭据库不可用，无法保存密钥或启用加密", en: "System credential store unavailable; cannot save secrets or enable encryption." },
-  "audio.no_device": { zh: "未找到可用的音频设备", en: "No audio device available." }, "model.missing": { zh: "模型文件缺失，请先下载模型", en: "Model file is missing. Download a model first." },
-  "storage.encrypted": { zh: "历史库已加密，当前无法读取", en: "History database is encrypted and cannot be read." }, "sync.failed": { zh: "同步失败", en: "Sync failed." },
-  "glossary.invalid": { zh: "术语表格式无效", en: "Invalid glossary format." }, "media.decode_failed": { zh: "无法解码媒体文件", en: "Failed to decode the media file." },
-  "overlay.port_in_use": { zh: "端口已被占用，请更换 Web 悬浮窗端口", en: "Port is already in use; choose another web overlay port." },
+  "keyring.unavailable": { zh: "系统凭据库不可用，无法保存密钥或启用加密", en: "System credential store unavailable; cannot save secrets or enable encryption." },
+  "media.decode_failed": { zh: "无法解码媒体文件", en: "Failed to decode the media file." },
 };
 const currentLocale = (): "zh" | "en" => typeof document !== "undefined" && document.documentElement.lang.toLowerCase().startsWith("en") ? "en" : "zh";
 export function errorMessageForCode(code: string, locale: "zh" | "en" = currentLocale()): string | null { return ERROR_CODE_MESSAGES[code]?.[locale] ?? null; }

@@ -1,4 +1,4 @@
-import type { OverlayLayout, OverlaySnap, OverlayStylePreset, OverlayWindowMode } from "@/types";
+import type { OverlayLayout, OverlaySnap, OverlayStylePreset } from "@/types";
 
 export interface OverlayOption<T extends string> { value: T; label: string }
 export const OVERLAY_FONT_OPTIONS: ReadonlyArray<OverlayOption<string>> = [
@@ -11,7 +11,6 @@ export function overlayFontOptions(current?: string | null): ReadonlyArray<Overl
   return family === "" || OVERLAY_FONT_OPTIONS.some((option) => option.value === family) ? OVERLAY_FONT_OPTIONS : [...OVERLAY_FONT_OPTIONS, { value: family, label: family }];
 }
 export const OVERLAY_STYLE_PRESET_OPTIONS: ReadonlyArray<OverlayOption<OverlayStylePreset>> = [{ value: "classic", label: "经典" }, { value: "cinema", label: "影院" }, { value: "minimal", label: "极简" }, { value: "high-contrast", label: "高对比" }, { value: "custom", label: "自定义" }];
-export const OVERLAY_WINDOW_MODE_OPTIONS: ReadonlyArray<OverlayOption<OverlayWindowMode>> = [{ value: "single", label: "单窗口" }, { value: "split", label: "分屏双窗口" }];
 export const OVERLAY_LAYOUT_OPTIONS: ReadonlyArray<OverlayOption<OverlayLayout>> = [{ value: "stacked", label: "上下排列" }, { value: "side-by-side", label: "左右并排" }];
 export const OVERLAY_SNAP_OPTIONS: ReadonlyArray<OverlayOption<OverlaySnap>> = [
   { value: "none", label: "不贴靠" }, { value: "top-center", label: "顶部居中" }, { value: "bottom-center", label: "底部居中" },

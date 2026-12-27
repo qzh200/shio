@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { onAudioLevel, onOverlayPin, onPipelineState, onSettingsChanged, onSubtitle, onSubtitleInterim, type UnlistenFn } from "@/lib/api/events";
 import { toErrorMessage } from "@/lib/api/errors";
-import { cycleTargetLanguage as cycleTargetLanguageApi, getOverlayPin, hideOverlay, openOverlaySettings as openOverlaySettingsApi, resetOverlayPosition, setOverlayPin, showMainWindow, toggleOverlayShowOriginal, toggleOverlayShowTranslation } from "@/lib/api/overlay";
+import { getOverlayPin, hideOverlay, openOverlaySettings as openOverlaySettingsApi, resetOverlayPosition, setOverlayPin, showMainWindow, toggleOverlayShowOriginal, toggleOverlayShowTranslation } from "@/lib/api/overlay";
 import { getPipelineState, pauseSession as pauseSessionApi, resumeSession as resumeSessionApi, startSession, stopSession } from "@/lib/api/session";
 import { getSettings, patchSettings } from "@/lib/api/settings";
 import type { InterimSubtitle, OverlaySettings, PipelineState, Settings, SubtitleSegment } from "@/types";
@@ -12,7 +12,6 @@ export function useOverlay() {
   const [lines, setLines] = useState<SubtitleSegment[]>([]), [interim, setInterim] = useState<InterimSubtitle | null>(null);
   const [state, setState] = useState<PipelineState>(IDLE_STATE), [level, setLevel] = useState(0), [pinned, setPinned] = useState<SubtitleSegment | null>(null);
   const settingsRef = useRef<Settings | null>(null), mountedRef = useRef(true), receivedStateRef = useRef(false), runningRef = useRef(false), patchQueueRef = useRef<Promise<unknown>>(Promise.resolve()), sessionRef = useRef<number | null>(null);
-  const secondary = useMemo(() => new URLSearchParams(window.location.search).get("mode") === "secondary", []);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const updateSettings = useCallback((next: Settings | null) => { settingsRef.current = next; setSettings(next); }, []);
   const syncSession = useCallback((next: PipelineState, force = false) => {
@@ -61,7 +60,7 @@ export function useOverlay() {
     return {
       start: () => run(async () => { const next = await startSession(); syncSession(next, true); applySession(next); }), stop: session(stopSession), pause: session(pauseSessionApi), resume: session(resumeSessionApi),
       hide: () => run(hideOverlay), openMain: () => run(showMainWindow), openOverlaySettings: () => run(openOverlaySettingsApi),
-      cycleTargetLanguage: settingsAction(cycleTargetLanguageApi), resetPosition: settingsAction(resetOverlayPosition),
+      resetPosition: settingsAction(resetOverlayPosition),
       toggleShowOriginal: queued(toggleOverlayShowOriginal), toggleShowTranslation: queued(toggleOverlayShowTranslation),
       patchOverlay: (patch: Partial<OverlaySettings>) => { patchQueueRef.current = patchQueueRef.current.then(() => run(async () => updateSettings(await patchSettings({ overlay: patch })))); },
       adjustFontSize: (delta: number) => { patchQueueRef.current = patchQueueRef.current.then(() => run(async () => {
@@ -72,5 +71,5 @@ export function useOverlay() {
       pin: (segmentId: number | null) => run(async () => setPinned(await setOverlayPin(segmentId))),
     };
   }, [run, applySession, updateSettings, syncSession]);
-  return { settings, settingsError, retrySettings: loadSettings, lines, interim, state, level, pinned, secondary, ...actions };
+  return { settings, settingsError, retrySettings: loadSettings, lines, interim, state, level, pinned, ...actions };
 }

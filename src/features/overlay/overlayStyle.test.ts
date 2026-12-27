@@ -7,12 +7,12 @@ const base = makeSettings().overlay;
 const style = (overrides: Partial<typeof base>, theme: "light" | "dark" = "light") => resolveOverlayStyle({ ...base, ...overrides }, theme);
 
 describe("resolveOverlayStyle", () => {
-  it("classic keeps the theme surface, user opacity and contrast", () => {
-    expect(style({ stylePreset: "classic", opacity: 0.7, contrast: "normal" })).toEqual({ background: null, textColor: null, mutedTextColor: null, opacity: 0.7, contrast: "normal", transparent: false, darkSurface: false });
-    expect(style({ stylePreset: "classic", contrast: "high" }).darkSurface).toBe(true); expect(style({ stylePreset: "classic", contrast: "normal" }, "dark").darkSurface).toBe(true);
+  it("classic keeps the theme surface and user opacity", () => {
+    expect(style({ stylePreset: "classic", opacity: 0.7 })).toEqual({ background: null, textColor: null, mutedTextColor: null, opacity: 0.7, contrast: "normal", transparent: false, darkSurface: false });
+    expect(style({ stylePreset: "classic" }, "dark").darkSurface).toBe(true);
   });
   it("cinema forces a dark translucent black surface", () => {
-    const s = style({ stylePreset: "cinema", opacity: 0.1, contrast: "high", backgroundColor: "#ffffff" });
+    const s = style({ stylePreset: "cinema", opacity: 0.1, backgroundColor: "#ffffff" });
     expect(s.background).toBe("#000000"); expect(s.textColor).toBe("#ffffff"); expect(s.opacity).toBe(0.78); expect(s.contrast).toBe("normal"); expect(s.transparent).toBe(false); expect(s.darkSurface).toBe(true);
   });
   it("minimal is fully transparent and follows the resolved theme", () => {
@@ -24,12 +24,12 @@ describe("resolveOverlayStyle", () => {
     expect(s.background).toBe("#000000"); expect(s.textColor).toBe("#ffffff"); expect(s.opacity).toBe(0.95); expect(s.contrast).toBe("high"); expect(s.darkSurface).toBe(true);
   });
   it("custom uses configured colors, clamps opacity and derives darkSurface from background", () => {
-    const dark = style({ stylePreset: "custom", backgroundColor: "#101010", textColor: "#fafafa", opacity: 0.5, contrast: "normal" });
+    const dark = style({ stylePreset: "custom", backgroundColor: "#101010", textColor: "#fafafa", opacity: 0.5 });
     expect(dark.background).toBe("#101010"); expect(dark.textColor).toBe("#fafafa"); expect(dark.opacity).toBe(0.5); expect(dark.darkSurface).toBe(true); expect(dark.transparent).toBe(false);
-    const light = style({ stylePreset: "custom", backgroundColor: "#f8f8f8", textColor: "", opacity: 5, contrast: "normal" }, "dark");
+    const light = style({ stylePreset: "custom", backgroundColor: "#f8f8f8", textColor: "", opacity: 5 }, "dark");
     expect(light.background).toBe("#f8f8f8"); expect(light.textColor).toBeNull(); expect(light.opacity).toBe(1); expect(light.darkSurface).toBe(false);
-    const clamped = style({ stylePreset: "custom", backgroundColor: "", textColor: "", opacity: Number.NaN, contrast: "high" });
-    expect(clamped.background).toBeNull(); expect(clamped.opacity).toBe(0.86); expect(clamped.darkSurface).toBe(true);
+    const clamped = style({ stylePreset: "custom", backgroundColor: "", textColor: "", opacity: Number.NaN });
+    expect(clamped.background).toBeNull(); expect(clamped.opacity).toBe(0.86); expect(clamped.darkSurface).toBe(false);
   });
   it("lets a configured font color override every preset's default text color", () => {
     expect(style({ stylePreset: "classic", textColor: "#ffcc00" }).textColor).toBe("#ffcc00");

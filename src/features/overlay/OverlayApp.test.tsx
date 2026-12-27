@@ -29,12 +29,12 @@ function setupInvoke(current: Settings, overrides: Record<string, unknown> = {})
     toggle_overlay_show_translation: { ...current, overlay: { ...current.overlay, showTranslation: !current.overlay.showTranslation } },
     patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(current, args?.patch),
     pause_session: { ...RUNNING_STATE, phase: "paused" }, resume_session: RUNNING_STATE,
-    cycle_target_language: { ...current, translation: { ...current.translation, targetLanguage: "en" } }, reset_overlay_position: current, ...overrides,
+    reset_overlay_position: current, ...overrides,
   }));
 }
 const SEGMENT: SubtitleSegment = {
   id: 7, sessionId: 1, tsMs: 1_700_000_000_000, original: "hello", translated: "你好", translatedSecondary: "こんにちは", detectedLang: "en", targetLang: "zh-CN",
-  speaker: "说话人 1", durationMs: 900, latencyMs: 200, translatedExtra: [], edited: false, translationSkipped: false, asrMs: 0, translateMs: 0,
+  durationMs: 900, latencyMs: 200, translatedExtra: [], edited: false, translationSkipped: false, asrMs: 0, translateMs: 0,
 };
 async function ready(settings = makeSettings(), overrides: Record<string, unknown> = {}) {
   setupInvoke(settings, overrides); renderWithProviders(<OverlayApp />); await screen.findByText("等待音频…");
@@ -51,11 +51,11 @@ describe("OverlayApp", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_session", { resume: false }));
     expect(await screen.findByText("监听中")).toBeInTheDocument(); expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
   });
-  it("renders translated lines, secondary translation, speaker and direction chips from subtitle events", async () => {
+  it("renders translated lines, secondary translation and direction chips from subtitle events", async () => {
     await ready(overlay({ directionLabels: true })); await emit(["pipeline-state", RUNNING_STATE], ["subtitle", SEGMENT]);
     const line = await screen.findByTestId("overlay-line-7");
     expect(line).toHaveTextContent("你好"); expect(line).toHaveTextContent("hello");
-    expect(screen.getByTestId("overlay-secondary")).toHaveTextContent("こんにちは"); expect(screen.getByTestId("overlay-speaker")).toHaveTextContent("说话人 1");
+    expect(screen.getByTestId("overlay-secondary")).toHaveTextContent("こんにちは");
     expect(screen.getByTestId("overlay-direction")).toHaveTextContent("EN → ZH-CN");
   });
   it("shows the failure badge for an untranslated segment", async () => {
@@ -185,7 +185,7 @@ describe("OverlayApp", () => {
   it("limits the context menu to overlay-specific quick actions", async () => {
     const user = userEvent.setup(); await ready(); fireEvent.contextMenu(screen.getByTestId("overlay-frame"));
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["切换目标语言", "字号增大", "字号减小", "锁定位置", "重置悬浮窗位置"]);
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["字号增大", "字号减小", "锁定位置", "重置悬浮窗位置"]);
     expect(within(menu).queryByRole("menuitem", { name: "悬浮窗设置" })).not.toBeInTheDocument(); expect(within(menu).queryByRole("menuitem", { name: "隐藏悬浮窗" })).not.toBeInTheDocument();
     await user.click(within(menu).getByRole("menuitem", { name: "重置悬浮窗位置" })); await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("reset_overlay_position"));
   });
@@ -197,19 +197,6 @@ describe("OverlayApp", () => {
   });
   it("shows a privacy badge when history is disabled", async () => {
     await ready(makeSettings({ history: { ...makeSettings().history, enabled: false } }));
-    expect(screen.getByTestId("overlay-privacy-badge")).toHaveTextContent("隐私模式");
-  });
-  it("renders translation only and no HUD controls in secondary mode", async () => {
-    window.history.replaceState({}, "", "/?mode=secondary"); setupInvoke(makeSettings()); renderWithProviders(<OverlayApp />);
-    expect(await screen.findByTestId("overlay-root")).toHaveAttribute("data-mode", "secondary"); expect(screen.getByText("等待译文…")).toBeInTheDocument();
-    await emit(["subtitle", SEGMENT]); const line = await screen.findByTestId("overlay-line-7");
-    expect(line).toHaveTextContent("你好"); expect(screen.queryByText("hello")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "隐藏" })).not.toBeInTheDocument(); expect(screen.queryByRole("button", { name: "悬浮窗设置" })).not.toBeInTheDocument();
-    expect(screen.queryByTestId("overlay-secondary")).not.toBeInTheDocument();
-  });
-  it("shows the privacy badge in secondary mode when history is disabled", async () => {
-    window.history.replaceState({}, "", "/?mode=secondary"); setupInvoke(makeSettings({ history: { ...makeSettings().history, enabled: false } }));
-    renderWithProviders(<OverlayApp />); await screen.findByTestId("overlay-root");
     expect(screen.getByTestId("overlay-privacy-badge")).toHaveTextContent("隐私模式");
   });
 });

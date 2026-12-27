@@ -5,7 +5,7 @@ const invokeMock = vi.hoisted(() => vi.fn());
 const bus = await vi.hoisted(async () => (await import("@/test/tauri")).createEventMocks());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock, convertFileSrc: (path: string) => `asset://${path}` })); vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })); vi.mock("@/lib/api/events", () => bus.api);
 const settings = makeSettings({ general: { ...makeSettings().general, onboarded: true } });
-const DEFAULTS = { get_settings: settings, pipeline_state: IDLE_PIPELINE_STATE, last_open_session: null, runtime_stats: { droppedSegments: 0, retryAttempts: 0, cacheHits: 0, cacheMisses: 0, cacheEntries: 0, reconnects: 0, micMuted: false }, toggle_mic_mute: true };
+const DEFAULTS = { get_settings: settings, pipeline_state: IDLE_PIPELINE_STATE, last_open_session: null, toggle_overlay: undefined };
 function setupInvoke(overrides: Record<string, unknown> = {}) { invokeMock.mockImplementation(handleInvoke({ ...DEFAULTS, patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(settings, args?.patch), ...overrides })); }
 function renderPalette(overrides: Partial<Parameters<typeof CommandPalette>[0]> = {}) { const props = { open: true, onOpenChange: vi.fn(), page: "live" as const, onNavigate: vi.fn(), onOpenOnboarding: vi.fn(), onOpenShortcutHelp: vi.fn(), ...overrides }; return { ...renderWithProviders(<CommandPalette {...props} />, { pipeline: true }), props }; }
 const searchBox = () => screen.getByRole("combobox", { name: "搜索命令" });
@@ -16,25 +16,25 @@ describe("CommandPalette", () => {
     expect(searchBox()).toBeInTheDocument(); fireEvent.click(await screen.findByRole("option", { name: /前往 历史记录/ }));
     await waitFor(() => expect(props.onNavigate).toHaveBeenCalledWith("history")); expect(props.onOpenChange).toHaveBeenCalledWith(false);
   });
-  it("navigates to backup and sync settings", async () => {
+  it("navigates to backup and restore settings", async () => {
     const { props } = renderPalette(); await screen.findByRole("dialog");
-    fireEvent.change(searchBox(), { target: { value: "备份与同步" } }); fireEvent.click(await screen.findByRole("option", { name: /打开备份与同步设置/ }));
-    await waitFor(() => expect(props.onNavigate).toHaveBeenCalledWith("settings", "sync"));
+    fireEvent.change(searchBox(), { target: { value: "备份与恢复" } }); fireEvent.click(await screen.findByRole("option", { name: /打开备份与恢复设置/ }));
+    await waitFor(() => expect(props.onNavigate).toHaveBeenCalledWith("settings", "backup"));
   });
-  it("lists all eleven settings section commands and navigates to the selected one", async () => {
+  it("lists all ten settings section commands and navigates to the selected one", async () => {
     const { props } = renderPalette(); await screen.findByRole("dialog");
     const search = searchBox();
-    for (const label of ["打开音频设置", "打开语音识别设置", "打开翻译服务设置", "打开网络代理设置", "打开悬浮窗设置", "打开场景预设设置", "打开外观与行为设置", "打开快捷键设置", "打开数据与隐私设置", "打开备份与同步设置", "打开关于设置"]) {
+    for (const label of ["打开音频设置", "打开语音识别设置", "打开翻译服务设置", "打开网络代理设置", "打开悬浮窗设置", "打开外观与行为设置", "打开快捷键设置", "打开数据与隐私设置", "打开备份与恢复设置", "打开关于设置"]) {
       fireEvent.change(search, { target: { value: label } });
       expect(await screen.findByRole("option", { name: new RegExp(label) })).toBeInTheDocument();
     }
-    fireEvent.change(search, { target: { value: "打开场景预设设置" } }); fireEvent.click(await screen.findByRole("option", { name: /打开场景预设设置/ }));
-    await waitFor(() => expect(props.onNavigate).toHaveBeenCalledWith("settings", "presets"));
+    fireEvent.change(search, { target: { value: "打开备份与恢复设置" } }); fireEvent.click(await screen.findByRole("option", { name: /打开备份与恢复设置/ }));
+    await waitFor(() => expect(props.onNavigate).toHaveBeenCalledWith("settings", "backup"));
   });
   it("removes duplicate and obsolete commands", async () => {
     renderPalette(); await screen.findByRole("dialog");
     const search = searchBox();
-    for (const removed of ["打开统计", "打开数据与关于设置", "切换到下一个场景预设", "悬浮窗位置："]) { fireEvent.change(search, { target: { value: removed } }); expect(await screen.findByText("没有匹配的命令")).toBeInTheDocument(); }
+    for (const removed of ["前往 统计", "打开数据与关于设置", "打开场景预设设置", "打开备份与同步设置", "立即同步", "清零运行时统计", "切换目标语言", "静音麦克风", "应用预设", "切换到下一个场景预设", "悬浮窗位置："]) { fireEvent.change(search, { target: { value: removed } }); expect(await screen.findByText("没有匹配的命令")).toBeInTheDocument(); }
   });
   it("filters commands by search text and supports keyboard execution", async () => {
     renderPalette(); await screen.findByRole("dialog");
@@ -72,9 +72,8 @@ describe("CommandPalette", () => {
   });
   it("runs session and overlay commands against the backend contract", async () => {
     renderPalette(); await screen.findByRole("dialog");
-    const micOption = await screen.findByRole("option", { name: /静音麦克风/ });
-    await waitFor(() => expect(micOption).toBeEnabled()); fireEvent.click(micOption);
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("toggle_mic_mute"));
+    fireEvent.click(await screen.findByRole("option", { name: /显示 \/ 隐藏悬浮字幕窗/ }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("toggle_overlay"));
   });
   it("remembers the most recently used command across reopen", async () => {
     const first = renderPalette(); await screen.findByRole("dialog");

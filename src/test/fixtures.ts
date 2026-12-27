@@ -1,41 +1,34 @@
-import type { PipelineState, ScenePreset, Settings } from "@/types";
+import type { PipelineState, Settings } from "@/types";
 export const IDLE_PIPELINE_STATE: PipelineState = { running: false, sessionId: null, phase: "idle", error: null };
-const PRESET_DEFAULTS: Omit<ScenePreset, "id" | "name" | "audioSource" | "overlayStyle" | "diarizationEnabled"> = {
-  asrProvider: "whisper_local", translationProvider: "google", targetLanguage: "zh-CN", builtin: true, glossaryProfileId: "", fallbackProviders: [], llmDomainPreset: "general", showOverlay: true, snapPosition: "none", audioDeviceId: null, audioMicDeviceId: null,
-  audioProcessNames: [], noiseSuppression: null, autoGain: null, echoCancel: null, silenceMs: null, maxSegmentMs: null, sourceLanguage: null, asrModelPath: null, asrUseGpu: null, sherpaModelDir: null, overlayFontSize: null, overlayOpacity: null, overlayShowOriginal: null, overlayShowTranslation: null, overlayFontFamily: null,
-};
-const preset = (id: string, name: string, audioSource: ScenePreset["audioSource"], overlayStyle: ScenePreset["overlayStyle"], diarizationEnabled: boolean): ScenePreset => ({ id, name, audioSource, overlayStyle, diarizationEnabled, ...PRESET_DEFAULTS });
 /** 与后端默认设置对齐的前端 Settings 夹具（camelCase 新结构）。 */
 export function makeSettings(overrides: Partial<Settings> = {}): Settings {
   const base: Settings = {
     audio: {
-      source: "loopback", deviceId: null, micDeviceId: null, processNames: [], excludeProcesses: [], silenceMs: 450, minSpeechMs: 600, maxSegmentMs: 10000, threshold: 0.012, autoReconnect: true, queueCapacity: 8, micGain: 1,
+      source: "loopback", deviceId: null, micDeviceId: null, processNames: [], excludeProcesses: [], silenceMs: 450, minSpeechMs: 600, maxSegmentMs: 10000, threshold: 0.012, autoReconnect: true, micGain: 1,
       noiseSuppression: true, autoGain: false, echoCancel: false, recordOriginalQuality: false, autoStartOnVoice: false,
     },
     asr: {
-      provider: "whisper_local", openai: { baseUrl: "https://api.openai.com/v1", apiKey: "", model: "whisper-1" }, local: { modelPath: "~/.shio/models/ggml-base.bin", downloadSource: "official", useGpu: false, numThreads: 0 },
-      sherpa: { modelDir: "~/.shio/models/sherpa/sense-voice", downloadSource: "official", numThreads: 8 }, diarization: { enabled: false, embeddingModelId: "3dspeaker-embedding", maxSpeakers: 4, threshold: 0.55, voiceprintEnabled: false },
+      provider: "whisper_local", openai: { baseUrl: "https://api.openai.com/v1", apiKey: "", model: "whisper-1" }, local: { modelPath: "~/.shio/models/ggml-large-v3-turbo-q5_0.bin", downloadSource: "official", useGpu: false, numThreads: 0 },
+      sherpa: { modelDir: "~/.shio/models/sherpa/sense-voice", downloadSource: "official", numThreads: 8 },
     },
     translation: {
-      provider: "google", sourceLanguage: "auto", targetLanguage: "zh-CN", glossary: "", deepl: { apiKey: "", pro: false }, microsoft: { apiKey: "", region: "" },
-      llm: { baseUrl: "http://localhost:11434/v1", apiKey: "", model: "qwen3:4b-instruct-2507-q4_K_M", temperature: 0.2, maxTokens: 0, contextSize: 4, promptTemplate: "", domainPreset: "general", priceInputPerMillion: 0, priceOutputPerMillion: 0 },
-      libretranslate: { baseUrl: "https://libretranslate.com", apiKey: "" }, baidu: { appId: "", secretKey: "" }, youdao: { appKey: "", appSecret: "" }, tencent: { secretId: "", secretKey: "", region: "ap-guangzhou", projectId: "0" }, azure: { apiKey: "", region: "eastasia" },
-      volcengine: { accessKey: "", secretKey: "", appId: "" }, custom: { url: "", apiKey: "", headers: [] }, fallbackProviders: [], retryMaxAttempts: 3, retryBaseDelayMs: 500, cacheEnabled: true, glossaryCheck: false, glossaryProfiles: [], bidirectional: false,
-      secondaryTargetLanguage: "en", enabled: true, extraTargetLanguages: [], speculativeTranslation: true, memoryEnabled: true, speakerLanguages: {},
+      provider: "google", sourceLanguage: "auto", targetLanguage: "zh-CN", deepl: { apiKey: "", pro: false },
+      llm: { baseUrl: "http://localhost:11434/v1", apiKey: "", model: "qwen3:4b-instruct-2507-q4_K_M", temperature: 0.2, maxTokens: 0, contextSize: 4, promptTemplate: "", domainPreset: "general" },
+      custom: { url: "", apiKey: "", headers: [] }, fallbackProviders: [], retryMaxAttempts: 3, retryBaseDelayMs: 500, cacheEnabled: true, bidirectional: false,
+      secondaryTargetLanguage: "en", enabled: true, extraTargetLanguages: [], speculativeTranslation: true, memoryEnabled: true,
     },
     proxy: { mode: "auto", url: "" },
     overlay: {
-      opacity: 0.86, fontSize: 22, showOriginal: true, width: 760, height: 260, x: 100, y: 100, clickThrough: false, locked: false, contrast: "normal", backgroundColor: "", textColor: "", showTranslation: true, autoFont: false, fontFamily: "",
-      stylePreset: "classic", highlightTerms: false, speakerLabels: true, directionLabels: false, perMonitorPositions: {}, windowMode: "single", layout: "stacked", textShadow: 50, textStroke: 0, highlightCurrent: true, snapPosition: "none",
-      followActiveMonitor: true, autoDirection: true, secondaryPositions: {}, webOverlayEnabled: false, webOverlayPort: 17890, webOverlayToken: "", remoteControlEnabled: false,
+      opacity: 0.86, fontSize: 22, showOriginal: true, width: 760, height: 260, x: 100, y: 100, clickThrough: false, locked: false, backgroundColor: "", textColor: "", showTranslation: true, autoFont: false, fontFamily: "",
+      stylePreset: "classic", directionLabels: false, perMonitorPositions: {}, layout: "stacked", textShadow: 50, textStroke: 0, highlightCurrent: true, snapPosition: "none",
+      followActiveMonitor: true, autoDirection: true,
     },
     general: {
-      theme: "system", closeBehavior: "tray", launchAtLogin: false, mainWindowWidth: 980, mainWindowHeight: 680, onboarded: false, trayHintShown: false, language: "zh", notifyOnError: true, autoSwitchPresets: false, appRules: [], autoSummary: false,
+      theme: "system", closeBehavior: "tray", launchAtLogin: false, mainWindowWidth: 980, mainWindowHeight: 680, onboarded: false, trayHintShown: false, language: "zh", notifyOnError: true,
       diagnosticsIncludeContent: false,
-      shortcuts: { toggleSession: "Ctrl+Shift+Space", toggleOverlay: "Ctrl+Shift+H", toggleClickThrough: "Ctrl+Shift+L", toggleOriginal: "Ctrl+Shift+O", togglePause: "Ctrl+Shift+P", toggleMicMute: "Ctrl+Shift+M", toggleTranslation: "Ctrl+Shift+T", switchTargetLanguage: "Ctrl+Shift+G", cyclePreset: "" },
-      presets: [preset("video", "看视频", "loopback", "classic", false), preset("meeting", "会议", "mix", "classic", true), preset("gaming", "游戏", "loopback", "minimal", false)],
+      shortcuts: { toggleSession: "Ctrl+Shift+Space", toggleOverlay: "Ctrl+Shift+H", toggleClickThrough: "Ctrl+Shift+L", togglePause: "Ctrl+Shift+P" },
     },
-    history: { enabled: true, retentionDays: 0, retentionMaxSessions: 0, encrypt: false, keepAudio: false }, sync: { enabled: false, dir: "", autoSyncIntervalMin: 0 },
+    history: { enabled: true, encrypt: false, keepAudio: false },
   };
   return { ...base, ...overrides };
 }

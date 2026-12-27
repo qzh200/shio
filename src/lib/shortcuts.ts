@@ -1,15 +1,15 @@
 import type { ShortcutSettings } from "@/types";
 import type { Translate } from "@/lib/i18n";
+import { PAGES } from "@/lib/navigation";
 export type ShortcutAction = keyof ShortcutSettings;
 export interface ShortcutActionMeta { action: ShortcutAction; label: string; description: string }
 export const GLOBAL_SHORTCUT_ACTIONS: ReadonlyArray<ShortcutActionMeta> = [
-  { action: "toggleSession", label: "开始/停止翻译", description: "在任意窗口下启停当前翻译会话" }, { action: "togglePause", label: "暂停/继续翻译", description: "会话进行中暂停或继续采集与翻译" }, { action: "toggleOverlay", label: "显示/隐藏悬浮字幕窗", description: "切换悬浮窗可见性" },
-  { action: "toggleOriginal", label: "显示/隐藏原文", description: "切换悬浮窗中的原文行" }, { action: "toggleClickThrough", label: "切换点击穿透", description: "让悬浮窗不再拦截鼠标点击" }, { action: "toggleMicMute", label: "麦克风静音/取消静音", description: "静音或恢复麦克风采集（系统声音 + 麦克风或麦克风来源）" },
-  { action: "toggleTranslation", label: "显示/隐藏译文", description: "切换悬浮窗中的译文行" }, { action: "switchTargetLanguage", label: "切换目标语言", description: "在主目标语言与副目标语言之间切换" }, { action: "cyclePreset", label: "切换场景预设", description: "按顺序切换到下一个场景预设" },
+  { action: "toggleSession", label: "开始/停止翻译", description: "在任意窗口下启停当前翻译会话" }, { action: "toggleOverlay", label: "显示/隐藏悬浮字幕窗", description: "切换悬浮窗可见性" }, { action: "togglePause", label: "暂停/继续翻译", description: "会话进行中暂停或继续采集与翻译" }, { action: "toggleClickThrough", label: "切换点击穿透", description: "让悬浮窗不再拦截鼠标点击" },
 ];
 export const WINDOW_SHORTCUTS: ReadonlyArray<{ keys: string; label: string }> = [
-  { keys: "Ctrl+K", label: "命令面板" }, { keys: "Ctrl+F", label: "搜索实时字幕" }, { keys: "Ctrl+B", label: "展开/收起侧边栏" }, { keys: "Ctrl+1", label: "实时翻译" },
-  { keys: "Ctrl+2", label: "历史记录" }, { keys: "Ctrl+3", label: "设置" }, { keys: "Ctrl+4", label: "统计" }, { keys: "?", label: "快捷键帮助" },
+  { keys: "Ctrl+K", label: "命令面板" }, { keys: "Ctrl+F", label: "搜索实时字幕" }, { keys: "Ctrl+B", label: "展开/收起侧边栏" },
+  ...PAGES.map(({ shortcut, label }) => ({ keys: `Ctrl+${shortcut}`, label })),
+  { keys: "?", label: "快捷键帮助" },
 ];
 const MODIFIERS: Record<string, true> = { ctrl: true, control: true, alt: true, shift: true, super: true, cmd: true, command: true, commandorcontrol: true, cmdorctrl: true };
 const ORDER: readonly string[] = ["Ctrl", "Alt", "Shift", "Win"];

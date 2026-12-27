@@ -1,7 +1,8 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { applySettingsPatch, IDLE_PIPELINE_STATE, makeSettings } from "@/test/fixtures"; import { handleInvoke } from "@/test/tauri"; import { renderWithProviders } from "@/test/render"; import type { Settings } from "@/types"; import { AppShell } from "./AppShell";
+import { applySettingsPatch, IDLE_PIPELINE_STATE, makeSettings } from "@/test/fixtures"; import { handleInvoke } from "@/test/tauri"; import { renderWithProviders } from "@/test/render"; import type { PipelineState, Settings } from "@/types"; import { AppShell } from "./AppShell";
+const RUNNING_STATE: PipelineState = { running: true, sessionId: 1, phase: "listening", error: null };
 const invokeMock = vi.hoisted(() => vi.fn());
 const windowMock = vi.hoisted(() => ({ label: "main", minimize: vi.fn(async () => {}), toggleMaximize: vi.fn(async () => {}), close: vi.fn(async () => {}), isMaximized: vi.fn(async () => false), onResized: vi.fn(async (_handler: () => void) => () => {}) }));
 // vi.hoisted 在静态 import 之前执行，只能用动态 import 复用测试辅助模块。
@@ -10,10 +11,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock, convertFileSrc: (pa
 const DEFAULTS = {
   app_info: { version: "0.1.0", dataDir: "C:/shio-data" }, check_update: null, pipeline_state: IDLE_PIPELINE_STATE, last_open_session: null, list_audio_devices: [], list_audio_processes: [],
   engine_readiness: { asr: { ready: true, detail: "ok" }, translation: { ready: true, detail: "ok" }, issues: [] },
-  runtime_stats: { droppedSegments: 0, retryAttempts: 0, cacheHits: 0, cacheMisses: 0, cacheEntries: 0, reconnects: 0, micMuted: false },
   list_sessions_page: { items: [], total: 0 }, session_segments: [], session_audio_path: null, search_history: [],
-  usage_stats: { totalSessions: 0, totalSegments: 0, totalChars: 0, totalDurationMs: 0, avgLatencyMs: 0, p95LatencyMs: 0, failedSegments: 0, daily: [] },
-  session_diagnostics: { sessionId: 1, segmentCount: 0, failedCount: 0, avgLatencyMs: 0, p50LatencyMs: 0, p95LatencyMs: 0, maxLatencyMs: 0, durationMs: 0, detectedLanguages: [] },
 };
 function setupInvoke(settings: Settings, overrides: Record<string, unknown> = {}) { invokeMock.mockImplementation(handleInvoke({ ...DEFAULTS, get_settings: settings, patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(settings, args?.patch), ...overrides })); }
 const onboarded = (value = true) => makeSettings({ general: { ...makeSettings().general, onboarded: value } });
@@ -30,14 +28,27 @@ describe("AppShell", () => {
     expect(invokeMock).toHaveBeenCalledWith("list_sessions_page", { limit: 50, offset: 0 });
     await user.click(screen.getByRole("button", { name: "设置" }));
     expect(await screen.findByRole("heading", { name: "音频" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("titlebar")).getByRole("heading", { level: 1, name: "设置 › 音频" })).toBeInTheDocument();
   });
   it("opens the command palette with Ctrl+K and executes a navigation command", async () => {
     renderWithProviders(<AppShell />); await screen.findByText("等待音频");
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     const dialog = await screen.findByRole("dialog"), search = within(dialog).getByRole("combobox", { name: "搜索命令" });
-    fireEvent.change(search, { target: { value: "统计" } });
-    fireEvent.click(await within(dialog).findByRole("option", { name: /前往 统计/ }));
+    fireEvent.change(search, { target: { value: "历史记录" } });
+    fireEvent.click(await within(dialog).findByRole("option", { name: /前往 历史记录/ }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(await screen.findByText("还没有历史记录")).toBeInTheDocument();
+  });
+  it("leaves Ctrl+4 unhandled while keeping the history and settings shortcuts", async () => {
+    renderWithProviders(<AppShell />); await screen.findByText("等待音频");
+    expect(screen.queryByRole("button", { name: "统计" })).not.toBeInTheDocument();
+    expect(fireEvent.keyDown(window, { key: "4", ctrlKey: true })).toBe(true);
+    fireEvent.keyDown(window, { key: "2", ctrlKey: true });
+    expect(await screen.findByText("还没有历史记录")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "3", ctrlKey: true });
+    expect(await screen.findByRole("heading", { name: "音频" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "?" });
+    expect(within(await screen.findByRole("dialog")).queryByText("统计")).not.toBeInTheDocument();
   });
   it("ignores Ctrl+K and Ctrl+B inside editable targets", async () => {
     renderWithProviders(<AppShell />); await screen.findByText("等待音频");
@@ -59,7 +70,7 @@ describe("AppShell", () => {
     fireEvent.keyDown(window, { key: "k", ctrlKey: true }); fireEvent.keyDown(window, { key: "?" }); fireEvent.keyDown(window, { key: "b", ctrlKey: true }); fireEvent.keyDown(window, { key: "2", ctrlKey: true });
     expect(screen.getAllByRole("dialog")).toHaveLength(1); expect(screen.queryByText("快捷键")).not.toBeInTheDocument();
     expect(document.getElementById("app-sidebar")).toHaveAttribute("data-collapsed", "false");
-    expect(screen.queryByText("暂无统计数据")).not.toBeInTheDocument(); expect(screen.getByText("欢迎使用 Shio")).toBeInTheDocument();
+    expect(screen.queryByText("还没有历史记录")).not.toBeInTheDocument(); expect(screen.getByText("欢迎使用 Shio")).toBeInTheDocument();
   });
   it("opens shortcut help with question mark and closes it with Escape", async () => {
     renderWithProviders(<AppShell />); await screen.findByText("等待音频");
@@ -77,6 +88,8 @@ describe("AppShell", () => {
     const titlebar = screen.getByTestId("titlebar");
     expect(titlebar).toHaveAttribute("data-tauri-drag-region", "deep");
     expect(within(titlebar).getByText("Shio")).toBeInTheDocument();
+    expect(within(titlebar).getByRole("heading", { level: 1, name: "实时翻译" })).toBeInTheDocument();
+    expect(screen.queryByTestId("topbar-resize-handle")).not.toBeInTheDocument();
     await user.click(within(titlebar).getByRole("button", { name: "最小化" }));
     expect(windowMock.minimize).toHaveBeenCalledTimes(1);
     await user.click(within(titlebar).getByRole("button", { name: "最大化" }));
@@ -86,14 +99,51 @@ describe("AppShell", () => {
     expect(await within(titlebar).findByRole("button", { name: "向下还原" })).toBeInTheDocument();
     await user.click(within(titlebar).getByRole("button", { name: "关闭" }));
     expect(windowMock.close).toHaveBeenCalledTimes(1);
+    await user.click(within(titlebar).getByRole("button", { name: "打开命令面板" }));
+    const palette = await screen.findByRole("dialog");
+    expect(within(palette).getByRole("combobox", { name: "搜索命令" })).toBeInTheDocument();
   });
-  it("switches pages when a navigate event arrives and ignores invalid payloads", async () => {
+  it("shows transcription-only labels and running status when translation is disabled", async () => {
+    const base = onboarded(), settings: Settings = { ...base, translation: { ...base.translation, enabled: false } };
+    setupInvoke(settings);
+    renderWithProviders(<AppShell />);
+    expect(await screen.findByText("等待音频")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "实时识别" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "实时识别" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "实时翻译" })).not.toBeInTheDocument();
+    await act(async () => { bus.emit("pipeline-state", RUNNING_STATE); });
+    expect(await screen.findByText("识别中")).toBeInTheDocument();
+    expect(screen.queryByText("翻译中")).not.toBeInTheDocument();
+  });
+  it("groups settings sections under labelled headers", async () => {
+    const user = userEvent.setup();
     renderWithProviders(<AppShell />); await screen.findByText("等待音频");
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    const sections = await screen.findByTestId("sidebar-settings-sections");
+    for (const label of ["识别与翻译", "界面与交互", "数据与系统", "关于"]) {
+      expect(within(sections).getByText(label, { selector: "span.uppercase" })).toBeInTheDocument();
+    }
+    const dataGroup = within(sections).getByText("数据与系统", { selector: "span.uppercase" }).parentElement;
+    expect(dataGroup).not.toBeNull();
+    expect(within(dataGroup as HTMLElement).getByRole("button", { name: "网络代理" })).toBeInTheDocument();
+    expect(within(dataGroup as HTMLElement).getByRole("button", { name: "备份与恢复" })).toBeInTheDocument();
+    expect(within(sections).getAllByRole("button")).toHaveLength(10);
+    expect(within(sections).queryByRole("button", { name: "场景预设" })).not.toBeInTheDocument();
+    expect(within(sections).queryByRole("button", { name: "备份与同步" })).not.toBeInTheDocument();
+  });
+  it("opens the backup and restore section from the sidebar with the right title bar breadcrumb", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<AppShell />); await screen.findByText("等待音频");
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    const sections = await screen.findByTestId("sidebar-settings-sections");
+    await user.click(within(sections).getByRole("button", { name: "备份与恢复" }));
+    expect(within(screen.getByTestId("titlebar")).getByRole("heading", { level: 1, name: "设置 › 备份与恢复" })).toBeInTheDocument();
+  });
+  it("handles native history navigation and ignores an obsolete page payload", async () => {
+    renderWithProviders(<AppShell />); await screen.findByText("等待音频");
+    await act(async () => { bus.emit("navigate", { page: "history", section: null }); });
+    expect(await screen.findByText("还没有历史记录")).toBeInTheDocument();
     await act(async () => { bus.emit("navigate", { page: "stats", section: null }); });
-    expect(await screen.findByRole("button", { name: "实时翻译" })).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByText("等待音频")).not.toBeInTheDocument());
-    expect(await screen.findByText("暂无统计数据")).toBeInTheDocument();
-    await act(async () => { bus.emit("navigate", { page: "bogus-page", section: null }); });
-    expect(screen.queryByText("等待音频")).not.toBeInTheDocument(); expect(screen.getByText("暂无统计数据")).toBeInTheDocument();
+    expect(within(screen.getByTestId("titlebar")).getByRole("heading", { level: 1, name: "历史记录" })).toBeInTheDocument();
   });
 });

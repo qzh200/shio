@@ -16,13 +16,12 @@ export function resolveOverlayStyle(settings: OverlaySettings, theme: ResolvedTh
     case "minimal": return { background: null, textColor: override ?? "var(--text-strong)", mutedTextColor: override ? null : "var(--text-muted)", opacity: 1, contrast: "normal", transparent: true, darkSurface: theme === "dark" };
     case "high-contrast": return { background: "#000000", textColor: override ?? "#ffffff", mutedTextColor: null, opacity: 0.95, contrast: "high", transparent: false, darkSurface: true };
     case "custom": {
-      const background = settings.backgroundColor || null, contrast = settings.contrast;
-      return { background, textColor: override, mutedTextColor: null, opacity: clampOpacity(settings.opacity), contrast, transparent: false, darkSurface: background ? isDarkHex(background) : theme === "dark" || contrast === "high" };
+      const background = settings.backgroundColor || null;
+      return { background, textColor: override, mutedTextColor: null, opacity: clampOpacity(settings.opacity), contrast: "normal", transparent: false, darkSurface: background ? isDarkHex(background) : theme === "dark" };
     }
     case "classic":
     default: {
-      const contrast = settings.contrast;
-      return { background: null, textColor: override, mutedTextColor: null, opacity: clampOpacity(settings.opacity), contrast, transparent: false, darkSurface: theme === "dark" || contrast === "high" };
+      return { background: null, textColor: override, mutedTextColor: null, opacity: clampOpacity(settings.opacity), contrast: "normal", transparent: false, darkSurface: theme === "dark" };
     }
   }
 }

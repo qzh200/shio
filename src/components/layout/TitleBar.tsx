@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Copy, Minus, PanelLeftClose, PanelLeftOpen, Square, X } from "lucide-react";
+import { Copy, Minus, PanelLeftClose, PanelLeftOpen, Search, Square, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -13,8 +16,8 @@ function BrandMark({ className }: { className?: string }) {
   return <svg viewBox="0 0 32 32" fill="none" aria-hidden="true" focusable="false" className={cn("block shrink-0", className)}><path d="M6 17.5 C 10 11.8, 14.6 11.8, 17.5 15.6 S 23.2 19.4, 26 14.5" stroke="var(--text-strong)" strokeWidth="3" strokeLinecap="round" /><rect x="9.4" y="22.8" width="13.2" height="2.6" rx="1.3" fill="hsl(var(--primary))" /></svg>;
 }
 
-/** 自绘窗口标题栏：左侧品牌与侧边栏折叠、中间拖拽区（双击最大化）、右侧窗口控制按钮。 */
-export function TitleBar({ collapsed, width, version, onToggleCollapsed }: { collapsed: boolean; width: number; version?: string; onToggleCollapsed: () => void }) {
+/** 自绘窗口标题栏：左侧品牌与侧边栏折叠、标题/设置分区面包屑、拖拽区（双击最大化）、搜索入口与右侧窗口控制按钮。 */
+export function TitleBar({ collapsed, width, version, onToggleCollapsed, title, sectionTitle, onOpenPalette }: { collapsed: boolean; width: number; version?: string; onToggleCollapsed: () => void; title: string; sectionTitle?: string; onOpenPalette: () => void }) {
   const { t } = useI18n(), [maximized, setMaximized] = useState(false);
   useEffect(() => {
     const win = getCurrentWindow();
@@ -45,7 +48,20 @@ export function TitleBar({ collapsed, width, version, onToggleCollapsed }: { col
           </>
         )}
       </div>
+      <div className="flex min-w-0 items-center pl-6 pr-3">
+        <h1 className="min-w-0 truncate text-[15px] font-semibold leading-6 tracking-tight text-ink">
+          {sectionTitle ? <><span>{title}</span><span className="px-1.5 font-normal text-ink-faint"> › </span><span>{sectionTitle}</span></> : title}
+        </h1>
+      </div>
       <div className="min-w-0 flex-1" aria-hidden="true" />
+      <div className="mr-2 flex shrink-0 items-center">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button variant="outline" size="sm" onClick={onOpenPalette} className="h-8 shrink-0 gap-2 rounded-lg pl-2.5 pr-2 text-ink-muted" aria-label={t("打开命令面板")}><Search aria-hidden="true" /><span className="hidden sm:inline">{t("搜索命令")}</span><span className="ml-1 flex items-center gap-0.5"><Kbd>Ctrl</Kbd><Kbd>K</Kbd></span></Button>
+          </TooltipTrigger>
+          <TooltipContent>{t("搜索命令")} (Ctrl+K)</TooltipContent>
+        </Tooltip>
+      </div>
       <div className="flex shrink-0 items-stretch">
         <button type="button" onClick={minimize} aria-label={t("最小化")} title={t("最小化")} className={cn(CONTROL, CONTROL_IDLE)}><Minus className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" /></button>
         <button type="button" onClick={toggleMaximize} aria-label={maximizeLabel} title={maximizeLabel} className={cn(CONTROL, CONTROL_IDLE)}>{maximized ? <Copy className="h-[13px] w-[13px]" strokeWidth={1.5} aria-hidden="true" /> : <Square className="h-[13px] w-[13px]" strokeWidth={1.5} aria-hidden="true" />}</button>

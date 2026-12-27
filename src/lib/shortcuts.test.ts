@@ -4,12 +4,12 @@ import { makeSettings } from "@/test/fixtures";
 import { acceleratorFromEvent, formatAccelerator, GLOBAL_SHORTCUT_ACTIONS, validateShortcuts } from "./shortcuts";
 const shortcuts = (overrides: Partial<ShortcutSettings> = {}): ShortcutSettings => ({ ...makeSettings().general.shortcuts, ...overrides });
 describe("shortcuts", () => {
-  it("exposes the nine backend bindings with labels and descriptions", () => {
-    expect(GLOBAL_SHORTCUT_ACTIONS.map((meta) => meta.action)).toEqual(["toggleSession", "togglePause", "toggleOverlay", "toggleOriginal", "toggleClickThrough", "toggleMicMute", "toggleTranslation", "switchTargetLanguage", "cyclePreset"]);
+  it("exposes the four backend bindings with labels and descriptions", () => {
+    expect(GLOBAL_SHORTCUT_ACTIONS.map((meta) => meta.action)).toEqual(["toggleSession", "toggleOverlay", "togglePause", "toggleClickThrough"]);
     for (const meta of GLOBAL_SHORTCUT_ACTIONS) expect(meta.label.length > 0 && meta.description.length > 0).toBe(true);
   });
   it("validateShortcuts accepts defaults and validates bindings", () => {
-    expect(validateShortcuts(shortcuts())).toBeNull(); expect(validateShortcuts(shortcuts({ cyclePreset: "Ctrl+Alt+P" }))).toBeNull();
+    expect(validateShortcuts(shortcuts())).toBeNull(); expect(validateShortcuts(shortcuts({ toggleClickThrough: "Ctrl+Alt+L" }))).toBeNull();
     expect(validateShortcuts(shortcuts({ toggleSession: "Space" }))).toContain("需要包含修饰键"); expect(validateShortcuts(shortcuts({ toggleSession: "Ctrl+Shift" }))).toContain("需要指定非修饰键");
     expect(validateShortcuts(shortcuts({ toggleSession: "Hyper+H" }))).toContain("不支持的修饰键"); expect(validateShortcuts(shortcuts({ toggleSession: "Ctrl+" }))).toContain("需要包含修饰键");
     expect(validateShortcuts(shortcuts({ toggleSession: "Ctrl+Hyper+H" }))).toContain("不支持的修饰键");
