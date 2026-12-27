@@ -19,11 +19,13 @@ export const GLOBAL_SHORTCUT_ACTIONS: ReadonlyArray<ShortcutActionMeta> = [
 ];
 export const WINDOW_SHORTCUTS: ReadonlyArray<{ keys: string; label: string }> = [
   { keys: "Ctrl+K", label: "命令面板" },
+  { keys: "Ctrl+F", label: "搜索实时字幕" },
   { keys: "Ctrl+B", label: "展开/收起侧边栏" },
   { keys: "Ctrl+1", label: "实时翻译" },
   { keys: "Ctrl+2", label: "历史记录" },
   { keys: "Ctrl+3", label: "设置" },
   { keys: "Ctrl+4", label: "统计" },
+  { keys: "?", label: "快捷键帮助" },
 ];
 const MODIFIERS: Record<string, true> = {
   ctrl: true, control: true, alt: true, shift: true, super: true, cmd: true,

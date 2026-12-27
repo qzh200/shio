@@ -347,11 +347,13 @@ export function AppShell() {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
       const key = event.key.toLowerCase();
       if (key === "k") {
+        if (isEditableTarget(event.target)) return;
         event.preventDefault();
         setPaletteOpen((open) => !open);
         return;
       }
       if (key === "b") {
+        if (isEditableTarget(event.target)) return;
         event.preventDefault();
         toggleSidebar();
         return;

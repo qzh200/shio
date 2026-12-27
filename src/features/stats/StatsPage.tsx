@@ -97,48 +97,115 @@ function RuntimeStatsGrid({ stats }: { stats: RuntimeStatsSnapshot }) {
 }
 function DailyChart({ daily }: { daily: UsageStats["daily"] }) {
   const { t } = useI18n();
+  const [view, setView] = useState<"chart" | "table">("chart");
   if (daily.length === 0) return <div className="panel-inset flex h-44 items-center justify-center text-xs text-ink-muted">{t("暂无每日数据")}</div>;
   const maxSegments = Math.max(...daily.map((day) => day.segments), 0);
   const labelStep = Math.ceil(daily.length / 10);
   return (
-    <div className="panel-inset h-48 overflow-x-auto px-3 py-3">
-      <div className="flex h-full min-w-full items-stretch gap-1">
-        {daily.map((day, index) => {
-          const percent = maxSegments > 0 ? Math.max(3, (day.segments / maxSegments) * 100) : 0;
-          const showLabel = daily.length <= 16 || index === 0 || index === daily.length - 1 || index % labelStep === 0;
-          return (
-            <div key={day.date} title={t("{date}：{sessions} 个会话，{segments} 段字幕", { date: day.date, sessions: day.sessions, segments: day.segments })} className="flex h-full min-w-[10px] flex-1 flex-col items-center gap-1">
-              <div className="flex w-full flex-1 items-end"><div aria-hidden="true" className="w-full rounded-t-sm bg-gradient-to-t from-primary/45 to-primary transition-[height] duration-300" style={{ height: `${percent}%` }} /></div>
-              <span className={cn("whitespace-nowrap font-mono text-[9px] tabular-nums text-ink-faint", !showLabel && "invisible")}>{day.date.slice(5)}</span>
-            </div>
-          );
-        })}
+    <div role="group" aria-label={t("每日使用量")} className="flex flex-col gap-2">
+      <div className="flex justify-end">
+        <Button type="button" variant="outline" size="sm" className="h-7 rounded-lg px-2 text-xs" aria-pressed={view === "table"} onClick={() => setView((current) => (current === "chart" ? "table" : "chart"))}>{view === "chart" ? t("表格视图") : t("图表视图")}</Button>
       </div>
+      {view === "table" ? (
+        <div className="panel-inset overflow-x-auto">
+          <table className="w-full border-collapse text-left text-[12px]">
+            <caption className="pb-2 text-left text-[11px] font-medium text-ink-faint">{t("每日使用量数据表")}</caption>
+            <thead>
+              <tr className="border-b border-line text-[11px] text-ink-faint">
+                <th scope="col" className="py-2 pr-3 font-medium">{t("日期")}</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">{t("会话")}</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">{t("字幕段")}</th>
+                <th scope="col" className="py-2 pl-3 text-right font-medium">{t("字数")}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {daily.map((day) => (
+                <tr key={day.date} className="text-ink">
+                  <th scope="row" className="py-2 pr-3 font-mono text-[11.5px] font-medium text-ink">{day.date}</th>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums">{day.sessions}</td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums">{day.segments}</td>
+                  <td className="py-2 pl-3 text-right font-mono tabular-nums">{day.chars}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div role="group" aria-label={t("每日使用量柱状图")} className="panel-inset h-48 overflow-x-auto px-3 py-3">
+          <div className="flex h-full min-w-full items-stretch gap-1">
+            {daily.map((day, index) => {
+              const percent = maxSegments > 0 ? Math.max(3, (day.segments / maxSegments) * 100) : 0;
+              const showLabel = daily.length <= 16 || index === 0 || index === daily.length - 1 || index % labelStep === 0;
+              const label = t("{date}：{sessions} 个会话，{segments} 段字幕，{chars} 字", { date: day.date, sessions: day.sessions, segments: day.segments, chars: day.chars });
+              return (
+                <button key={day.date} type="button" aria-label={label} className="group relative flex h-full min-w-[10px] flex-1 flex-col items-center gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/70">
+                  <span aria-hidden="true" className="pointer-events-none absolute left-1/2 top-0 z-10 hidden -translate-x-1/2 whitespace-nowrap rounded-md border border-line bg-[var(--surface-2)] px-2 py-1 text-[10.5px] text-ink shadow-sm group-hover:block group-focus-visible:block">{label}</span>
+                  <span className="flex w-full flex-1 items-end"><span aria-hidden="true" className="w-full rounded-t-sm bg-gradient-to-t from-primary/45 to-primary transition-[height] duration-300" style={{ height: `${percent}%` }} /></span>
+                  <span aria-hidden="true" className={cn("whitespace-nowrap font-mono text-[9px] tabular-nums text-ink-faint", !showLabel && "invisible")}>{day.date.slice(5)}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 function DailyUsageCostChart({ daily }: { daily: UsageDay[] }) {
   const { t } = useI18n();
+  const [view, setView] = useState<"chart" | "table">("chart");
   if (daily.length === 0) return <div className="panel-inset flex h-40 items-center justify-center text-xs text-ink-muted">{t("暂无每日用量数据")}</div>;
   const hasCost = daily.some((day) => day.cost > 0);
   const metric = (day: UsageDay) => (hasCost ? day.cost : day.requests);
   const max = Math.max(...daily.map(metric), 0);
   const labelStep = Math.ceil(daily.length / 10);
   return (
-    <div className="panel-inset h-44 overflow-x-auto px-3 py-3">
-      <div className="flex h-full min-w-full items-stretch gap-1">
-        {daily.map((day, index) => {
-          const percent = max > 0 ? Math.max(3, (metric(day) / max) * 100) : 0;
-          const showLabel = daily.length <= 16 || index === 0 || index === daily.length - 1 || index % labelStep === 0;
-          const title = t("{date}：{requests} 次请求，{chars} 字符，预估费用 {cost}", { date: day.date, requests: day.requests, chars: day.chars, cost: formatUsd(day.cost) });
-          return (
-            <div key={day.date} title={title} className="flex h-full min-w-[10px] flex-1 flex-col items-center gap-1">
-              <div className="flex w-full flex-1 items-end"><div aria-hidden="true" className="w-full rounded-t-sm bg-gradient-to-t from-warning/40 to-warning transition-[height] duration-300" style={{ height: `${percent}%` }} /></div>
-              <span className={cn("whitespace-nowrap font-mono text-[9px] tabular-nums text-ink-faint", !showLabel && "invisible")}>{day.date.slice(5)}</span>
-            </div>
-          );
-        })}
+    <div role="group" aria-label={t("每日用量与费用")} className="flex flex-col gap-2">
+      <div className="flex justify-end">
+        <Button type="button" variant="outline" size="sm" className="h-7 rounded-lg px-2 text-xs" aria-pressed={view === "table"} onClick={() => setView((current) => (current === "chart" ? "table" : "chart"))}>{view === "chart" ? t("表格视图") : t("图表视图")}</Button>
       </div>
+      {view === "table" ? (
+        <div className="panel-inset overflow-x-auto">
+          <table className="w-full border-collapse text-left text-[12px]">
+            <caption className="pb-2 text-left text-[11px] font-medium text-ink-faint">{t("每日用量与费用数据表")}</caption>
+            <thead>
+              <tr className="border-b border-line text-[11px] text-ink-faint">
+                <th scope="col" className="py-2 pr-3 font-medium">{t("日期")}</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">{t("请求")}</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">{t("字符")}</th>
+                <th scope="col" className="py-2 pl-3 text-right font-medium">{t("费用")}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {daily.map((day) => (
+                <tr key={day.date} className="text-ink">
+                  <th scope="row" className="py-2 pr-3 font-mono text-[11.5px] font-medium text-ink">{day.date}</th>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums">{day.requests}</td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums">{day.chars}</td>
+                  <td className="py-2 pl-3 text-right font-mono tabular-nums">{formatUsd(day.cost)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div role="group" aria-label={t("每日用量与费用柱状图")} className="panel-inset h-44 overflow-x-auto px-3 py-3">
+          <div className="flex h-full min-w-full items-stretch gap-1">
+            {daily.map((day, index) => {
+              const percent = max > 0 ? Math.max(3, (metric(day) / max) * 100) : 0;
+              const showLabel = daily.length <= 16 || index === 0 || index === daily.length - 1 || index % labelStep === 0;
+              const label = t("{date}：{requests} 次请求，{chars} 字符，预估费用 {cost}", { date: day.date, requests: day.requests, chars: day.chars, cost: formatUsd(day.cost) });
+              return (
+                <button key={day.date} type="button" aria-label={label} className="group relative flex h-full min-w-[10px] flex-1 flex-col items-center gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/70">
+                  <span aria-hidden="true" className="pointer-events-none absolute left-1/2 top-0 z-10 hidden -translate-x-1/2 whitespace-nowrap rounded-md border border-line bg-[var(--surface-2)] px-2 py-1 text-[10.5px] text-ink shadow-sm group-hover:block group-focus-visible:block">{label}</span>
+                  <span className="flex w-full flex-1 items-end"><span aria-hidden="true" className="w-full rounded-t-sm bg-gradient-to-t from-warning/40 to-warning transition-[height] duration-300" style={{ height: `${percent}%` }} /></span>
+                  <span aria-hidden="true" className={cn("whitespace-nowrap font-mono text-[9px] tabular-nums text-ink-faint", !showLabel && "invisible")}>{day.date.slice(5)}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -200,7 +267,7 @@ function UsageCostSection({ report, loading, error, fetching, exporting, onRetry
           <div className="flex flex-col gap-2">
             <p className="text-[11px] font-medium text-ink-faint">{t("每日用量与费用")}</p>
             <DailyUsageCostChart daily={report.daily} />
-            <p className="text-[11px] leading-relaxed text-ink-faint">{t("有费用数据时柱高表示每日预估费用，否则表示请求次数；悬停可查看明细。")}</p>
+            <p className="text-[11px] leading-relaxed text-ink-faint">{t("有费用数据时柱高表示每日预估费用，否则表示请求次数；悬停或聚焦可查看明细。")}</p>
           </div>
         </>
       ) : null}
@@ -297,7 +364,7 @@ export function StatsPage() {
               <section className="panel flex flex-col gap-4 p-5">
                 <PanelHeading icon={BarChart3} title={t("每日使用量")} action={<span className="text-[11px] text-ink-faint">{t("总时长 {duration}", { duration: formatDuration(locale, usage.totalDurationMs / 1000) })}</span>} />
                 <DailyChart daily={usage.daily} />
-                <p className="text-[11px] leading-relaxed text-ink-faint">{t("柱高表示每日字幕段数，悬停可查看当日会话与字幕段数。")}</p>
+                <p className="text-[11px] leading-relaxed text-ink-faint">{t("柱高表示每日字幕段数，悬停或聚焦可查看当日会话、字幕段数与字数。")}</p>
               </section>
               <UsageCostSection report={reportQuery.data} loading={reportQuery.isLoading} error={reportQuery.error} fetching={reportQuery.isFetching} exporting={exporting} onRetry={() => void reportQuery.refetch()} onExport={(format) => void handleExportUsage(format)} />
               <div className="grid gap-4 lg:grid-cols-2">

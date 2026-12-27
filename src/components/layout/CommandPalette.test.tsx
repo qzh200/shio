@@ -63,6 +63,15 @@ describe("CommandPalette", () => {
     expect(props.onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it("navigates to sync settings in the about section", async () => {
+    const { props } = renderPalette();
+    await screen.findByRole("dialog");
+
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索命令" }), { target: { value: "同步设置" } });
+    fireEvent.click(await screen.findByRole("option", { name: /打开同步设置/ }));
+    await waitFor(() => expect(props.onNavigate).toHaveBeenCalledWith("settings", "about"));
+  });
+
   it("filters commands by search text and supports keyboard execution", async () => {
     renderPalette();
     await screen.findByRole("dialog");

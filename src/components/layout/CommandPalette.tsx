@@ -49,6 +49,7 @@ const SETTINGS_SECTION_COMMANDS: ReadonlyArray<{ id: string; label: string; sect
   { id: "settings-appearance", label: "打开外观与行为设置", section: "appearance", keywords: "appearance theme window close behavior startup 外观 行为 主题 窗口 设置" },
   { id: "settings-shortcuts", label: "打开快捷键设置", section: "shortcuts", keywords: "shortcuts keyboard hotkey 快捷键 按键 设置" },
   { id: "settings-about", label: "打开数据与关于设置", section: "about", keywords: "about data update diagnostics logs 关于 数据 版本 更新 诊断 目录 设置" },
+  { id: "settings-sync", label: "打开同步设置", section: "about", keywords: "sync cloud folder device 同步 设置 网盘 多设备" },
 ];
 const OVERLAY_PRESET_COMMANDS: ReadonlyArray<{ preset: OverlayPreset; label: string; keywords: string }> = [
   { preset: "top-center", label: "顶部居中", keywords: "overlay preset position top center 悬浮窗 位置 预设 顶部 居中" },

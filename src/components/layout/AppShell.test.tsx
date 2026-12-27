@@ -79,6 +79,25 @@ describe("AppShell", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
+  it("ignores Ctrl+K and Ctrl+B inside editable targets", async () => {
+    renderWithProviders(<AppShell />);
+    await screen.findByText("等待音频");
+
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    try {
+      fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+      fireEvent.keyDown(input, { key: "b", ctrlKey: true });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "收起侧边栏" })).toBeInTheDocument();
+    } finally {
+      input.remove();
+    }
+
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    expect(await screen.findByRole("button", { name: "展开侧边栏" })).toBeInTheDocument();
+  });
+
   it("shows onboarding when settings load with onboarded false", async () => {
     setupInvoke(makeSettings({ general: { ...makeSettings().general, onboarded: false } }));
     renderWithProviders(<AppShell />);
