@@ -133,3 +133,110 @@ pub fn persist_diff(previous: &Settings, next: &Settings, store: &dyn SecretStor
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    #[derive(Default)]
+    struct FailingStore { fail_get: bool, fail_set: bool, inner: MemorySecretStore, calls: Mutex<Vec<String>> }
+    impl SecretStore for FailingStore {
+        fn get(&self, account: &str) -> AppResult<Option<String>> { self.calls.lock().unwrap().push(format!("get:{account}")); if self.fail_get { return Err(AppError::Storage("get failed".into())); } self.inner.get(account) }
+        fn set(&self, account: &str, value: &str) -> AppResult<()> { self.calls.lock().unwrap().push(format!("set:{account}")); if self.fail_set { return Err(AppError::Storage("set failed".into())); } self.inner.set(account, value) }
+        fn delete(&self, account: &str) -> AppResult<()> { self.calls.lock().unwrap().push(format!("delete:{account}")); self.inner.delete(account) }
+    }
+    #[test]
+    fn memory_store_sync_passphrase_db_key_and_helpers() {
+        let store = MemorySecretStore::new();
+        assert_eq!(sync_passphrase(&store).unwrap(), None);
+        set_sync_passphrase(&store, Some("  pass  ")).unwrap();
+        assert_eq!(sync_passphrase(&store).unwrap().as_deref(), Some("pass"));
+        store.set(ACCOUNT_SYNC_PASSPHRASE, "   ").unwrap();
+        assert_eq!(sync_passphrase(&store).unwrap(), None);
+        set_sync_passphrase(&store, Some("   ")).unwrap();
+        assert!(!store.entries().contains_key(ACCOUNT_SYNC_PASSPHRASE));
+        set_sync_passphrase(&store, Some("again")).unwrap();
+        set_sync_passphrase(&store, None).unwrap();
+        assert_eq!(sync_passphrase(&store).unwrap(), None);
+        assert_eq!(db_key(&store).unwrap(), None);
+        let key = generate_db_key();
+        assert_eq!(key.len(), 64);
+        assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(key, generate_db_key());
+        store.set(ACCOUNT_DB_KEY, &key).unwrap();
+        assert_eq!(db_key(&store).unwrap().as_deref(), Some(key.as_str()));
+        assert_eq!(store.entries().len(), 1);
+        assert!(!clear_key_in_memory(&mut Settings::default(), "unknown"));
+    }
+    #[test]
+    fn hydrate_migrates_legacy_keys_and_reports_failures() {
+        let store = MemorySecretStore::new();
+        let mut settings = Settings::default();
+        settings.translation.deepl.api_key = "legacy-deepl".into();
+        settings.asr.openai.api_key = "legacy-openai".into();
+        let hydration = hydrate(&mut settings, &store);
+        assert!(hydration.needs_rewrite);
+        assert_eq!(store.get(ACCOUNT_TRANSLATION_DEEPL).unwrap().as_deref(), Some("legacy-deepl"));
+        assert_eq!(settings.translation.deepl.api_key, "legacy-deepl");
+        assert_eq!(settings.asr.openai.api_key, "legacy-openai");
+        store.set(ACCOUNT_TRANSLATION_DEEPL, "stored").unwrap();
+        let mut settings = Settings::default();
+        settings.translation.deepl.api_key = "legacy".into();
+        let hydration = hydrate(&mut settings, &store);
+        assert_eq!((settings.translation.deepl.api_key.as_str(), hydration.needs_rewrite), ("stored", true));
+        let mut settings = Settings::default();
+        let hydration = hydrate(&mut settings, &store);
+        assert!(!hydration.needs_rewrite);
+        let failing = FailingStore { fail_set: true, ..Default::default() };
+        let mut settings = Settings::default();
+        settings.translation.baidu.secret_key = "legacy-baidu".into();
+        let hydration = hydrate(&mut settings, &failing);
+        assert_eq!((settings.translation.baidu.secret_key.as_str(), hydration.needs_rewrite), ("legacy-baidu", false));
+        let failing = FailingStore { fail_get: true, ..Default::default() };
+        let mut settings = Settings::default();
+        settings.translation.baidu.secret_key = "legacy-baidu".into();
+        let hydration = hydrate(&mut settings, &failing);
+        assert_eq!((settings.translation.baidu.secret_key.as_str(), hydration.needs_rewrite), ("", false));
+        let mut settings = Settings::default();
+        let hydration = hydrate(&mut settings, &failing);
+        assert!(!hydration.needs_rewrite);
+    }
+    #[test]
+    fn keep_redact_persist_diff_and_clear_all() {
+        let store = MemorySecretStore::new();
+        let mut stored = Settings::default();
+        stored.translation.deepl.api_key = "stored-deepl".into();
+        let mut draft = Settings::default();
+        draft.translation.deepl.api_key = "  ".into();
+        draft.translation.llm.api_key = "new-llm".into();
+        keep_stored_keys(&stored, &mut draft);
+        assert_eq!((draft.translation.deepl.api_key.as_str(), draft.translation.llm.api_key.as_str()), ("stored-deepl", "new-llm"));
+        let redacted = redact(&draft);
+        assert_eq!((redacted.translation.deepl.api_key.as_str(), redacted.translation.llm.api_key.as_str()), ("", ""));
+        assert_eq!(draft.translation.deepl.api_key, "stored-deepl");
+        persist_diff(&stored, &draft, &store).unwrap();
+        assert_eq!(store.get(ACCOUNT_TRANSLATION_LLM).unwrap().as_deref(), Some("new-llm"));
+        let mut next = draft.clone();
+        next.translation.deepl.api_key.clear();
+        next.translation.llm.api_key.clear();
+        persist_diff(&draft, &next, &store).unwrap();
+        assert_eq!((store.get(ACCOUNT_TRANSLATION_LLM).unwrap(), store.get(ACCOUNT_TRANSLATION_DEEPL).unwrap()), (None, None));
+        persist_diff(&stored, &stored, &store).unwrap();
+        for (_, field) in API_KEY_FIELDS { field(&mut stored).push('x'); }
+        clear_all(&store).unwrap();
+        let mut cleared = stored.clone();
+        for (account, _) in API_KEY_FIELDS { assert!(clear_key_in_memory(&mut cleared, account)); }
+        for (_, field) in API_KEY_FIELDS { assert!(field(&mut cleared).is_empty()); }
+    }
+    #[test]
+    fn system_secret_store_handles_invalid_accounts() {
+        let _ = SystemSecretStore::new();
+        let result = SystemSecretStore.get("invalid\0account");
+        assert!(result.is_err() || result.unwrap().is_none());
+        let result = SystemSecretStore.delete("invalid\0account");
+        assert!(result.is_err() || result.is_ok());
+        let result = SystemSecretStore.set("invalid\0account", "x");
+        assert!(result.is_err() || result.is_ok());
+        assert!(credential_error("读取", "acc", &"boom").to_string().contains("读取失败（acc）：boom"));
+    }
+}

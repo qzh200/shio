@@ -40,9 +40,10 @@ pub async fn import_glossary(app: AppHandle) -> AppResult<Vec<GlossaryProfile>> 
         parse_glossary_file(&file_path.into_path().map_err(|err| AppError::Io(format!("文件路径无效：{err}")))?)
     }).await.map_err(|err| AppError::Io(format!("导入术语表任务异常终止：{err}")))?
 }
+pub(crate) fn glossary_export_body(profiles: &[GlossaryProfile]) -> AppResult<String> { Ok(serde_json::to_string_pretty(&GlossaryExport { profiles })?) }
 #[tauri::command]
 pub async fn export_glossary(app: AppHandle, profiles: Vec<GlossaryProfile>) -> AppResult<Option<String>> {
-    let body = serde_json::to_string_pretty(&GlossaryExport { profiles: &profiles })?;
+    let body = glossary_export_body(&profiles)?;
     tauri::async_runtime::spawn_blocking(move || crate::commands::save_text_with_dialog(&app, "shio-glossary.json", &body, ("JSON", &["json"])))
         .await.map_err(|err| AppError::Io(format!("导出术语表任务异常终止：{err}")))?
 }
@@ -60,4 +61,57 @@ pub async fn detect_docker() -> Option<String> {
         let output = cmd.output().ok()?; if !output.status.success() { return None; }
         String::from_utf8_lossy(&output.stdout).lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string)
     }).await.ok().flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::Manager;
+    #[test]
+    fn parse_glossary_files_text_and_json_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = dir.path().join("我的术语.txt");
+        std::fs::write(&text, "\u{feff}hello = 你好\nworld = 世界").unwrap();
+        let parsed = parse_glossary_file(&text).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!((parsed[0].name.as_str(), parsed[0].content.as_str()), ("我的术语", "hello = 你好\nworld = 世界"));
+        assert_eq!(parsed[0].id.len(), 16);
+        let csv = dir.path().join("terms.csv");
+        std::fs::write(&csv, "a=b").unwrap();
+        assert_eq!(parse_glossary_file(&csv).unwrap()[0].name, "terms");
+        let no_name = dir.path().join(" .txt");
+        std::fs::write(&no_name, "x").unwrap();
+        assert!(!parse_glossary_file(&no_name).unwrap()[0].name.is_empty());
+        let json_list = dir.path().join("list.json");
+        std::fs::write(&json_list, r#"[{"content":"a=b"},{"name":"  ","content":"c=d"},{"id":"custom-id","name":" 自定义 ","content":"e=f"}]"#).unwrap();
+        let parsed = parse_glossary_file(&json_list).unwrap();
+        assert_eq!(parsed.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect::<Vec<_>>(), vec![(parsed[0].id.as_str(), "list"), (parsed[1].id.as_str(), "list 2"), ("custom-id", "自定义")]);
+        assert_eq!(parsed[0].id, parsed[0].id.trim());
+        let wrapped = dir.path().join("wrapped.JSON");
+        std::fs::write(&wrapped, r#"{"profiles":[{"id":" ","name":"A","content":"x"}]}"#).unwrap();
+        let parsed = parse_glossary_file(&wrapped).unwrap();
+        assert_eq!((parsed.len(), parsed[0].name.as_str(), parsed[0].id.len()), (1, "A", 16));
+        let bad = dir.path().join("bad.json");
+        std::fs::write(&bad, "{not json").unwrap();
+        assert!(matches!(parse_glossary_file(&bad).unwrap_err(), AppError::Validation(_)));
+        let too_long = dir.path().join("long.txt");
+        std::fs::write(&too_long, "a".repeat(MAX_GLOSSARY_CHARS + 1)).unwrap();
+        assert!(matches!(parse_glossary_file(&too_long).unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(parse_glossary_file(&dir.path().join("missing.txt")).unwrap_err(), AppError::Io(_)));
+        let body = glossary_export_body(&parsed).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["profiles"][0]["name"], "A");
+        assert_ne!(new_profile_id(), new_profile_id());
+    }
+    #[tokio::test]
+    async fn cache_command_and_docker_detection() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::AppState::initialize(dir.path().to_path_buf(), std::sync::Arc::new(|_| {})).unwrap();
+        state.translation_cache.put("k".into(), crate::providers::TranslateOutput::new("v", None, "p"));
+        let app = tauri::test::mock_app(); app.manage(state);
+        let st = app.state::<crate::state::AppState>();
+        assert_eq!(clear_translation_cache(st.clone()), 1);
+        assert_eq!(clear_translation_cache(st), 0);
+        let _ = detect_docker().await;
+    }
 }

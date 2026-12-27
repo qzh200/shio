@@ -66,7 +66,7 @@ pub(crate) fn resolve_draft_settings(state: &AppState, draft: Option<Settings>) 
     draft
 }
 pub(crate) fn redacted_settings(state: &AppState) -> Settings { secrets::redact(&state.settings.read().unwrap()) }
-pub(crate) fn emit_changed(app: &AppHandle, redacted: &Settings) {
+pub(crate) fn emit_changed<R: tauri::Runtime>(app: &AppHandle<R>, redacted: &Settings) {
     if let Err(err) = app.emit(EVENT_SETTINGS_CHANGED, redacted) { log::warn!("发送设置变更事件失败：{err}"); }
 }
 fn generate_overlay_token() -> String {
@@ -142,54 +142,86 @@ fn apply_pipeline_if_running(state: &AppState, saved: &Settings) {
     if state.pipeline.state().running { if let Err(err) = state.pipeline.apply_settings(saved) { log::warn!("运行中的翻译管线应用新设置失败：{err}"); } }
 }
 pub(crate) fn persist_settings_redacted(st: &AppState, v: Settings) -> AppResult<Settings> { Ok(secrets::redact(&st.persist_settings(v)?)) }
-pub fn persist_settings(a: &AppHandle, st: &AppState, v: Settings) -> AppResult<Settings> {
+pub(crate) fn persist_settings_emit<R: tauri::Runtime>(a: &AppHandle<R>, st: &AppState, v: Settings) -> AppResult<Settings> {
     let saved = persist_settings_redacted(st, v)?;
     emit_changed(a, &saved);
+    Ok(saved)
+}
+pub fn persist_settings(a: &AppHandle, st: &AppState, v: Settings) -> AppResult<Settings> {
+    let saved = persist_settings_emit(a, st, v)?;
     crate::tray::refresh(a);
     Ok(saved)
 }
-pub fn sync_autostart(app: &AppHandle, enabled: bool) {
+pub fn sync_autostart<R: tauri::Runtime>(app: &AppHandle<R>, enabled: bool) {
     let m = app.autolaunch();
     match m.is_enabled() { Ok(v) if v == enabled => return, Ok(_) => {}, Err(e) => log::warn!("读取开机自启状态失败：{e}") }
     if let Err(e) = if enabled { m.enable() } else { m.disable() } { log::warn!("{}开机自启失败：{e}", if enabled { "启用" } else { "禁用" }); }
 }
 #[tauri::command] pub fn get_settings(state: St<'_>) -> Res<Settings> { Ok(redacted_settings(&state)) }
-#[tauri::command] pub fn patch_settings(app: H, state: St<'_>, patch: Value) -> Res<Settings> {
-    let (prev, saved) = patch_settings_in_state(&state, &patch, |b| merge_live_overlay_window(&app, &mut b.overlay))?;
-    if prev.overlay != saved.overlay { apply_overlay_settings(&app, &saved.overlay); }
+pub(crate) fn patch_settings_core<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState, patch: &Value) -> AppResult<(Settings, Settings)> {
+    // 窗口 getter 会与主线程往返，必须在持有设置写锁之前读取实时位置，避免与窗口事件处理器互锁。
+    let mut live = state.settings.read().unwrap().overlay.clone();
+    merge_live_overlay_window(app, &mut live);
+    let (prev, saved) = patch_settings_in_state(state, patch, |b| apply_live_overlay_window(&mut b.overlay, &live))?;
+    if prev.overlay != saved.overlay { apply_overlay_settings(app, &saved.overlay); }
     let (pg, sg) = (&prev.general, &saved.general);
-    if (pg.main_window_width, pg.main_window_height) != (sg.main_window_width, sg.main_window_height) { apply_main_window_size(&app, sg.main_window_width, sg.main_window_height); }
+    if (pg.main_window_width, pg.main_window_height) != (sg.main_window_width, sg.main_window_height) { apply_main_window_size(app, sg.main_window_width, sg.main_window_height); }
+    Ok((prev, saved))
+}
+#[tauri::command] pub fn patch_settings(app: H, state: St<'_>, patch: Value) -> Res<Settings> {
+    let (prev, saved) = patch_settings_core(&app, &state, &patch)?;
+    let (pg, sg) = (&prev.general, &saved.general);
     if pg.launch_at_login != sg.launch_at_login { sync_autostart(&app, sg.launch_at_login); }
     if pg.shortcuts != sg.shortcuts { shortcuts::apply_shortcuts(&app, &state); }
     fan_out(&app, &state, &saved)?;
     Ok(saved)
 }
-#[tauri::command]
-pub fn reset_settings(app: H, state: St<'_>) -> Res<Settings> {
+pub(crate) fn reset_settings_core<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState) -> AppResult<Settings> {
     secrets::clear_all(state.secrets.as_ref())?;
     // 数据库可能仍处于加密状态：全局重置保留 history.encrypt，关闭加密必须走 set_history_encryption 迁移。
     let next = Settings { history: HistorySettings { encrypt: state.settings.read().unwrap().history.encrypt, ..Default::default() }, ..Default::default() };
-    let saved = persist_settings(&app, &state, next)?;
-    apply_overlay_settings(&app, &saved.overlay); apply_main_window_size(&app, saved.general.main_window_width, saved.general.main_window_height);
-    sync_autostart(&app, false); shortcuts::apply_shortcuts(&app, &state);
-    apply_pipeline_if_running(&state, &saved); crate::automation::sync(&app); crate::web_overlay::sync_server(&app, &state, &saved)?;
+    let saved = persist_settings_emit(app, state, next)?;
+    apply_overlay_settings(app, &saved.overlay); apply_main_window_size(app, saved.general.main_window_width, saved.general.main_window_height);
+    apply_pipeline_if_running(state, &saved);
+    Ok(saved)
+}
+#[tauri::command]
+pub fn reset_settings(app: H, state: St<'_>) -> Res<Settings> {
+    let saved = reset_settings_core(&app, &state)?;
+    crate::tray::refresh(&app); sync_autostart(&app, false); shortcuts::apply_shortcuts(&app, &state);
+    crate::automation::sync(&app); crate::web_overlay::sync_server(&app, &state, &saved)?;
+    Ok(saved)
+}
+pub(crate) fn reset_section_core<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState, section: SettingsResetSection) -> AppResult<Settings> {
+    let saved = reset_section_in_state(state, section)?;
+    match section {
+        SettingsResetSection::Overlay => apply_overlay_settings(app, &saved.overlay),
+        SettingsResetSection::Appearance => { let g = &saved.general; apply_main_window_size(app, g.main_window_width, g.main_window_height); }
+        _ => {}
+    }
+    emit_changed(app, &saved); apply_pipeline_if_running(state, &saved);
     Ok(saved)
 }
 #[tauri::command] pub fn reset_settings_section(app: H, state: St<'_>, section: Str) -> Res<Settings> {
-    let section = SettingsResetSection::parse(&section)?; let saved = reset_section_in_state(&state, section)?;
+    let section = SettingsResetSection::parse(&section)?; let saved = reset_section_core(&app, &state, section)?;
     match section {
-        SettingsResetSection::Overlay => { apply_overlay_settings(&app, &saved.overlay); crate::web_overlay::sync_server(&app, &state, &saved)?; }
-        SettingsResetSection::Appearance => { let g = &saved.general; apply_main_window_size(&app, g.main_window_width, g.main_window_height); sync_autostart(&app, g.launch_at_login); }
+        SettingsResetSection::Overlay => crate::web_overlay::sync_server(&app, &state, &saved)?,
+        SettingsResetSection::Appearance => sync_autostart(&app, saved.general.launch_at_login),
         SettingsResetSection::Shortcuts => shortcuts::apply_shortcuts(&app, &state),
         _ => {}
     }
-    emit_changed(&app, &saved); crate::tray::refresh(&app); apply_pipeline_if_running(&state, &saved); crate::automation::sync(&app);
+    crate::tray::refresh(&app); crate::automation::sync(&app);
     Ok(saved)
 }
 #[tauri::command] pub fn secret_status(state: St<'_>) -> SecretStatus { secret_status_from(&state.settings.read().unwrap(), state.secrets.available()) }
+pub(crate) fn clear_api_key_core<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState, field: Str) -> AppResult<Settings> {
+    let saved = clear_api_key_in_state(state, ApiKeyField::parse(&field)?)?;
+    emit_changed(app, &saved);
+    Ok(saved)
+}
 #[tauri::command] pub fn clear_api_key(app: H, state: St<'_>, field: Str) -> Res<Settings> {
-    let saved = clear_api_key_in_state(&state, ApiKeyField::parse(&field)?)?;
-    emit_changed(&app, &saved); crate::tray::refresh(&app);
+    let saved = clear_api_key_core(&app, &state, field)?;
+    crate::tray::refresh(&app);
     Ok(saved)
 }
 #[tauri::command] pub fn shortcut_status(state: St<'_>) -> Vec<ShortcutRegistration> { state.shortcut_status.lock().unwrap().clone() }
@@ -220,7 +252,7 @@ pub(crate) fn preset_patch(preset: &ScenePreset, glossary: Option<&str>) -> Valu
     put!(overlay, "fontFamily", &preset.overlay_font_family);
     serde_json::json!({ "audio": audio, "asr": asr, "translation": translation, "overlay": overlay })
 }
-pub(crate) fn apply_preset_inner(app: &AppHandle, state: &AppState, preset_id: &str) -> AppResult<()> {
+pub(crate) fn apply_preset_inner<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState, preset_id: &str) -> AppResult<()> {
     let (preset, glossary) = {
         let s = state.settings.read().unwrap();
         let preset = s.general.presets.iter().find(|p| p.id == preset_id).cloned().ok_or_else(|| AppError::NotFound(format!("场景预设不存在：{preset_id}")))?;
@@ -229,12 +261,11 @@ pub(crate) fn apply_preset_inner(app: &AppHandle, state: &AppState, preset_id: &
     };
     let (prev, saved) = patch_settings_in_state(state, &preset_patch(&preset, glossary.as_deref()), |_| {})?;
     if prev.overlay != saved.overlay { apply_overlay_settings(app, &saved.overlay); }
-    if prev.general.shortcuts != saved.general.shortcuts { shortcuts::apply_shortcuts(app, state); }
-    emit_changed(app, &saved); crate::tray::refresh(app); apply_pipeline_if_running(state, &saved);
-    if let Err(err) = if preset.show_overlay { show_overlay(app.clone()) } else { hide_overlay(app.clone()) } { log::warn!("应用场景预设切换悬浮窗显示失败：{err}"); }
+    emit_changed(app, &saved); apply_pipeline_if_running(state, &saved);
+    if let Err(err) = if preset.show_overlay { show_overlay_generic(app) } else { hide_overlay_generic(app) } { log::warn!("应用场景预设切换悬浮窗显示失败：{err}"); }
     Ok(())
 }
-#[tauri::command] pub fn apply_scene_preset(app: H, state: St<'_>, id: Str) -> Res<Settings> { apply_preset_inner(&app, &state, &id)?; Ok(redacted_settings(&state)) }
+#[tauri::command] pub fn apply_scene_preset(app: H, state: St<'_>, id: Str) -> Res<Settings> { apply_preset_inner(&app, &state, &id)?; crate::tray::refresh(&app); Ok(redacted_settings(&state)) }
 pub(crate) fn reset_runtime_stats_in_state(state: &AppState) -> RuntimeStatsSnapshot {
     state.runtime_stats.reset();
     if let Err(err) = state.history.save_runtime_counters(&crate::storage::history_store::RuntimeCounters::default()) { log::warn!("持久化运行时计数清零失败：{err}"); }
@@ -242,9 +273,9 @@ pub(crate) fn reset_runtime_stats_in_state(state: &AppState) -> RuntimeStatsSnap
     state.runtime_stats.snapshot(hits, misses, entries)
 }
 #[tauri::command] pub fn reset_runtime_stats(state: St<'_>) -> RuntimeStatsSnapshot { reset_runtime_stats_in_state(&state) }
+pub(crate) fn presets_export_body(settings: &Settings) -> AppResult<String> { Ok(serde_json::to_string_pretty(&settings.general.presets)?) }
 #[tauri::command] pub async fn export_presets(app: H, state: St<'_>) -> Res<Option<String>> {
-    let presets = state.settings.read().unwrap().general.presets.clone();
-    let body = serde_json::to_string_pretty(&presets)?;
+    let body = presets_export_body(&state.settings.read().unwrap())?;
     tauri::async_runtime::spawn_blocking(move || save_text_with_dialog(&app, "shio-presets.json", &body, ("JSON", &["json"]))).await.map_err(|err| AppError::Io(format!("导出场景预设任务异常终止：{err}")))?
 }
 pub(crate) fn normalize_imported_presets(raw: Vec<ScenePreset>, current: &Settings) -> AppResult<Vec<ScenePreset>> {
@@ -266,36 +297,41 @@ pub(crate) fn normalize_imported_presets(raw: Vec<ScenePreset>, current: &Settin
     let mut probe = current.clone(); probe.general.presets = out.clone(); probe.validate()?;
     Ok(out)
 }
+pub(crate) fn import_presets_from_path(path: &std::path::Path, current: &Settings) -> AppResult<Vec<ScenePreset>> {
+    let text = std::fs::read_to_string(path).map_err(|err| AppError::Io(format!("读取场景预设文件失败：{err}")))?;
+    let raw: Vec<ScenePreset> = serde_json::from_str(&text).map_err(|err| AppError::Validation(format!("场景预设文件格式无效：{err}")))?;
+    normalize_imported_presets(raw, current)
+}
 #[tauri::command] pub async fn import_presets(app: H, state: St<'_>) -> Res<Option<Vec<ScenePreset>>> {
     let current = state.settings.read().unwrap().clone();
     tauri::async_runtime::spawn_blocking(move || -> AppResult<Option<Vec<ScenePreset>>> {
         let Some(file_path) = app.dialog().file().add_filter("JSON", &["json"]).blocking_pick_file() else { return Ok(None); };
         let path = file_path.into_path().map_err(|err| AppError::Io(format!("文件路径无效：{err}")))?;
-        let text = std::fs::read_to_string(&path).map_err(|err| AppError::Io(format!("读取场景预设文件失败：{err}")))?;
-        let raw: Vec<ScenePreset> = serde_json::from_str(&text).map_err(|err| AppError::Validation(format!("场景预设文件格式无效：{err}")))?;
-        Ok(Some(normalize_imported_presets(raw, &current)?))
+        Ok(Some(import_presets_from_path(&path, &current)?))
     }).await.map_err(|err| AppError::Io(format!("导入场景预设任务异常终止：{err}")))?
 }
-pub(crate) fn cycle_scene_preset(app: H, state: St<'_>) -> Res<Settings> {
+pub(crate) fn cycle_scene_preset_inner<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState) -> AppResult<Settings> {
     let (presets, current) = { let s = state.settings.read().unwrap(); (s.general.presets.clone(), s.clone()) };
     if presets.len() <= 1 { return Ok(secrets::redact(&current)); }
     let same = |p: &ScenePreset| p.audio_source == current.audio.source && p.asr_provider == current.asr.provider && p.translation_provider == current.translation.provider && p.target_language == current.translation.target_language && p.overlay_style == current.overlay.style_preset;
     let next = presets.iter().position(same).map_or(0, |i| (i + 1) % presets.len());
     let id = presets[next].id.clone();
-    apply_scene_preset(app, state, id)
+    apply_preset_inner(app, state, &id)?;
+    Ok(redacted_settings(state))
 }
-#[tauri::command] pub fn cycle_target_language(app: H, state: St<'_>) -> Res<Settings> {
+pub(crate) fn cycle_target_language_inner<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState) -> AppResult<Settings> {
     let (target, secondary) = { let s = state.settings.read().unwrap(); (s.translation.target_language.clone(), s.translation.secondary_target_language.clone()) };
-    if target == secondary { return Ok(redacted_settings(&state)); }
+    if target == secondary { return Ok(redacted_settings(state)); }
     let (_, saved) = state.update_settings(|current| {
         let mut next = current.clone();
         std::mem::swap(&mut next.translation.target_language, &mut next.translation.secondary_target_language);
         Ok(next)
     })?;
     let saved = secrets::redact(&saved);
-    emit_changed(&app, &saved); apply_pipeline_if_running(&state, &saved);
+    emit_changed(app, &saved); apply_pipeline_if_running(state, &saved);
     Ok(saved)
 }
+#[tauri::command] pub fn cycle_target_language(app: H, state: St<'_>) -> Res<Settings> { cycle_target_language_inner(&app, &state) }
 pub(crate) fn diagnostics_file_name(now: chrono::DateTime<Local>) -> String { format!("shio-diagnostics-{}.txt", now.format("%Y%m%d-%H%M%S")) }
 pub(crate) fn tail_lines(content: &str, max_lines: usize) -> Vec<&str> {
     let lines: Vec<&str> = content.lines().collect();
@@ -345,23 +381,27 @@ fn mask_url_credentials(raw: &str) -> String {
     let user = userinfo.split_once(':').map_or(userinfo, |(user, _)| user);
     format!("{scheme}://{user}:***@{host}{suffix}")
 }
-#[tauri::command] pub async fn export_diagnostics(app: H, state: St<'_>) -> Res<Option<String>> {
-    let mut redacted = redacted_settings(&state);
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_diagnostics_report(state: &AppState, app_version: &str, os_arch: &str, webview_version: &str, data_dir: &str, log_path: &std::path::Path, panic_path: &std::path::Path, probe: impl Fn(&str, AudioSourceKind) -> AppResult<Vec<AudioDeviceInfo>>) -> AppResult<String> {
+    let mut redacted = redacted_settings(state);
     redacted.proxy.url = mask_url_credentials(&redacted.proxy.url);
     let include_content = redacted.general.diagnostics_include_content;
     let summary = serde_json::to_string_pretty(&redacted)?;
-    let dev = |label: &str, kind| describe_device_result(label, audio::list_devices(kind));
+    let dev = |label: &str, kind| describe_device_result(label, probe(label, kind));
     let audio = dev("回环（系统输出）", AudioSourceKind::Loopback) + &dev("麦克风", AudioSourceKind::Microphone);
     let db = match state.history.list_sessions() {
         Ok(list) => format!("会话数：{}\n字幕段数：{}", list.len(), list.iter().map(|s| u64::from(s.segment_count)).sum::<u64>()),
         Err(e) => format!("读取数据库统计失败：{e}"),
     };
-    let content_summary = diagnostics_content(&state, include_content);
+    let content_summary = diagnostics_content(state, include_content);
     let (hits, misses, entries) = state.translation_cache.stats(); let rt = state.runtime_stats.snapshot(hits, misses, entries);
     let runtime = format!("丢弃分段：{}\n重试次数：{}\n缓存命中：{}\n缓存未命中：{}\n缓存条目：{}\n重连次数：{}\n麦克风静音：{}", rt.dropped_segments, rt.retry_attempts, rt.cache_hits, rt.cache_misses, rt.cache_entries, rt.reconnects, if rt.mic_muted { "是" } else { "否" });
-    let log = read_log_tail(&paths::log_path(), "（日志为空）", "（暂无日志）"); let panic = read_log_tail(&paths::log_dir().join("shio-panic.log"), "（崩溃日志为空）", "（暂无崩溃日志）");
+    let log = read_log_tail(log_path, "（日志为空）", "（暂无日志）"); let panic = read_log_tail(panic_path, "（崩溃日志为空）", "（暂无崩溃日志）");
+    Ok(format_diagnostics(app_version, os_arch, webview_version, data_dir, &summary, &audio, &db, &content_summary, &runtime, &panic, &log))
+}
+#[tauri::command] pub async fn export_diagnostics(app: H, state: St<'_>) -> Res<Option<String>> {
     let os = format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH); let web = tauri::webview_version().unwrap_or_else(|e| format!("未知（{e}）")); let dir = paths::data_dir().display().to_string();
-    let content = format_diagnostics(env!("CARGO_PKG_VERSION"), &os, &web, &dir, &summary, &audio, &db, &content_summary, &runtime, &panic, &log);
+    let content = build_diagnostics_report(&state, env!("CARGO_PKG_VERSION"), &os, &web, &dir, &paths::log_path(), &paths::log_dir().join("shio-panic.log"), |_, kind| audio::list_devices(kind))?;
     let file = diagnostics_file_name(Local::now());
     tauri::async_runtime::spawn_blocking(move || save_text_with_dialog(&app, &file, &content, ("文本文件", &["txt"]))).await.map_err(|err| AppError::Io(format!("导出诊断信息任务异常终止：{err}")))?
 }
@@ -545,5 +585,142 @@ mod tests {
             other => panic!("凭据库不可用时应返回 keyring.unavailable：{other:?}"),
         }
         assert!(!state.settings.read().unwrap().history.encrypt);
+    }
+
+    use tauri::Manager;
+    use tauri::test::MockRuntime;
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    fn mock_app_with_state(keys: &[(&str, &str)]) -> (tempfile::TempDir, Arc<MemorySecretStore>, tauri::App<MockRuntime>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemorySecretStore::new());
+        for (account, value) in keys { store.set(account, value).unwrap(); }
+        let sink: EventSink = Arc::new(|_| {});
+        let state = AppState::initialize_with_secrets(dir.path().to_path_buf(), sink, store.clone()).unwrap();
+        let app = tauri::test::mock_app(); app.manage(state); (dir, store, app)
+    }
+    fn add_window(app: &tauri::App<MockRuntime>, label: &str) { WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into())).build().unwrap(); }
+    #[test]
+    fn state_commands_and_clear_api_key_core() {
+        let (_dir, store, app) = mock_app_with_state(&[(ACCOUNT_ASR_OPENAI, "sk-test")]);
+        let st = app.state::<AppState>();
+        let settings = get_settings(st.clone()).unwrap();
+        assert!(settings.asr.openai.api_key.is_empty());
+        let status = secret_status(st.clone());
+        assert!(status.asr_openai && status.keyring_available);
+        assert!(shortcut_status(st.clone()).is_empty());
+        *st.shortcut_status.lock().unwrap() = vec![ShortcutRegistration { action: "toggleSession".into(), accelerator: "Ctrl+Shift+Space".into(), registered: true, error: None }];
+        assert_eq!(shortcut_status(st.clone()).len(), 1);
+        let saved = clear_api_key_core(app.handle(), &st, "asrOpenai".into()).unwrap();
+        assert!(saved.asr.openai.api_key.is_empty());
+        assert_eq!(store.get(ACCOUNT_ASR_OPENAI).unwrap(), None);
+        assert!(matches!(clear_api_key_core(app.handle(), &st, "unknown".into()).unwrap_err(), AppError::Validation(_)));
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn patch_reset_and_cycle_cores_with_mock_windows() {
+        let (dir, store, app) = mock_app_with_state(&[(ACCOUNT_ASR_OPENAI, "sk-test"), (secrets::ACCOUNT_TRANSLATION_DEEPL, "dl-test")]);
+        let st = app.state::<AppState>();
+        add_window(&app, "main"); add_window(&app, "overlay");
+        let (prev, saved) = patch_settings_core(app.handle(), &st, &serde_json::json!({"overlay": {"showOriginal": false, "maxLines": 4}, "general": {"mainWindowWidth": 1100, "mainWindowHeight": 700}, "audio": {"silenceMs": 650}})).unwrap();
+        assert_eq!((prev.overlay.show_original, saved.overlay.show_original, saved.overlay.max_lines, saved.general.main_window_width, saved.general.main_window_height, saved.audio.silence_ms), (true, false, 4, 1100, 700, 650));
+        assert_eq!(st.settings_store.load().overlay.max_lines, 4);
+        assert!(matches!(patch_settings_core(app.handle(), &st, &serde_json::json!([1])).unwrap_err(), AppError::Validation(_)));
+        // 分区重置核心
+        let saved = reset_section_core(app.handle(), &st, SettingsResetSection::Overlay).unwrap();
+        assert_eq!(saved.overlay.max_lines, 3);
+        let saved = reset_section_core(app.handle(), &st, SettingsResetSection::Appearance).unwrap();
+        assert_eq!(saved.general.main_window_width, 980);
+        let saved = reset_section_core(app.handle(), &st, SettingsResetSection::Audio).unwrap();
+        assert_eq!(saved.audio.silence_ms, Settings::default().audio.silence_ms);
+        // 全局重置核心：清除密钥、保留加密标志
+        st.update_settings(|c| { let mut n = c.clone(); n.history.encrypt = false; Ok(n) }).unwrap();
+        let saved = reset_settings_core(app.handle(), &st).unwrap();
+        assert!(saved.asr.openai.api_key.is_empty() && saved.translation.deepl.api_key.is_empty());
+        assert_eq!(store.entries().len(), 0);
+        assert_eq!((saved.overlay.max_lines, saved.general.main_window_width), (3, 980));
+        // 循环目标语言
+        let swapped = cycle_target_language_inner(app.handle(), &st).unwrap();
+        assert_eq!((swapped.translation.target_language.as_str(), swapped.translation.secondary_target_language.as_str()), ("en", "zh-CN"));
+        let mut same = swapped.clone(); same.translation.secondary_target_language = same.translation.target_language.clone();
+        st.update_settings(|_| Ok(same)).unwrap();
+        let unchanged = cycle_target_language_inner(app.handle(), &st).unwrap();
+        assert_eq!(unchanged.translation.target_language, unchanged.translation.secondary_target_language);
+        // 应用预设与循环预设
+        assert!(matches!(apply_preset_inner(app.handle(), &st, "missing").unwrap_err(), AppError::NotFound(_)));
+        let mut settings = st.settings.read().unwrap().clone();
+        let mut profile_preset = settings.general.presets[0].clone();
+        profile_preset.id = "with-glossary".into(); profile_preset.name = "术语预设".into(); profile_preset.glossary_profile_id = "g1".into(); profile_preset.show_overlay = true;
+        let mut hidden_preset = settings.general.presets[1].clone();
+        hidden_preset.id = "hidden-overlay".into(); hidden_preset.name = "隐藏".into(); hidden_preset.show_overlay = false;
+        settings.general.presets = vec![profile_preset, hidden_preset];
+        settings.translation.glossary_profiles = vec![GlossaryProfile { id: "g1".into(), name: "术语".into(), content: "hello => 你好".into() }];
+        st.update_settings(|_| Ok(settings)).unwrap();
+        apply_preset_inner(app.handle(), &st, "with-glossary").unwrap();
+        assert_eq!(st.settings.read().unwrap().translation.glossary, "hello => 你好");
+        apply_preset_inner(app.handle(), &st, "hidden-overlay").unwrap();
+        let cycled = cycle_scene_preset_inner(app.handle(), &st).unwrap();
+        assert_eq!(cycled.general.presets.len(), 2);
+        // 只有一个预设时不变
+        let mut one = st.settings.read().unwrap().clone(); one.general.presets.truncate(1);
+        st.update_settings(|_| Ok(one)).unwrap();
+        let before = st.settings.read().unwrap().clone();
+        let same = cycle_scene_preset_inner(app.handle(), &st).unwrap();
+        assert_eq!(same.overlay.style_preset, before.overlay.style_preset);
+        // 预设导出与导入
+        let body = presets_export_body(&st.settings.read().unwrap()).unwrap();
+        let parsed: Vec<ScenePreset> = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed.len(), 1);
+        let preset_json = serde_json::to_string(&vec![
+            ScenePreset { id: " ".into(), name: " 导入一 ".into(), target_language: "en".into(), ..ScenePreset::default() },
+            ScenePreset { id: "imported-1".into(), name: "导入二".into(), target_language: "ja".into(), builtin: true, ..ScenePreset::default() },
+            ScenePreset { id: "imported-1".into(), name: "导入三".into(), target_language: "ko".into(), ..ScenePreset::default() },
+        ]).unwrap();
+        let path = dir.path().join("presets.json"); std::fs::write(&path, &preset_json).unwrap();
+        let imported = import_presets_from_path(&path, &st.settings.read().unwrap()).unwrap();
+        assert_eq!(imported.iter().map(|p| (p.id.as_str(), p.name.as_str(), p.builtin)).collect::<Vec<_>>(), vec![("imported-1", "导入一", false), ("imported-2", "导入二", false), ("imported-3", "导入三", false)]);
+        let bad = dir.path().join("bad.json"); std::fs::write(&bad, "{bad").unwrap();
+        assert!(matches!(import_presets_from_path(&bad, &st.settings.read().unwrap()).unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(import_presets_from_path(&dir.path().join("missing.json"), &st.settings.read().unwrap()).unwrap_err(), AppError::Io(_)));
+        let invalid_name = dir.path().join("invalid-name.json"); std::fs::write(&invalid_name, r#"[{"id":"x","name":" ","targetLanguage":"en"}]"#).unwrap();
+        assert!(matches!(import_presets_from_path(&invalid_name, &st.settings.read().unwrap()).unwrap_err(), AppError::Validation(_)));
+        let invalid_lang = dir.path().join("invalid-lang.json"); std::fs::write(&invalid_lang, r#"[{"id":"x","name":"A","targetLanguage":"xx-YY"}]"#).unwrap();
+        assert!(matches!(import_presets_from_path(&invalid_lang, &st.settings.read().unwrap()).unwrap_err(), AppError::Validation(_)));
+        let empty_file = dir.path().join("empty.json"); std::fs::write(&empty_file, "[]").unwrap();
+        assert!(matches!(import_presets_from_path(&empty_file, &st.settings.read().unwrap()).unwrap_err(), AppError::Validation(_)));
+    }
+    #[test]
+    fn diagnostics_report_covers_content_devices_logs_and_errors() {
+        let (dir, _store, app) = mock_app_with_state(&[]);
+        let st = app.state::<AppState>();
+        let mut settings = st.settings.read().unwrap().clone();
+        settings.proxy.mode = ProxyMode::Custom; settings.proxy.url = "socks5://user:pass@proxy.local:1080".into();
+        st.update_settings(|_| Ok(settings.clone())).unwrap();
+        let log = dir.path().join("shio.log"); let panic = dir.path().join("panic.log");
+        let report = build_diagnostics_report(&st, "0.1.0", "win/x64", "120", "C:\\data", &log, &panic, |_, kind| if kind == AudioSourceKind::Loopback { Ok(vec![AudioDeviceInfo { id: "d1".into(), name: "扬声器".into(), is_default: true }]) } else { Err(AppError::Audio("no mic".into())) }).unwrap();
+        assert!(report.contains("socks5://user:***@proxy.local:1080") && !report.contains(":pass@"));
+        assert!(report.contains("（暂无日志）") && report.contains("（暂无崩溃日志）"));
+        assert!(report.contains("（未包含字幕内容"));
+        assert!(report.contains("回环（系统输出）：") && report.contains("扬声器 [d1]（默认）") && report.contains("麦克风：（枚举失败"));
+        assert!(report.contains("会话数：0"));
+        // 日志为空 / 有内容 / 读取失败（目录）
+        std::fs::write(&log, "").unwrap(); std::fs::write(&panic, "panic line").unwrap();
+        let report = build_diagnostics_report(&st, "0.1.0", "win/x64", "120", "C:\\data", &log, &panic, |_, _| Ok(vec![])).unwrap();
+        assert!(report.contains("（日志为空）") && report.contains("panic line") && report.contains("回环（系统输出）：（无设备）"));
+        std::fs::write(&log, "a\nb\n").unwrap();
+        let report = build_diagnostics_report(&st, "0.1.0", "win/x64", "120", "C:\\data", &log, &panic, |_, _| Ok(vec![])).unwrap();
+        assert!(report.contains("a\nb"));
+        let report = build_diagnostics_report(&st, "0.1.0", "win/x64", "120", "C:\\data", dir.path(), &panic, |_, _| Ok(vec![])).unwrap();
+        assert!(report.contains("（读取日志失败"));
+        // 开启字幕内容：无会话 / 有会话但无字幕 / 有字幕（含未翻译）
+        let mut with_content = st.settings.read().unwrap().clone(); with_content.general.diagnostics_include_content = true;
+        st.update_settings(|_| Ok(with_content.clone())).unwrap();
+        let report = build_diagnostics_report(&st, "0.1.0", "win/x64", "120", "C:\\data", &log, &panic, |_, _| Ok(vec![])).unwrap();
+        assert!(report.contains("（暂无字幕内容）"));
+        let session = st.history.create_session("en", "zh-CN").unwrap();
+        let report = build_diagnostics_report(&st, "0.1.0", "win/x64", "120", "C:\\data", &log, &panic, |_, _| Ok(vec![])).unwrap();
+        assert!(report.contains("（暂无字幕内容）"));
+        st.history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 65_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), speaker: None, duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
+        st.history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 3_000, original: "raw", translated: None, translated_secondary: None, detected_lang: None, target_lang: None, speaker: None, duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: true, asr_ms: 0, translate_ms: 0 }).unwrap();
+        let report = build_diagnostics_report(&st, "0.1.0", "win/x64", "120", "C:\\data", &log, &panic, |_, _| Ok(vec![])).unwrap();
+        assert!(report.contains("[01:05] hello → 你好") && report.contains("[00:03] raw"));
     }
 }

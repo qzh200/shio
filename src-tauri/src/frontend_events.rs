@@ -13,3 +13,4 @@ pub const EVENT_PRESET_AUTO_SWITCHED: &str = "preset-auto-switched"; pub const E
 #[derive(Clone, Debug, PartialEq, Serialize, TS)] #[serde(rename_all = "camelCase")] pub struct UpdateProgressPayload { pub downloaded: u64, pub total: u64 }
 #[derive(Clone, Debug, PartialEq, Serialize, TS)] #[serde(rename_all = "camelCase")] pub struct PresetAutoSwitchedPayload { pub preset_id: String, pub process_name: String }
 #[derive(Clone, Debug, PartialEq, Serialize, TS)] #[serde(rename_all = "camelCase")] pub struct OverlayPinPayload { pub segment: Option<crate::domain::subtitle::SubtitleSegment> }
+#[derive(Clone, Debug, PartialEq, Serialize, TS)] #[serde(rename_all = "camelCase")] pub struct NavigatePayload { pub page: String, pub section: Option<String> }

@@ -5,7 +5,7 @@ use crate::state::AppState;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 pub struct AutomationHandle { pub stop: Arc<AtomicBool> }
 const POLL_INTERVAL_MS: u64 = 1000;
 fn normalize_process(name: &str) -> Option<String> {
@@ -55,12 +55,12 @@ fn sleep_unless_stopped(stop: &AtomicBool, duration: Duration) {
 fn clear_if_same(state: &AppState, stop: &Arc<AtomicBool>) {
     if let Ok(mut slot) = state.automation.lock() { if slot.as_ref().is_some_and(|handle| Arc::ptr_eq(&handle.stop, stop)) { *slot = None; } }
 }
-fn watch_loop(app: AppHandle, stop: Arc<AtomicBool>) {
+fn watch_loop_with<R: Runtime>(app: AppHandle<R>, stop: Arc<AtomicBool>, foreground: impl Fn() -> Option<String>, poll_interval: Duration) {
     let mut last_preset: Option<String> = None;
     while !stop.load(Ordering::SeqCst) {
         let state = app.state::<AppState>();
         let rules = { let s = state.settings.read().unwrap(); if !s.general.auto_switch_presets || s.general.app_rules.is_empty() { break; } s.general.app_rules.clone() };
-        if let Some(exe) = foreground_process_name() {
+        if let Some(exe) = foreground() {
             match match_rule(&rules, &exe) {
                 Some(preset_id) => if last_preset.as_deref() != Some(preset_id.as_str()) && state.settings.read().unwrap().general.presets.iter().any(|p| p.id == preset_id) {
                     last_preset = Some(preset_id.clone());
@@ -72,12 +72,13 @@ fn watch_loop(app: AppHandle, stop: Arc<AtomicBool>) {
                 None => last_preset = None,
             }
         }
-        sleep_unless_stopped(&stop, Duration::from_millis(POLL_INTERVAL_MS));
+        sleep_unless_stopped(&stop, poll_interval);
     }
     clear_if_same(&app.state::<AppState>(), &stop);
 }
+
 /// 根据当前设置启动或停止前台应用监听线程；可重复调用。
-pub fn sync(app: &AppHandle) {
+pub fn sync<R: Runtime>(app: &AppHandle<R>) {
     let Some(state) = app.try_state::<AppState>() else { return; };
     let should_run = { let s = state.settings.read().unwrap(); s.general.auto_switch_presets && !s.general.app_rules.is_empty() };
     let Ok(mut slot) = state.automation.lock() else { return; };
@@ -85,7 +86,7 @@ pub fn sync(app: &AppHandle) {
         if slot.is_none() {
             let stop = Arc::new(AtomicBool::new(false));
             let (thread_stop, thread_app) = (stop.clone(), app.clone());
-            match std::thread::Builder::new().name("shio-automation".into()).spawn(move || watch_loop(thread_app, thread_stop)) { Ok(_) => *slot = Some(AutomationHandle { stop }), Err(err) => log::warn!("启动前台应用监听线程失败：{err}") }
+            match std::thread::Builder::new().name("shio-automation".into()).spawn(move || watch_loop_with(thread_app, thread_stop, foreground_process_name, Duration::from_millis(POLL_INTERVAL_MS))) { Ok(_) => *slot = Some(AutomationHandle { stop }), Err(err) => log::warn!("启动前台应用监听线程失败：{err}") }
         }
     } else if let Some(handle) = slot.take() { handle.stop.store(true, Ordering::SeqCst); }
 }
@@ -99,5 +100,72 @@ mod tests {
         for (exe, expected) in [("notepad.exe", Some("p1")), ("NOTEPAD.EXE", Some("p1")), ("notepad", Some("p1")), ("discord.exe", Some("p2")), ("discord", Some("p2")), ("C:\\Games\\steam.exe", Some("p3")), ("  steam.EXE ", Some("p3")), ("game.exe", Some("first"))] { assert_eq!(match_rule(&rules, exe).as_deref(), expected, "{exe}"); }
         let invalid = vec![rule("notepad.exe", "p1"), rule("   ", "p2"), rule("chrome.exe", ""), rule("", "p3")];
         for (rules, exe) in [(invalid.as_slice(), "chrome.exe"), (invalid.as_slice(), "explorer.exe"), (invalid.as_slice(), ""), (invalid.as_slice(), "   "), (&invalid[..0], "notepad.exe"), (invalid.as_slice(), "notepad.exe.bak")] { assert_eq!(match_rule(rules, exe), None, "{exe}"); }
+    }
+
+    use crate::domain::settings::{ScenePreset, Settings};
+    use tauri::Manager;
+    fn app_with_state(settings: Settings) -> (tempfile::TempDir, tauri::App<tauri::test::MockRuntime>) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::AppState::initialize(dir.path().to_path_buf(), std::sync::Arc::new(|_| {})).unwrap();
+        state.update_settings(|_| Ok(settings)).unwrap();
+        let app = tauri::test::mock_app(); app.manage(state); (dir, app)
+    }
+    fn preset(id: &str, target: &str) -> ScenePreset { ScenePreset { id: id.into(), name: format!("预设 {id}"), target_language: target.into(), builtin: false, ..ScenePreset::default() } }
+    #[test]
+    fn sleep_clear_and_watch_loop_switches_presets() {
+        let stop = AtomicBool::new(true); sleep_unless_stopped(&stop, Duration::from_millis(50));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_for_thread = stop.clone();
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(30)); stop_for_thread.store(true, Ordering::SeqCst); });
+        sleep_unless_stopped(&stop, Duration::from_millis(200));
+        let (dir, app) = app_with_state(Settings::default());
+        let st = app.state::<AppState>();
+        let stop = Arc::new(AtomicBool::new(false));
+        watch_loop_with(app.handle().clone(), stop.clone(), || panic!("foreground should not be called"), Duration::from_millis(1));
+        let mut settings = Settings::default();
+        settings.general.auto_switch_presets = true;
+        settings.general.presets = vec![preset("game", "ja"), preset("work", "en")];
+        settings.general.app_rules = vec![AppRule { process_name: "game.exe".into(), preset_id: "game".into() }, AppRule { process_name: "missing.exe".into(), preset_id: "absent".into() }];
+        st.update_settings(|_| Ok(settings.clone())).unwrap();
+        let seq = Arc::new(std::sync::Mutex::new(vec![Some("game.exe".to_string()), Some("game.exe".to_string()), Some("explorer.exe".to_string()), None, Some("missing.exe".to_string()), Some("game.exe".to_string())]));
+        let stop = Arc::new(AtomicBool::new(false));
+        let seq_for_fg = seq.clone(); let stop_for_fg = stop.clone();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0)); let calls_for_fg = calls.clone();
+        watch_loop_with(app.handle().clone(), stop.clone(), move || { calls_for_fg.fetch_add(1, Ordering::SeqCst); let next = seq_for_fg.lock().unwrap().remove(0); if seq_for_fg.lock().unwrap().is_empty() { stop_for_fg.store(true, Ordering::SeqCst); } next }, Duration::from_millis(1));
+        assert_eq!(calls.load(Ordering::SeqCst), 6);
+        assert_eq!(st.settings.read().unwrap().translation.target_language, "ja");
+        let mut no_presets = settings.clone(); no_presets.general.presets.clear();
+        st.update_settings(|_| Ok(no_presets)).unwrap();
+        let stop = Arc::new(AtomicBool::new(false)); let stop_for_fg = stop.clone();
+        watch_loop_with(app.handle().clone(), stop.clone(), move || { stop_for_fg.store(true, Ordering::SeqCst); Some("game.exe".to_string()) }, Duration::from_millis(1));
+        let _ = dir;
+    }
+    #[test]
+    fn sync_starts_reuses_and_stops_watcher() {
+        let mut settings = Settings::default();
+        settings.general.auto_switch_presets = true;
+        settings.general.app_rules = vec![AppRule { process_name: "game.exe".into(), preset_id: "gaming".into() }];
+        let (_dir, app) = app_with_state(settings);
+        let st = app.state::<AppState>();
+        sync(app.handle());
+        let first = st.automation.lock().unwrap().as_ref().map(|h| h.stop.clone()).unwrap();
+        sync(app.handle());
+        let second = st.automation.lock().unwrap().as_ref().map(|h| h.stop.clone()).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(!first.load(Ordering::SeqCst));
+        let mut off = st.settings.read().unwrap().clone(); off.general.auto_switch_presets = false;
+        st.update_settings(|_| Ok(off)).unwrap();
+        sync(app.handle());
+        assert!(st.automation.lock().unwrap().is_none());
+        assert!(first.load(Ordering::SeqCst));
+        let empty = tauri::test::mock_app();
+        sync(empty.handle());
+        let other = Arc::new(AtomicBool::new(false));
+        clear_if_same(&st, &other);
+        assert!(st.automation.lock().unwrap().is_none());
+        let same = Arc::new(AtomicBool::new(false));
+        *st.automation.lock().unwrap() = Some(AutomationHandle { stop: same.clone() });
+        clear_if_same(&st, &same);
+        assert!(st.automation.lock().unwrap().is_none());
     }
 }

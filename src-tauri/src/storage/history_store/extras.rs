@@ -615,4 +615,270 @@ mod tests {
         let imported = other.sync_apply(&bundle).unwrap();
         assert_eq!((imported.imported_sessions, imported.imported_segments, other.list_voiceprints().unwrap().len(), other.match_voiceprint(&[0.5, 0.5], 0.9).unwrap().as_deref(), other.sync_apply(&bundle).unwrap().skipped_sessions), (1, 1, 1, Some("Alice"), 1));
     }
+
+    #[test]
+    fn speakers_voiceprints_runtime_usage_and_glossary_candidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        // 说话人重命名
+        let session = store.create_session("en", "zh-CN").unwrap();
+        assert!(matches!(store.rename_speaker(9999, "A", "B").unwrap_err(), AppError::NotFound(_)));
+        assert!(matches!(store.rename_speaker(session, " ", "B").unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(store.rename_speaker(session, "A", "").unwrap_err(), AppError::Validation(_)));
+        let with_speaker = store.add_segment(session, NewSegment { speaker: Some("Alice"), ..seg(1_000, "hello", Some("你好")) }).unwrap();
+        let other = store.add_segment(session, NewSegment { speaker: Some("Bob"), ..seg(2_000, "world", Some("世界")) }).unwrap();
+        assert_eq!(store.rename_speaker(session, " Alice ", " Carol ").unwrap(), 1);
+        assert_eq!(store.segment(with_speaker).unwrap().speaker.as_deref(), Some("Carol"));
+        assert_eq!(store.segment(other).unwrap().speaker.as_deref(), Some("Bob"));
+        // 声纹
+        assert!(matches!(store.set_segment_embedding(9999, &[1.0]).unwrap_err(), AppError::NotFound(_)));
+        assert_eq!(store.match_voiceprint(&[], 0.5).unwrap(), None);
+        assert!(matches!(store.register_voiceprint(" ", with_speaker).unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(store.register_voiceprint("Alice", 9999).unwrap_err(), AppError::NotFound(_)));
+        let no_emb = store.register_voiceprint("Alice", with_speaker).unwrap_err();
+        assert_eq!(no_emb.code(), "voiceprint.no_embedding");
+        store.set_segment_embedding(with_speaker, &[1.0, 0.0]).unwrap();
+        store.set_segment_embedding(other, &[0.0, 1.0]).unwrap();
+        let vp1 = store.register_voiceprint("  Alice  ", with_speaker).unwrap();
+        assert_eq!((vp1.name.as_str(), vp1.samples), ("Alice", 1));
+        let vp2 = store.register_voiceprint("Alice", with_speaker).unwrap();
+        assert_eq!(vp2.samples, 2);
+        let vp3 = store.register_voiceprint("Bob", other).unwrap();
+        let listed = store.list_voiceprints().unwrap();
+        assert_eq!(listed.iter().map(|v| (v.id, v.name.as_str(), v.samples)).collect::<Vec<_>>(), vec![(vp1.id, "Alice", 2), (vp3.id, "Bob", 1)]);
+        assert_eq!(store.match_voiceprint(&[0.99, 0.01], 0.9).unwrap().as_deref(), Some("Alice"));
+        assert_eq!(store.match_voiceprint(&[0.0, 0.0], 0.9).unwrap(), None);
+        assert!(matches!(store.delete_voiceprint(9999).unwrap_err(), AppError::NotFound(_)));
+        store.delete_voiceprint(vp1.id).unwrap();
+        assert_eq!(store.list_voiceprints().unwrap().iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), vec!["Bob"]);
+        // 用量统计
+        store.record_usage("llm", 100, Some(1_000), Some(500), 200, true).unwrap();
+        store.record_usage(" llm ", 50, None, None, 100, false).unwrap();
+        store.record_usage("google", 20, None, None, 50, true).unwrap();
+        store.record_usage("old", 1, None, None, 1, true).unwrap();
+        store.lock().unwrap().execute("UPDATE usage_events SET ts = '2020-01-01T00:00:00Z' WHERE provider = 'old'", []).unwrap();
+        let report = store.usage_report(0, 2.0, 4.0).unwrap();
+        assert_eq!((report.days, report.total_requests, report.total_failures, report.total_chars, report.total_tokens_in, report.total_tokens_out), (0, 4, 1, 171, 1_000, 500));
+        assert!((report.estimated_cost - 0.004).abs() < 1e-9);
+        let llm = report.providers.iter().find(|p| p.provider == "llm").unwrap();
+        assert_eq!((llm.requests, llm.failures, llm.chars, llm.tokens_in, llm.tokens_out, llm.avg_latency_ms), (2, 1, 150, 1_000, 500, 150));
+        assert!((llm.estimated_cost - 0.004).abs() < 1e-9);
+        assert!(report.daily.iter().any(|day| day.date == "2020-01-01" && day.requests == 1));
+        let today = Local::now().date_naive();
+        let recent = store.usage_report(7, -5.0, -1.0).unwrap();
+        assert_eq!((recent.days, recent.daily.len(), recent.estimated_cost), (7, 7, 0.0));
+        assert_eq!(recent.daily.last().unwrap().date, today.format("%Y-%m-%d").to_string());
+        let clamped = store.usage_report(99_999, 1.0, 1.0).unwrap();
+        assert_eq!(clamped.days, 3650);
+        assert!(clamped.daily.len() >= 7);
+        // 运行时计数
+        assert_eq!(store.load_runtime_counters().unwrap(), RuntimeCounters::default());
+        let counters = RuntimeCounters { dropped: 1, retries: 2, reconnects: 3, fallbacks: 4, failures: 5, last_provider: Some("llm".into()) };
+        store.save_runtime_counters(&counters).unwrap();
+        store.save_runtime_counters(&RuntimeCounters { dropped: 9, last_provider: None, ..Default::default() }).unwrap();
+        let loaded = store.load_runtime_counters().unwrap();
+        assert_eq!((loaded.dropped, loaded.retries, loaded.reconnects, loaded.fallbacks, loaded.failures, loaded.last_provider), (9, 0, 0, 0, 0, None));
+        { let conn = store.lock().unwrap(); conn.execute("UPDATE runtime_counters SET value = 'not-a-number' WHERE key = 'dropped'", []).unwrap(); conn.execute("INSERT INTO runtime_counters (key, value) VALUES ('unknown', '7')", []).unwrap(); }
+        let loaded = store.load_runtime_counters().unwrap();
+        assert_eq!((loaded.dropped, loaded.last_provider), (0, None));
+        // 术语候选
+        assert!(matches!(store.glossary_candidates(Some(9999), None).unwrap_err(), AppError::NotFound(_)));
+        let g1 = store.create_session("en", "zh-CN").unwrap();
+        store.add_segment(g1, seg(1_000, " hello ", Some("你好"))).unwrap();
+        store.add_segment(g1, seg(2_000, "hello", Some("您好"))).unwrap();
+        store.add_segment(g1, seg(3_000, "repeat", Some("重复"))).unwrap();
+        store.add_segment(g1, seg(4_000, "repeat", Some("重复"))).unwrap();
+        store.add_segment(g1, seg(5_000, "once", Some("一次"))).unwrap();
+        store.add_segment(g1, seg(6_000, "edited", Some("已编辑"))).unwrap();
+        store.add_segment(g1, seg(7_000, "empty", Some("   "))).unwrap();
+        store.lock().unwrap().execute("UPDATE segments SET edited = 1 WHERE original = 'edited'", []).unwrap();
+        let candidates = store.glossary_candidates(Some(g1), None).unwrap();
+        let pairs: Vec<(&str, &str, u32)> = candidates.iter().map(|c| (c.source.as_str(), c.target.as_str(), c.count)).collect();
+        assert!(pairs.contains(&("hello", "你好", 1)) && pairs.contains(&("hello", "您好", 1)) && pairs.contains(&("repeat", "重复", 2)) && pairs.contains(&("edited", "已编辑", 1)));
+        assert!(!pairs.iter().any(|(source, _, _)| *source == "once" || *source == "empty"));
+        assert_eq!(store.glossary_candidates(Some(g1), Some(1)).unwrap().len(), 1);
+        let eph = store.create_session("en", "zh-CN").unwrap();
+        store.add_segment(eph, seg(1_000, "hidden", Some("隐藏"))).unwrap();
+        store.mark_session_ephemeral(eph).unwrap();
+        assert!(matches!(store.mark_session_ephemeral(9999).unwrap_err(), AppError::NotFound(_)));
+        let all = store.glossary_candidates(None, None).unwrap();
+        assert!(all.iter().any(|c| c.source == "repeat") && !all.iter().any(|c| c.source == "hidden"));
+        assert!(!store.list_tags().unwrap().iter().any(|t| t == "x"));
+        assert_eq!(store.purge_ephemeral_sessions().unwrap(), 1);
+        assert_eq!(store.purge_ephemeral_sessions().unwrap(), 0);
+        assert!(store.segment(9999).is_err());
+    }
+
+    #[test]
+    fn bulk_delete_replace_translation_memory_and_ephemeral_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let (s1, s2) = (store.create_session("en", "zh-CN").unwrap(), store.create_session("en", "zh-CN").unwrap());
+        let a = store.add_segment(s1, seg(1_000, "hello world", Some("你好 世界"))).unwrap();
+        let b = store.add_segment(s1, NewSegment { translation_skipped: true, ..seg(2_000, "only original", None) }).unwrap();
+        let c = store.add_segment(s2, seg(3_000, "second", Some("第二"))).unwrap();
+        // 批量标签
+        assert_eq!(store.set_sessions_tags(&[], &["x".into()]).unwrap(), 0);
+        assert_eq!(store.set_sessions_tags(&[s1, s1, 9999], &[" 标签 ".to_string(), "标签".into(), "".into()]).unwrap(), 1);
+        assert_eq!(store.list_tags().unwrap(), vec!["标签".to_string()]);
+        // 替换
+        assert!(matches!(store.replace_in_session(s1, "  ", "x", "both").unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(store.replace_in_session(s1, "hello", "x", "bogus").unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(store.replace_in_session(9999, "hello", "x", "both").unwrap_err(), AppError::NotFound(_)));
+        assert_eq!(store.replace_in_session(s1, "hello", "hi", "original").unwrap(), 1);
+        assert_eq!(store.replace_in_session(s1, "世界", "地球", "translated").unwrap(), 1);
+        assert_eq!(store.replace_in_session(s1, "zzz", "x", "both").unwrap(), 0);
+        let updated = store.segment(a).unwrap();
+        assert_eq!((updated.original.as_str(), updated.translated.as_deref(), updated.edited), ("hi world", Some("你好 地球"), true));
+        // 替换使原文匹配而译文为空的段在 translated 范围不改变；both 范围编辑原文并保留 translation_skipped
+        assert_eq!(store.replace_in_session(s1, "only", "just", "translated").unwrap(), 0);
+        assert_eq!(store.replace_in_session(s1, "only", "just", "both").unwrap(), 1);
+        assert!(store.segment(b).unwrap().translation_skipped);
+        // 更新说话人
+        assert!(matches!(store.update_segment_speaker(9999, Some("A")).unwrap_err(), AppError::NotFound(_)));
+        assert_eq!(store.update_segment_speaker(a, Some("  ")).unwrap().speaker, None);
+        assert_eq!(store.update_segment_speaker(a, Some(" Alice ")).unwrap().speaker.as_deref(), Some("Alice"));
+        // 译文记忆
+        store.remember_translation("  ", "zh-CN", "x").unwrap();
+        store.remember_translation("a", "zh-CN", &"长".repeat(2001)).unwrap();
+        store.remember_translation(" hello ", "zh-CN", " 你好 ").unwrap();
+        store.remember_translation("hello", "zh-CN", "您好").unwrap();
+        assert_eq!(store.lookup_translation_memory(" hello ", "zh-CN").unwrap().as_deref(), Some("您好"));
+        assert_eq!(store.lookup_translation_memory("", "zh-CN").unwrap(), None);
+        assert_eq!(store.lookup_translation_memory("hello", "").unwrap(), None);
+        let entries = store.list_translation_memory().unwrap();
+        assert_eq!((entries.len(), entries[0].source.as_str(), entries[0].translated.as_str()), (1, "hello", "您好"));
+        assert!(matches!(store.delete_translation_memory(9999).unwrap_err(), AppError::NotFound(_)));
+        store.delete_translation_memory(entries[0].id).unwrap();
+        assert!(store.list_translation_memory().unwrap().is_empty());
+        store.remember_translation("a", "zh-CN", "甲").unwrap();
+        store.remember_translation("b", "zh-CN", "乙").unwrap();
+        assert_eq!(store.clear_translation_memory().unwrap(), 2);
+        assert_eq!(store.clear_translation_memory().unwrap(), 0);
+        // 批量删除字幕段
+        assert_eq!(store.delete_segments(&[]).unwrap(), 0);
+        assert_eq!(store.delete_segments(&[b, b, 9999]).unwrap(), 1);
+        assert!(store.segment(b).is_err());
+        assert_eq!(store.segment(c).unwrap().original, "second");
+        // 批量删除会话（含标签级联）
+        assert_eq!(store.delete_sessions(&[]).unwrap(), 0);
+        assert_eq!(store.delete_sessions(&[s1, s1, 9999]).unwrap(), 1);
+        assert!(store.session_segments(s1).unwrap().is_empty());
+        assert_eq!(store.session_segments(s2).unwrap().len(), 1);
+        // 同步：空 sync_id、默认值、无效声纹与重复书签
+        let bundle = SyncBundle {
+            version: SYNC_BUNDLE_VERSION, exported_at: String::new(),
+            sessions: vec![
+                SyncSession { sync_id: "   ".into(), ..Default::default() },
+                SyncSession {
+                    sync_id: "new-sync".into(), started_at: "  ".into(), ended_at: None, source_lang: " ".into(), target_lang: "".into(), title: None, favorite: true,
+                    tags: vec![" b ".into(), "a".into(), "b".into()],
+                    segments: vec![crate::storage::sync::SyncSegment { ts_ms: 1_000, original: "synced".into(), translated: Some("同步".into()), duration_ms: 0, ..Default::default() }],
+                    bookmarks: vec![crate::storage::sync::SyncBookmark { ts_ms: 500, label: " 书签 ".into(), created_at: " ".into() }],
+                },
+            ],
+            voiceprints: vec![
+                SyncVoiceprint { name: "bad".into(), embedding: "zz".into(), created_at: String::new() },
+                SyncVoiceprint { name: " ".into(), embedding: "0102".into(), created_at: String::new() },
+                SyncVoiceprint { name: "Valid".into(), embedding: "0102".into(), created_at: " ".into() },
+            ],
+        };
+        let result = store.sync_apply(&bundle).unwrap();
+        assert_eq!((result.skipped_sessions, result.imported_sessions, result.imported_segments), (1, 1, 1));
+        let synced = store.list_sessions().unwrap().into_iter().find(|s| s.title.as_deref().is_some()).or_else(|| store.list_sessions().unwrap().into_iter().last()).unwrap();
+        let synced_session = store.list_sessions().unwrap().into_iter().find(|s| s.id != s2).unwrap();
+        let _ = (synced, synced_session);
+        assert_eq!(store.list_voiceprints().unwrap().iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), vec!["Valid"]);
+        let again = store.sync_apply(&bundle).unwrap();
+        assert_eq!((again.imported_sessions, again.skipped_sessions, again.merged_segments), (0, 2, 0));
+        assert_eq!(store.list_voiceprints().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn import_parsers_wav_helpers_and_split_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        // 拆分错误
+        let session = store.create_session("en", "zh-CN").unwrap();
+        let seg1 = store.add_segment(session, seg(1_000, "first", Some("一"))).unwrap();
+        let seg2 = store.add_segment(session, seg(2_000, "second", Some("二"))).unwrap();
+        let other = store.create_session("en", "zh-CN").unwrap();
+        assert!(matches!(store.split_session(9999, seg1).unwrap_err(), AppError::NotFound(_)));
+        assert!(matches!(store.split_session(session, 9999).unwrap_err(), AppError::NotFound(_)));
+        assert!(matches!(store.split_session(other, seg1).unwrap_err(), AppError::Validation(_)));
+        let split = store.split_session(session, seg2).unwrap();
+        assert_eq!((store.session_segments(session).unwrap().len(), store.session_segments(split).unwrap().len()), (1, 1));
+        // 导入格式与错误
+        for bad in ["txt", ""] { assert!(matches!(store.import_subtitles(bad, "x").unwrap_err(), AppError::Validation(_))); }
+        assert!(matches!(store.import_subtitles("srt", "no timing here").unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(store.import_subtitles("srt", "1\nbad --> 00:00:02,000\nHi").unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(store.import_subtitles("srt", "1\n00:00:01,000 --> bad\nHi").unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(store.import_subtitles("srt", "1\n00:00:01,000 --> 00:00:02,000\n   ").unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(store.import_subtitles("json", "not json").unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(store.import_subtitles("json", "42").unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(store.import_subtitles("json", "{}").unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(store.import_subtitles("json", r#"{"segments":[],"session":5}"#).unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(store.import_subtitles("json", r#"{"segments":[{"original":"   "}]}"#).unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(store.import_subtitles("json", r#"{"segments":[{"original":"x","durationMs":"bad"}]}"#).unwrap_err(), AppError::Validation(_)));
+        // VTT：带 BOM/CRLF、注释块、样式、标签与实体
+        let vtt = "\u{feff}WEBVTT\r\n\r\nNOTE comment\r\nignore\r\n\r\nSTYLE\r\n::cue{}\r\n\r\n1\r\n00:01.500 --> 00:02.250 align:start\r\n<v Alice>Hello &amp; &lt;world&gt;&nbsp;&lrm;&rlm;</v>\r\n\r\nREGION\r\nid:r\r\n\r\n00:00:03.000 --> 00:00:04.000\r\n<b>Second</b>\r\n\r\n00:00:05.000 --> 00:00:06.000\r\n   \r\n\r\n00:00:07.000 --> 00:00:08.000\r\nno markup";
+        let vtt_session = store.import_subtitles("vtt", vtt).unwrap();
+        let vtt_segments = store.session_segments(vtt_session).unwrap();
+        assert_eq!(vtt_segments.iter().map(|s| (s.original.as_str(), s.duration_ms, s.translation_skipped)).collect::<Vec<_>>(), vec![("Hello & <world>", 750, true), ("Second", 1000, true), ("no markup", 1000, true)]);
+        // SRT 时间轴变体（两位/一位小数、无小数、mm:ss）
+        let srt = "1\n00:00:01.5 --> 00:00:02.25\nA\n\n2\n00:00:03,004 --> 00:00:04,999\nB\n\n3\n01:02:03 --> 01:02:04\nC\n";
+        let srt_session = store.import_subtitles("srt", srt).unwrap();
+        assert_eq!(store.session_segments(srt_session).unwrap().iter().map(|s| s.duration_ms).collect::<Vec<_>>(), vec![750, 1995, 1000]);
+        // JSON 数组与默认值
+        let arr = store.import_subtitles("json", r#"[{"original":"first","translated":"第一"},{"original":"second","tsMs":5000,"durationMs":10}]"#).unwrap();
+        let arr_segments = store.session_segments(arr).unwrap();
+        assert_eq!(arr_segments.len(), 2);
+        assert!(arr_segments[0].ts_ms > 0 && arr_segments[0].duration_ms == 300);
+        assert_eq!(arr_segments[1].ts_ms, 5000);
+        let meta = store.import_subtitles("json", r#"{"session":{"startedAt":"not-a-date","sourceLang":" ","targetLang":" ","favorite":true,"tags":["t"],"endedAt":"2026-01-01T00:00:00Z"},"segments":[{"original":" meta ","translated":"元","speaker":"A","durationMs":900,"edited":true}]}"#).unwrap();
+        let summary = store.list_sessions().unwrap().into_iter().find(|s| s.id == meta).unwrap();
+        assert_eq!((summary.source_lang.as_str(), summary.target_lang.as_str(), summary.favorite, summary.tags), ("auto", "zh-CN", true, vec!["t".to_string()]));
+        assert_eq!(store.session_segments(meta).unwrap()[0].original, "meta");
+        let no_session = store.import_subtitles("json", r#"{"segments":[{"original":"x","translated":"y"}]}"#).unwrap();
+        let ns = store.list_sessions().unwrap().into_iter().find(|s| s.id == no_session).unwrap();
+        assert!(ns.title.is_some());
+        // 时间解析辅助
+        assert_eq!((parse_timestamp("01:02:03,004"), parse_timestamp("02:03.5"), parse_timestamp("00:00:01"), parse_timestamp("bad"), parse_timestamp("1:2:3:4"), parse_timestamp("00:00:01,x")), (Some(3_723_004), Some(123_500), Some(1_000), None, None, None));
+        assert_eq!(parse_timing_line("00:00:05,000 --> 00:00:01,000").unwrap(), (5_000, 5_000));
+        assert!(parse_timing_line("00:00:01,000").is_err());
+        assert_eq!(strip_vtt_markup("<i>a</i><b>b</b>"), "ab");
+        assert_eq!(blocks_of_lines("a\n\nb\nc\n"), vec![vec!["a"], vec!["b", "c"]]);
+        assert!(format_rfc3339_ms(i64::MIN).contains('T'));
+        // WAV 辅助
+        let wav_dir = tempfile::tempdir().unwrap();
+        let bad_short = wav_dir.path().join("short.wav"); fs::write(&bad_short, b"RIFF").unwrap();
+        assert!(matches!(read_wav_parts(&bad_short).unwrap_err(), AppError::Validation(_)));
+        let not_wave = wav_dir.path().join("not.wav"); fs::write(&not_wave, b"RIFF\0\0\0\0NOPE").unwrap();
+        assert!(matches!(read_wav_parts(&not_wave).unwrap_err(), AppError::Validation(_)));
+        let bad_len = wav_dir.path().join("len.wav"); fs::write(&bad_len, b"RIFF\0\0\0\0WAVEfmt \xff\xff\xff\xff").unwrap();
+        assert!(matches!(read_wav_parts(&bad_len).unwrap_err(), AppError::Validation(_)));
+        let no_fmt = wav_dir.path().join("nofmt.wav"); fs::write(&no_fmt, b"RIFF\0\0\0\0WAVEdata\x02\x00\x00\x00\x01\x02").unwrap();
+        assert!(matches!(read_wav_parts(&no_fmt).unwrap_err(), AppError::Validation(_)));
+        let no_data = wav_dir.path().join("nodata.wav"); fs::write(&no_data, b"RIFF\0\0\0\0WAVEfmt \x02\x00\x00\x00\x01\x00").unwrap();
+        assert!(matches!(read_wav_parts(&no_data).unwrap_err(), AppError::Validation(_)));
+        let wav_bytes = |fmt: &[u8], pcm: &[u8]| { let mut v = Vec::new(); let size = 4u32 + 8 + fmt.len() as u32 + 8 + pcm.len() as u32 + (pcm.len() % 2) as u32; v.extend_from_slice(b"RIFF"); v.extend_from_slice(&size.to_le_bytes()); v.extend_from_slice(b"WAVEfmt "); v.extend_from_slice(&(fmt.len() as u32).to_le_bytes()); v.extend_from_slice(fmt); v.extend_from_slice(b"data"); v.extend_from_slice(&(pcm.len() as u32).to_le_bytes()); v.extend_from_slice(pcm); if pcm.len() % 2 == 1 { v.push(0); } v };
+        let (f1, f2) = (wav_dir.path().join("a.wav"), wav_dir.path().join("b.wav"));
+        fs::write(&f1, wav_bytes(b"fmtA", &[1, 2, 3])).unwrap();
+        fs::write(&f2, wav_bytes(b"fmtA", &[4, 5])).unwrap();
+        let other_fmt = wav_dir.path().join("c.wav"); fs::write(&other_fmt, wav_bytes(b"fmtB", &[6])).unwrap();
+        let out = wav_dir.path().join("nested/out.wav");
+        assert!(concat_wav_files(&[f1.clone(), bad_short.clone(), other_fmt.clone(), f2.clone()], &out).unwrap());
+        let (fmt, pcm) = read_wav_parts(&out).unwrap();
+        assert_eq!((fmt, pcm), (b"fmtA".to_vec(), vec![1, 2, 3, 4, 5]));
+        assert!(!concat_wav_files(std::slice::from_ref(&bad_short), &out).unwrap());
+        let empty_pcm = wav_dir.path().join("empty.wav"); fs::write(&empty_pcm, wav_bytes(b"fmtA", &[])).unwrap();
+        assert!(!concat_wav_files(&[empty_pcm], &out).unwrap());
+        // 无音频时合并会话不会写文件
+        let m1 = store.create_session("en", "zh-CN").unwrap();
+        let m2 = store.create_session("en", "zh-CN").unwrap();
+        assert!(matches!(store.merge_sessions(&[m1], None).unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(store.merge_sessions(&[m1, 9999], None).unwrap_err(), AppError::NotFound(_)));
+        assert!(matches!(store.merge_sessions(&[m1, m2], Some(&"长".repeat(81))).unwrap_err(), AppError::Validation(_)));
+        assert!(store.merge_sessions(&[m1, m2], None).is_ok());
+    }
 }

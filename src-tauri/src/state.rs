@@ -2,6 +2,7 @@ use crate::{audio, automation::AutomationHandle, domain::{error::{AppError, AppR
 use std::{collections::{HashMap, HashSet}, fs, io::ErrorKind, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex, RwLock}};
 type Sink = EventSink; type Sec = Arc<dyn SecretStore>;
 pub struct AppState {
+    pub data_dir: PathBuf,
     pub settings: RwLock<Settings>, pub settings_store: SettingsStore, pub secrets: Arc<dyn SecretStore>, pub history: Arc<SqliteHistoryStore>, pub pipeline: Arc<PipelineService>,
     pub quitting: AtomicBool, pub downloading_models: Mutex<HashSet<String>>,
     pub overlay_move_generation: AtomicU64, pub overlay_resize_generation: AtomicU64, pub main_resize_generation: AtomicU64, pub pending_main_size: Mutex<Option<(u32, u32)>>,
@@ -27,6 +28,7 @@ impl AppState {
         let (sources, translation_cache, runtime_stats): (SourceFactory, _, _) = (Arc::new(audio::open_source_for), Arc::new(TranslationCache::new(512)), Arc::new(RuntimeStats::default()));
         let pipeline = Arc::new(PipelineService::new(history.clone(), sink, ProviderFactory::production(), sources, translation_cache.clone(), runtime_stats.clone()));
         Ok(Self {
+            data_dir: dir,
             settings: RwLock::new(settings), settings_store, secrets, history, pipeline, quitting: AtomicBool::new(false), downloading_models: Mutex::new(HashSet::new()),
             overlay_move_generation: AtomicU64::new(0), overlay_resize_generation: AtomicU64::new(0), main_resize_generation: AtomicU64::new(0), pending_main_size: Mutex::new(None),
             settings_write: Mutex::new(()), shortcut_status: Mutex::new(Vec::new()), translation_cache, runtime_stats, web_overlay: Mutex::new(None), automation: Mutex::new(None),
@@ -80,4 +82,73 @@ fn replace_file(source: &Path, target: &Path) -> AppResult<()> {
     match fs::remove_file(target) { Ok(()) => {}, Err(err) if err.kind() == ErrorKind::NotFound => {}, Err(err) => return Err(err.into()) }
     fs::rename(source, target)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::settings::Settings;
+    use crate::providers::whisper_models::MIN_MODEL_BYTES;
+    use std::sync::Arc;
+    fn sink() -> Sink { Arc::new(|_| {}) }
+    #[test]
+    fn initialize_switches_missing_model_and_persists_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        fs::create_dir_all(&models).unwrap();
+        let replacement = models.join("ggml-base.bin");
+        fs::write(&replacement, vec![0u8; MIN_MODEL_BYTES as usize]).unwrap();
+        let mut initial = Settings::default();
+        initial.asr.local.model_path = dir.path().join("missing.bin").to_string_lossy().into_owned();
+        fs::write(dir.path().join("settings.json"), serde_json::to_string(&initial).unwrap()).unwrap();
+        let state = AppState::initialize(dir.path().to_path_buf(), sink()).unwrap();
+        let loaded = state.settings.read().unwrap().clone();
+        assert_eq!(loaded.asr.local.model_path, replacement.to_string_lossy().into_owned());
+        let saved: Settings = serde_json::from_str(&fs::read_to_string(dir.path().join("settings.json")).unwrap()).unwrap();
+        assert_eq!(saved.asr.local.model_path, loaded.asr.local.model_path);
+        let mut next = loaded.clone();
+        next.overlay.opacity = 0.5;
+        let saved = state.persist_settings(next.clone()).unwrap();
+        assert_eq!((saved.overlay.opacity, state.settings.read().unwrap().overlay.opacity), (0.5, 0.5));
+        let mut invalid = loaded.clone();
+        invalid.overlay.opacity = 5.0;
+        assert!(state.update_settings(|_| Ok(invalid.clone())).is_err());
+        assert!(state.write_settings_file(&next).is_ok());
+        let (previous, after) = state.update_settings(|current| { let mut n = current.clone(); n.overlay.opacity = 0.7; Ok(n) }).unwrap();
+        assert_eq!((previous.overlay.opacity, after.overlay.opacity), (0.5, 0.7));
+    }
+    #[test]
+    fn initialize_requires_db_key_when_history_encrypted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut initial = Settings::default();
+        initial.history.encrypt = true;
+        fs::write(dir.path().join("settings.json"), serde_json::to_string(&initial).unwrap()).unwrap();
+        let error = AppState::initialize(dir.path().to_path_buf(), sink()).err().expect("encrypted history without key should fail");
+        assert!(error.to_string().contains("数据库密钥缺失"));
+    }
+    #[test]
+    fn applies_pending_restore_files_and_replaces_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("shio.db"), b"old-db").unwrap();
+        fs::write(dir.path().join("shio.db-wal"), b"old-wal").unwrap();
+        fs::write(dir.path().join("shio.db.migrating"), b"new-db").unwrap();
+        fs::write(dir.path().join("shio.db.restore"), b"newer-db").unwrap();
+        fs::write(dir.path().join("settings.json"), b"old-settings").unwrap();
+        fs::write(dir.path().join("settings.json.restore"), b"new-settings").unwrap();
+        apply_pending_files(dir.path()).unwrap();
+        assert_eq!(fs::read(dir.path().join("shio.db")).unwrap(), b"newer-db");
+        assert!(!dir.path().join("shio.db-wal").exists());
+        assert!(!dir.path().join("shio.db.migrating").exists());
+        assert_eq!(fs::read(dir.path().join("settings.json")).unwrap(), b"new-settings");
+        assert!(!dir.path().join("settings.json.restore").exists());
+        let src = dir.path().join("a.txt");
+        fs::write(&src, b"source").unwrap();
+        let target = dir.path().join("nested/b.txt");
+        replace_file(&src, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"source");
+        let src2 = dir.path().join("c.txt");
+        fs::write(&src2, b"replacement").unwrap();
+        replace_file(&src2, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"replacement");
+    }
 }

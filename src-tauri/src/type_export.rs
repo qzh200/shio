@@ -10,7 +10,7 @@ mod tests {
         SessionPage, SummaryResult, SyncConflict, SyncResult, TranslationMemoryEntry, UsageDay, UsageReport, UsageStats, VoiceprintInfo, WebOverlayInfo,
     };
     use crate::domain::subtitle::{Bookmark, InterimSubtitle, PipelinePhase, PipelineState, SessionSearchResult, SessionSummary, SubtitleSegment};
-    use crate::frontend_events::{AudioLevelPayload, ModelDownloadPayload, OverlayPinPayload, PipelineDroppedPayload, PipelineErrorPayload, PresetAutoSwitchedPayload, RetranslateProgressPayload, UpdateProgressPayload};
+    use crate::frontend_events::{AudioLevelPayload, ModelDownloadPayload, NavigatePayload, OverlayPinPayload, PipelineDroppedPayload, PipelineErrorPayload, PresetAutoSwitchedPayload, RetranslateProgressPayload, UpdateProgressPayload};
     use crate::shortcuts::ShortcutRegistration;
     use crate::storage::history_store::ExportFormat;
     use std::path::Path;
@@ -34,7 +34,7 @@ mod tests {
         export::<UsageReport>(&cfg); export::<MediaImportTask>(&cfg); export::<MediaProgressPayload>(&cfg); export::<SyncResult>(&cfg); export::<SyncConflict>(&cfg); export::<TranslationMemoryEntry>(&cfg);
         export::<AudioCaptureTestResult>(&cfg); export::<WebOverlayInfo>(&cfg);
         export::<PipelineDroppedPayload>(&cfg); export::<RetranslateProgressPayload>(&cfg); export::<PipelineErrorPayload>(&cfg); export::<AudioLevelPayload>(&cfg);
-        export::<ModelDownloadPayload>(&cfg); export::<UpdateProgressPayload>(&cfg); export::<PresetAutoSwitchedPayload>(&cfg); export::<OverlayPinPayload>(&cfg);
+        export::<ModelDownloadPayload>(&cfg); export::<UpdateProgressPayload>(&cfg); export::<PresetAutoSwitchedPayload>(&cfg); export::<OverlayPinPayload>(&cfg); export::<NavigatePayload>(&cfg);
         export::<ReadinessItem>(&cfg); export::<ReadinessIssue>(&cfg); export::<EngineReadiness>(&cfg); export::<DataStats>(&cfg); export::<AppInfo>(&cfg); export::<AsrTestOutput>(&cfg);
         export::<TranslationTestOutput>(&cfg); export::<SecretStatus>(&cfg); export::<ApiKeyField>(&cfg); export::<SettingsResetSection>(&cfg); export::<UpdateInfo>(&cfg);
         export::<AudioDeviceInfo>(&cfg); export::<AudioProcessInfo>(&cfg); export::<ShortcutRegistration>(&cfg); export::<ExportFormat>(&cfg);

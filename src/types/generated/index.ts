@@ -41,6 +41,7 @@ export type { ModelDownloadPayload } from "./ModelDownloadPayload";
 export type { ModelDownloadSource } from "./ModelDownloadSource";
 export type { ModelFileSpec } from "./ModelFileSpec";
 export type { ModelRecommendation } from "./ModelRecommendation";
+export type { NavigatePayload } from "./NavigatePayload";
 export type { OpenAiAsrConfig } from "./OpenAiAsrConfig";
 export type { OverlayContrast } from "./OverlayContrast";
 export type { OverlayLayout } from "./OverlayLayout";
