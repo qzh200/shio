@@ -67,7 +67,7 @@ mod tests {
     use super::*;
     fn open_store(dir: &tempfile::TempDir) -> SqliteHistoryStore { SqliteHistoryStore::open(&dir.path().join("shio.db"), None).unwrap() }
     fn seg<'a>(ts_ms: i64, original: &'a str, translated: Option<&'a str>, lang: Option<&'a str>) -> NewSegment<'a> {
-        NewSegment { ts_ms, original, translated, translated_secondary: None, detected_lang: lang, target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 100, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }
+        NewSegment { ts_ms, original, translated, translated_secondary: None, detected_lang: lang, target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 100, edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }
     }
     fn search(store: &SqliteHistoryStore, query: &str) -> Vec<SessionSearchResult> { store.search_sessions(query).unwrap() }
     #[test]
@@ -78,7 +78,7 @@ mod tests {
         let first = store.add_segment(session, seg(1_000, "苹果手机", Some("apple phone"), Some("zh-CN"))).unwrap();
         let second = store.add_segment(session, seg(2_000, "今天天气很好", Some("nice weather"), Some("zh-CN"))).unwrap();
         assert_eq!((search(&store, "苹")[0].matches[0].id, search(&store, "苹果")[0].matches[0].id, search(&store, "苹果手")[0].matches[0].id, search(&store, "w")[0].match_count, search(&store, "天气")[0].matches[0].id, search(&store, "天气很好")[0].matches[0].id), (first, first, first, 1, second, second));
-        store.update_segment(first, Some("香蕉牛奶"), Some(Some("banana milk")), None, None).unwrap();
+        store.update_segment(first, Some("香蕉牛奶"), Some(Some("banana milk")), None).unwrap();
         assert!(search(&store, "苹果").is_empty() && search(&store, "香蕉")[0].matches[0].id == first);
         store.delete_segment(first).unwrap();
         assert!(search(&store, "香蕉").is_empty() && store.lock().unwrap().query_row("SELECT COUNT(*) FROM segments_fts_bi", [], |row| row.get::<_, i64>(0)).unwrap() == 1);

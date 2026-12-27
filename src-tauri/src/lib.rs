@@ -122,7 +122,7 @@ pub fn run() {
             toggle_overlay toggle_overlay_show_original toggle_overlay_show_translation get_overlay_visible show_main_window open_overlay_settings set_overlay_click_through reset_overlay_position test_asr test_translation list_speech_models download_speech_model delete_speech_model
             engine_readiness open_data_dir open_logs_dir data_stats app_info clear_translation_cache notify_user
             retranslate_segments cancel_retranslate update_segment snap_overlay export_session_audio import_media_file cancel_media_import delete_sessions delete_segments
-            list_translation_memory delete_translation_memory clear_translation_memory test_audio_capture export_live_subtitles retry_live_segments
+            test_audio_capture export_live_subtitles retry_live_segments
         ])
         .run(tauri::generate_context!())
         .expect("error while running Shio");
@@ -175,7 +175,7 @@ mod tests {
         let st = app.state::<AppState>();
         let sink = build_event_sink(app.handle().clone());
         let session = st.history.create_session("en", "zh-CN").unwrap();
-        let segment = st.history.segment(st.history.add_segment(session, NewSegment { ts_ms: 1_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap()).unwrap();
+        let segment = st.history.segment(st.history.add_segment(session, NewSegment { ts_ms: 1_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap()).unwrap();
         sink(PipelineEvent::Subtitle(segment.clone()));
         sink(PipelineEvent::Interim(crate::domain::subtitle::InterimSubtitle { session_id: 1, interim_id: 1, ts_ms: 1_000, original: "hel".into(), translated: None, detected_lang: Some("en".into()), target_lang: None, duration_ms: 300 }));
         sink(PipelineEvent::State(PipelineState { running: true, session_id: Some(1), phase: crate::domain::subtitle::PipelinePhase::Listening, ..PipelineState::idle() }));

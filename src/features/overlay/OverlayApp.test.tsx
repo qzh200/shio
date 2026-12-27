@@ -28,7 +28,7 @@ function setupInvoke(current: Settings, overrides: Record<string, unknown> = {})
 }
 const SEGMENT: SubtitleSegment = {
   id: 7, sessionId: 1, tsMs: 1_700_000_000_000, original: "hello", translated: "你好", translatedSecondary: "こんにちは", detectedLang: "en", targetLang: "zh-CN",
-  durationMs: 900, latencyMs: 200, translatedExtra: [], edited: false, translationSkipped: false, asrMs: 0, translateMs: 0,
+  durationMs: 900, latencyMs: 200, edited: false, translationSkipped: false, asrMs: 0, translateMs: 0,
 };
 async function ready(settings = makeSettings(), overrides: Record<string, unknown> = {}) {
   setupInvoke(settings, overrides); renderWithProviders(<OverlayApp />); await screen.findByText("等待音频…");
@@ -108,8 +108,8 @@ describe("OverlayApp", () => {
   });
   it("applies fixed line height, shadow, stroke and side-by-side layout from settings", async () => {
     await ready(overlay({ layout: "side-by-side", textShadow: 80, textStroke: 40, stylePreset: "custom", backgroundColor: "#101010", textColor: "#ffcc00" }));
-    await emit(["subtitle", { ...SEGMENT, translatedExtra: ["bonjour"] }]);
-    expect(await screen.findByTestId("overlay-line-7")).toHaveClass("grid", "grid-cols-2"); expect(screen.getByTestId("overlay-extra")).toHaveTextContent("bonjour");
+    await emit(["subtitle", SEGMENT]);
+    expect(await screen.findByTestId("overlay-line-7")).toHaveClass("grid", "grid-cols-2"); expect(screen.queryByTestId("overlay-extra")).not.toBeInTheDocument();
     const translated = screen.getByText("你好");
     expect(translated).toHaveStyle({ lineHeight: "1.35", color: "#ffcc00" }); expect(translated.style.textShadow).toContain("rgba(0, 0, 0,");
     expect(translated.style.webkitTextStroke).toContain("px"); expect(screen.getByTestId("overlay-card").style.backdropFilter).toBeUndefined();

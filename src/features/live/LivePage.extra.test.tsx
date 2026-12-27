@@ -15,7 +15,7 @@ vi.mock("@/lib/api/events", () => bus.api);
 
 const READY: EngineReadiness = { asr: { ready: true, code: "asr.model_ready", detail: "ok" }, translation: { ready: true, code: "translation.ready", detail: "ok" }, issues: [] };
 const RUNNING: PipelineState = { running: true, sessionId: 1, phase: "listening", error: null };
-const SEGMENT: SubtitleSegment = { id: 1, sessionId: 1, tsMs: 1_700_000_000_000, original: "hello", translated: "你好", translatedSecondary: null, detectedLang: "en", targetLang: "zh-CN", durationMs: 900, latencyMs: 200, translatedExtra: [], edited: false, translationSkipped: false, asrMs: 0, translateMs: 0 };
+const SEGMENT: SubtitleSegment = { id: 1, sessionId: 1, tsMs: 1_700_000_000_000, original: "hello", translated: "你好", translatedSecondary: null, detectedLang: "en", targetLang: "zh-CN", durationMs: 900, latencyMs: 200, edited: false, translationSkipped: false, asrMs: 0, translateMs: 0 };
 const FAILED: SubtitleSegment = { ...SEGMENT, id: 2, tsMs: SEGMENT.tsMs + 1000, original: "world", translated: null, translationSkipped: false };
 const OPEN_SESSION = { id: 5, startedAt: "2026-12-25T10:00:00+08:00", endedAt: null, sourceLang: "en", targetLang: "zh-CN", title: null, favorite: false, segmentCount: 2, preview: "上次内容" };
 
@@ -35,7 +35,7 @@ describe("LivePage extra interactions", () => {
   it("keeps a private original-only run local and exports the retained rows explicitly", async () => {
     const user = userEvent.setup();
     const defaults = makeSettings();
-    const privateRun: PipelineState = { ...RUNNING, sessionId: -2, effective: { asrProvider: "sherpa", fallbackProviders: [], targetLanguage: "zh-CN", saveHistory: false, keepAudio: false } };
+    const privateRun: PipelineState = { ...RUNNING, sessionId: -2, effective: { asrProvider: "sherpa", targetLanguage: "zh-CN", saveHistory: false, keepAudio: false } };
     setupInvoke({ get_settings: makeSettings({ history: { ...defaults.history, enabled: false } }), start_session: privateRun,
       stop_session: { ...privateRun, running: false, phase: "idle" }, export_live_subtitles: "C:\\exports\\private.txt" });
     await renderLive();
@@ -114,7 +114,7 @@ describe("LivePage extra interactions", () => {
     const failed = { ...FAILED, sessionId };
     setupInvoke({ retry_live_segments: [{ ...failed, translated: "世界" }] });
     await renderLive();
-    await emit(["pipeline-state", { ...RUNNING, sessionId, effective: { asrProvider: "sherpa", translationProvider: "google", fallbackProviders: [], targetLanguage: "zh-CN", saveHistory: false, keepAudio: false } }],
+    await emit(["pipeline-state", { ...RUNNING, sessionId, effective: { asrProvider: "sherpa", translationProvider: "google", targetLanguage: "zh-CN", saveHistory: false, keepAudio: false } }],
       ["subtitle", { ...SEGMENT, sessionId }], ["subtitle", failed]);
     await user.click(await screen.findByRole("button", { name: "补译失败段" }));
     expect(invokeMock).toHaveBeenCalledWith("retry_live_segments", { sessionId, segments: [failed] });

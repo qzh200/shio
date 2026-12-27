@@ -1,9 +1,9 @@
 //! 历史记录命令：会话分页/搜索/重命名/删除/清空、多格式导出、统计、备份恢复、加密切换、
-//! 段编辑、译文记忆与重译控制。
+//! 段编辑与重译控制。
 use crate::commands::settings::emit_changed;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::Settings;
-use crate::domain::stats::{ExportVariant, SessionPage, TranslationMemoryEntry, UsageStats};
+use crate::domain::stats::{ExportVariant, SessionPage, UsageStats};
 use crate::domain::subtitle::{SessionSearchResult, SessionSummary, SubtitleSegment};
 use crate::paths;
 use crate::state::AppState;
@@ -41,9 +41,6 @@ history_cmd!(session_segments(session_id: i64, limit: Option<u32>, offset: Optio
 history_cmd!(cancel_retranslate(session_id: i64) -> AppResult<bool> => |s| Ok(s.pipeline.cancel_retranslate(session_id)));
 history_cmd!(delete_sessions(ids: Vec<i64>) -> AppResult<u32> => |s| s.history.delete_sessions(&ids));
 history_cmd!(delete_segments(ids: Vec<i64>) -> AppResult<u32> => |s| s.history.delete_segments(&ids));
-history_cmd!(list_translation_memory() -> AppResult<Vec<TranslationMemoryEntry>> => |s| s.history.list_translation_memory());
-history_cmd!(delete_translation_memory(id: i64) -> AppResult<()> => |s| s.history.delete_translation_memory(id));
-history_cmd!(clear_translation_memory() -> AppResult<u32> => |s| s.history.clear_translation_memory());
 history_cmd!(delete_session(session_id: i64) -> AppResult<()> => |s| s.history.delete_session(session_id));
 history_cmd!(clear_history() -> AppResult<()> => |s| s.history.clear_all());
 history_cmd!(search_history(query: String) -> AppResult<Vec<SessionSearchResult>> => |s| s.history.search_sessions(&query));
@@ -71,18 +68,12 @@ pub async fn retranslate_segments(state: State<'_, AppState>, session_id: i64, s
     let settings = state.settings.read().unwrap().clone(); state.pipeline.retranslate_segments(session_id, Some(segment_ids), false, force, &settings).await
 }
 #[tauri::command]
-pub fn update_segment(state: State<'_, AppState>, segment_id: i64, original: Option<String>, translated: Option<String>, translated_secondary: Option<String>, translated_extra: Option<Vec<String>>) -> AppResult<SubtitleSegment> {
+pub fn update_segment(state: State<'_, AppState>, segment_id: i64, original: Option<String>, translated: Option<String>, translated_secondary: Option<String>) -> AppResult<SubtitleSegment> {
     let normalize = |value: Option<String>| value.map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
     let (translated_arg, secondary_arg) = (normalize(translated), normalize(translated_secondary));
-    let updated = state.history.update_segment(
-        segment_id, original.as_deref(), translated_arg.as_ref().map(|value| Some(value.as_str())), secondary_arg.as_ref().map(|value| Some(value.as_str())), translated_extra.as_deref(),
-    )?;
-    if state.settings.read().unwrap().translation.memory_enabled && translated_arg.is_some() {
-        if let (Some(translated), Some(target_lang)) = (updated.translated.as_deref(), updated.target_lang.as_deref()) {
-            if let Err(err) = state.history.remember_translation(&updated.original, target_lang, translated) { log::warn!("保存译文偏好失败：{err}"); }
-        }
-    }
-    Ok(updated)
+    state.history.update_segment(
+        segment_id, original.as_deref(), translated_arg.as_ref().map(|value| Some(value.as_str())), secondary_arg.as_ref().map(|value| Some(value.as_str())),
+    )
 }
 #[tauri::command]
 pub async fn export_sessions(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>, format: String, variant: Option<ExportVariant>) -> AppResult<Option<String>> {
@@ -397,8 +388,8 @@ mod tests {
     fn seed_session(app: &tauri::App<tauri::test::MockRuntime>) -> (i64, i64, i64) {
         let st = app.state::<AppState>();
         let session = st.history.create_session("en", "zh-CN").unwrap();
-        let seg = st.history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 1_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
-        let failed = st.history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 2_000, original: "world", translated: None, translated_secondary: None, detected_lang: Some("en"), target_lang: None, duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
+        let seg = st.history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 1_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
+        let failed = st.history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 2_000, original: "world", translated: None, translated_secondary: None, detected_lang: Some("en"), target_lang: None, duration_ms: 500, latency_ms: 10, edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
         (session, seg, failed)
     }
     #[test]
@@ -418,7 +409,7 @@ mod tests {
         let s2 = st.history.create_session("en", "zh-CN").unwrap();
         let s3 = st.history.create_session("en", "zh-CN").unwrap();
         assert_eq!(st.history.session_segments(s2).unwrap().len(), 0);
-        let seg2 = st.history.add_segment(s2, crate::domain::subtitle::NewSegment { ts_ms: 1_000, original: "abc", translated: Some("甲"), translated_secondary: None, detected_lang: None, target_lang: None, duration_ms: 100, latency_ms: 0, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
+        let seg2 = st.history.add_segment(s2, crate::domain::subtitle::NewSegment { ts_ms: 1_000, original: "abc", translated: Some("甲"), translated_secondary: None, detected_lang: None, target_lang: None, duration_ms: 100, latency_ms: 0, edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
         assert_eq!(rename_session(st.clone(), s2, Some("新标题".into())).unwrap(), ());
         assert_eq!(rename_session(st.clone(), s2, None).unwrap(), ());
         set_session_favorite(st.clone(), s2, true).unwrap();
@@ -428,22 +419,13 @@ mod tests {
         assert!(last_open_session(st.clone()).unwrap().is_some());
         while last_open_session(st.clone()).unwrap().is_some() { end_open_session(st.clone()).unwrap(); }
         assert!(last_open_session(st.clone()).unwrap().is_none());
-        let translations = list_translation_memory(st.clone()).unwrap();
-        assert!(translations.is_empty());
-        assert!(delete_translation_memory(st.clone(), 9999).is_err());
-        assert_eq!(clear_translation_memory(st.clone()).unwrap(), 0);
         delete_session(st.clone(), s3).unwrap();
         clear_history(st.clone()).unwrap();
         assert!(st.history.list_sessions().unwrap().is_empty());
-        // update_segment 与内存记忆
+        // update_segment
         let (_s4, seg4, _) = seed_session(&app);
-        let updated = update_segment(st.clone(), seg4, Some(" hi ".into()), Some(" 嗨 ".into()), Some("  ".into()), Some(vec!["extra".into()])).unwrap();
-        assert_eq!((updated.original.as_str(), updated.translated.as_deref(), updated.translated_secondary.clone(), updated.translated_extra), ("hi", Some("嗨"), None, vec!["extra".to_string()]));
-        assert!(st.history.lookup_translation_memory("hi", "zh-CN").unwrap().is_some());
-        let mut settings = st.settings.read().unwrap().clone(); settings.translation.memory_enabled = false;
-        st.update_settings(|_| Ok(settings)).unwrap();
-        update_segment(st.clone(), seg4, None, Some("再次".into()), None, None).unwrap();
-        assert_eq!(st.history.lookup_translation_memory("hi", "zh-CN").unwrap().as_deref(), Some("嗨"));
+        let updated = update_segment(st.clone(), seg4, Some(" hi ".into()), Some(" 嗨 ".into()), Some("  ".into())).unwrap();
+        assert_eq!((updated.original.as_str(), updated.translated.as_deref(), updated.translated_secondary.clone()), ("hi", Some("嗨"), None));
         let _ = seg2;
     }
     #[tokio::test]

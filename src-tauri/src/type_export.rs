@@ -6,7 +6,7 @@ mod tests {
     use crate::domain::model::{ModelFileSpec, SpeechModelKind, SpeechModelSpec, SpeechModelStatus};
     use crate::domain::settings::Settings;
     use crate::domain::stats::{
-        AudioCaptureTestResult, DailyUsage, ExportVariant, MediaImportTask, MediaProgressPayload, SessionPage, TranslationMemoryEntry, UsageStats,
+        AudioCaptureTestResult, DailyUsage, ExportVariant, MediaImportTask, MediaProgressPayload, SessionPage, UsageStats,
     };
     use crate::domain::subtitle::{InterimSubtitle, LiveSessionOptions, PipelinePhase, PipelineState, SessionSearchResult, SessionSummary, SubtitleSegment};
     use crate::frontend_events::{AudioLevelPayload, ModelDownloadPayload, NavigatePayload, PipelineDroppedPayload, PipelineErrorPayload, RetranslateProgressPayload, UpdateProgressPayload};
@@ -29,7 +29,7 @@ mod tests {
         export::<SubtitleSegment>(&cfg); export::<SessionSummary>(&cfg); export::<InterimSubtitle>(&cfg); export::<SessionSearchResult>(&cfg); export::<PipelineState>(&cfg); export::<PipelinePhase>(&cfg); export::<LiveSessionOptions>(&cfg);
         export::<SpeechModelKind>(&cfg); export::<ModelFileSpec>(&cfg); export::<SpeechModelSpec>(&cfg); export::<SpeechModelStatus>(&cfg);
         export::<SessionPage>(&cfg); export::<DailyUsage>(&cfg); export::<UsageStats>(&cfg);
-        export::<ExportVariant>(&cfg); export::<MediaImportTask>(&cfg); export::<MediaProgressPayload>(&cfg); export::<TranslationMemoryEntry>(&cfg);
+        export::<ExportVariant>(&cfg); export::<MediaImportTask>(&cfg); export::<MediaProgressPayload>(&cfg);
         export::<AudioCaptureTestResult>(&cfg);
         export::<PipelineDroppedPayload>(&cfg); export::<RetranslateProgressPayload>(&cfg); export::<PipelineErrorPayload>(&cfg); export::<AudioLevelPayload>(&cfg);
         export::<ModelDownloadPayload>(&cfg); export::<UpdateProgressPayload>(&cfg); export::<NavigatePayload>(&cfg);

@@ -3,3 +3,4 @@ import type { AsrProviderKind } from "./AsrProviderKind";
 import type { TranslationProviderKind } from "./TranslationProviderKind";
 
 export type LiveSessionConfig = { asrProvider: AsrProviderKind, translationProvider?: TranslationProviderKind, fallbackProviders: Array<TranslationProviderKind>, targetLanguage: string, saveHistory: boolean, keepAudio: boolean, };
+export type LiveSessionConfig = { asrProvider: AsrProviderKind, translationProvider?: TranslationProviderKind, targetLanguage: string, saveHistory: boolean, keepAudio: boolean, };

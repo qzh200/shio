@@ -25,7 +25,7 @@ function setupInvoke(overrides: Record<string, unknown> = {}) {
     get_settings: settings, pipeline_state: IDLE_PIPELINE_STATE, last_open_session: null, list_audio_devices: [], list_audio_processes: [], app_info: { version: "0.1.0", dataDir: "/tmp/shio-data" },
     secret_status: SECRET_STATUS, data_stats: DATA_STATS, usage_stats: { totalSessions: 2, totalSegments: 3, totalChars: 20, totalDurationMs: 85_000, daily: [] },
     patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(settings, args?.patch), reset_settings_section: settings,
-    test_audio_capture: CAPTURE_RESULT, list_translation_memory: [], delete_translation_memory: 1, clear_translation_memory: 0,
+    test_audio_capture: CAPTURE_RESULT,
     stop_session: IDLE_PIPELINE_STATE, start_session: { running: true, sessionId: 2, phase: "listening", error: null }, ...overrides,
   }));
 }
@@ -76,11 +76,6 @@ describe("SettingsPage", () => {
   });
   it("runs an audio capture test and renders level, duration and recognized text", async () => {
     const user = userEvent.setup(); renderPage("audio"); await screen.findByRole("heading", { name: "音频" }); expect(screen.getByText("切换会重启会话")).toBeInTheDocument(); await user.click(screen.getByRole("button", { name: "试音 3 秒" })); expect(await screen.findByText(/试音结果/)).toBeInTheDocument(); expect(screen.getByText(/电平 5.0% · 阈值 1.0%/)).toBeInTheDocument(); expect(screen.getByText("你好世界")).toBeInTheDocument();
-  });
-  it("lists translation memory entries and deletes one", async () => {
-    const user = userEvent.setup(), remove = vi.fn(() => 1); setupInvoke({ list_translation_memory: [{ id: 7, source: "hello", targetLang: "zh-CN", translated: "你好", updatedAt: "2026-01-01T00:00:00Z" }], delete_translation_memory: remove }); renderPage("translation");
-    await screen.findByRole("heading", { name: "翻译服务" }); await user.click(screen.getByRole("button", { name: "高级选项" }));
-    const memoryRow = (await screen.findByText("hello")).closest("li"); expect(memoryRow).toHaveTextContent("你好"); expect(memoryRow).toHaveTextContent("简体中文"); await user.click(screen.getByRole("button", { name: "删除译文记忆" })); await waitFor(() => expect(remove).toHaveBeenCalledWith({ id: 7 }));
   });
   it("shows an error panel with retry when settings fail to load", async () => {
     let attempts = 0; setupInvoke({ get_settings: () => { attempts += 1; if (attempts === 1) throw { kind: "storage", message: "数据库已损坏" }; return settings; } }); renderPage("appearance");

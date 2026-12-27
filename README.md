@@ -4,7 +4,7 @@
 - **实时翻译**：开始前可选择仅原文或双语、目标语言和是否保存本场，不修改全局默认；字幕流区分音源、识别与翻译问题，并标记重连和过载缺口。支持暂停与继续、搜索与复制、批量补译失败段、结束后直接导出 SRT/TXT，以及离线音视频导入。无历史的实时会话只能手动导出内存中保留的最近 1000 段。
 - **音频**：系统输出回环 / 麦克风 / 混音 / 指定应用多选与排除；断开自动重连；抗混叠重采样到 16k；试音 3 秒；噪声抑制、自动增益、回声消除；语音自动开始；原始质量录音与导出。
 - **识别**：本地 Whisper large-v3-turbo（官方 / 镜像下载，大小与 SHA256 校验，默认 Vulkan GPU 构建，可选 `gpu-cuda`）、Sherpa 流式 X-ASR（中英双语带标点，CPU 流式，默认推荐）、OpenAI 兼容 ASR；Silero VAD 门控。
-- **翻译**：Google（429/403 回退）、DeepL、LLM（服务 / 领域预设、提示词模板、上下文）、自定义 HTTP；重试退避、主备降级、LRU 缓存、双向翻译、额外目标语言、译文偏好记忆；网络代理（自动 / 自定义 / 关闭）。
+- **翻译**：Google（429/403 回退）、DeepL、LLM（服务 / 领域预设、提示词模板、上下文）、自定义 HTTP；重试退避、LRU 缓存、双向翻译；网络代理（自动 / 自定义 / 关闭）。
 - **悬浮窗**：置顶透明、拖拽缩放并记忆、锁定、点击穿透、吸附、跟随活动显示器、并排 / 堆叠、阴影 / 描边 / 高亮 / RTL、样式预设、字体、自动字号、快捷面板与快捷操作；设置页所见即所得预览。
 - **历史**：SQLite + FTS5 全文搜索、分页与虚拟滚动、编辑、收藏、批量重译 / 删除、导出 Markdown/SRT/TXT（双语 / 原文 / 译文）、录音回放与导出。
 - **隐私与数据**：实时页分别说明在线服务接收的内容与本地保存范围；全局关闭历史后，本场不能恢复保存。数据与隐私提供已保存会话数、总时长、备份与恢复、数据库加密和诊断导出。
@@ -28,7 +28,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test && cargo
 - 构建说明：`sherpa-onnx` 默认静态库 `/MT` 与 Rust / whisper.cpp 的 `/MD` 冲突，`.cargo/config.toml` 通过 `SHERPA_ONNX_LIB_DIR` 指向 MD 静态库；本地 Whisper 默认编译 Vulkan 后端（`default = ["gpu-vulkan"]`，需要 Vulkan SDK 与 `VULKAN_SDK` 环境变量，设置里的「使用 GPU 加速」控制运行时是否走 GPU），仅 CPU 构建用 `--no-default-features`，CUDA 用 `--features gpu-cuda`；`third_party/whisper-rs-sys` 是 whisper-rs-sys 0.15.0 的本地补丁副本（仅给 `rte.glsl` 加 include guard，兼容 Vulkan SDK 1.4.370 的 shaderc）；`.cargo/config.toml` 固定 whisper.cpp `/O2` 与 SQLCipher 开关，勿删；`SHIO_DATA_DIR` 覆盖数据目录；修改可序列化类型后运行 `pnpm types:gen` 并提交，CI 用 `pnpm types:check` 校验。
 ## 数据与配置
 - `~/.shio/settings.json`：原子写盘，不含明文 API Key；旧字段用默认值，旧 `audio.processName` 迁移为 `audio.processNames`。
-- `~/.shio/shio.db`：SQLite WAL + FTS5（trigram / bigram）；`sessions`（title/favorite/ephemeral）、`segments`（translated_secondary/translated_extra/target_lang/edited/translation_skipped/asr_ms/translate_ms）及译文记忆表；可选 SQLCipher 加密（密钥存凭据库 `db_key`）。
+- `~/.shio/shio.db`：SQLite WAL + FTS5（trigram / bigram）；`sessions`（title/favorite/ephemeral）、`segments`（translated_secondary/target_lang/edited/translation_skipped/asr_ms/translate_ms）；可选 SQLCipher 加密（密钥存凭据库 `db_key`）。
 - `~/.shio/audio/session-<id>.wav`、`~/.shio/models/{ggml-large-v3-turbo-q5_0.bin,sherpa/x-asr-480ms/}`、`~/.shio/logs/{shio.log,shio-panic.log}`。
 - 待生效切换文件：`shio.db.migrating` / `shio.db.restore` / `settings.json.restore` / `audio.restore/`，下次启动原子切换并自动重启；备份 ZIP 口令加密（`SHIOENC1`，Argon2id + AES-256-GCM）。
 ## 发布

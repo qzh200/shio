@@ -13,7 +13,7 @@ use crate::audio::{enhance::AudioEnhancer, pcm::{decode_wav_mono, encode_wav_16k
 use crate::domain::{error::{AppError, AppResult}, language::{is_valid_target_language, iso639_1}, settings::{AsrProviderKind, AsrSettings, AudioSettings, AudioSourceKind, ProxySettings, Settings, TranslationSettings}, stats::AudioCaptureTestResult, subtitle::{InterimSubtitle, LiveSessionConfig, LiveSessionOptions, PipelinePhase, PipelineState, SubtitleSegment}};
 use crate::providers::{self, cache::TranslationCache, AsrInput, AsrOutput, AsrProvider, FinishedSegment, StreamConfig, StreamingRecognizer, TranslateOutput, TranslateProvider, TranslateRequest};
 use crate::storage::history_store::SqliteHistoryStore;
-use self::worker::{AsrSessionState, LiveTranslation, PhaseKind, RecognizedSegment, SessionAudioWriter, SharedConfig, TranslateSessionState, UsageSink, WorkerConfig, WorkerContext};
+use self::worker::{AsrSessionState, LiveTranslation, PhaseKind, RecognizedSegment, SessionAudioWriter, SharedConfig, TranslateSessionState, WorkerConfig, WorkerContext};
 const RECONNECT_MAX_ATTEMPTS: u32 = 10;
 const RECONNECT_BASE_MS: u64 = 500;
 const RECONNECT_MAX_MS: u64 = 3000;
@@ -552,12 +552,6 @@ fn live_translation_settings<'a>(stored: &'a TranslationSettings, options: &Live
 fn describe_translation(effective: &mut LiveSessionConfig, settings: &TranslationSettings) {
     effective.target_language.clone_from(&settings.target_language);
     effective.translation_provider = settings.enabled.then_some(settings.provider);
-    effective.fallback_providers.clear();
-    if settings.enabled {
-        for &fallback in &settings.fallback_providers {
-            if fallback != settings.provider && !effective.fallback_providers.contains(&fallback) { effective.fallback_providers.push(fallback); }
-        }
-    }
 }
 fn retryable_live_row(segment: &SubtitleSegment) -> bool {
     !segment.edited && !segment.translation_skipped && segment.translated.is_none() && !segment.original.trim().is_empty()
@@ -604,8 +598,7 @@ impl PipelineService {
     fn live_translation(&self, settings: &TranslationSettings, proxy: &ProxySettings) -> AppResult<LiveTranslation> {
         let provider = settings.enabled.then(|| self.translator_for(settings, proxy)).transpose()?;
         let secondary = settings.bidirectional.then(|| settings.secondary_target_language.clone());
-        let extras = settings.extra_target_languages.iter().filter(|lang| !lang.eq_ignore_ascii_case(&settings.target_language)).cloned().collect();
-        Ok(LiveTranslation { provider, target: settings.target_language.clone(), secondary, extras, memory_enabled: settings.memory_enabled, speculative: settings.enabled && settings.speculative_translation })
+        Ok(LiveTranslation { provider, target: settings.target_language.clone(), secondary, speculative: settings.enabled && settings.speculative_translation })
     }
     pub async fn start(&self, settings: &Settings, resume: bool, options: Option<LiveSessionOptions>) -> AppResult<PipelineState> {
         let _lifecycle = self.lifecycle.lock().await;
@@ -658,7 +651,7 @@ impl PipelineService {
             }
         } else { None };
         let mut effective = LiveSessionConfig {
-            asr_provider: settings.asr.provider, translation_provider: None, fallback_providers: Vec::new(),
+            asr_provider: settings.asr.provider, translation_provider: None,
             target_language: String::new(), save_history: persist, keep_audio: audio_writer.is_some(),
         };
         describe_translation(&mut effective, &translation);
@@ -750,14 +743,13 @@ impl PipelineService {
         let mut updated = Vec::new();
         for mut row in candidates {
             if persist && (!*self.history_enabled.lock().unwrap() || !pipeline.cfg.persist.load(Ordering::SeqCst)) { break; }
-            let usage = UsageSink { history: &self.history, memory_enabled: persist && translation.memory_enabled };
             let context: Vec<String> = if persist {
                 self.history.previous_segments(session_id, row.id, 2)?.iter()
                     .filter_map(|item| item.translated.as_deref().map(|text| context_line(&item.original, text))).collect()
             } else { Vec::new() };
-            let outcome = worker::execute_translation(provider, usage, &row.original, &pipeline.cfg.source_lang, row.detected_lang.as_deref(), &plan, &context).await;
+            let outcome = worker::execute_translation(provider, &row.original, &pipeline.cfg.source_lang, row.detected_lang.as_deref(), &plan, &context).await;
             let mapped = worker::map_outcome(outcome, row.translated_secondary.take(), true,
-                |err| log::warn!("重试直播字幕次要目标失败：{err}"), |err| log::warn!("重试直播字幕额外目标失败：{err}"));
+                |err| log::warn!("重试直播字幕次要目标失败：{err}"));
             let text = match mapped.primary {
                 Ok(text) if !text.trim().is_empty() => text,
                 Ok(_) => continue,
@@ -765,7 +757,6 @@ impl PipelineService {
             };
             row.translated = Some(text);
             row.translated_secondary = mapped.secondary;
-            row.translated_extra = mapped.extras;
             row.target_lang = Some(plan.primary.clone());
             row.translate_ms = mapped.translate_ms;
             if persist {
@@ -782,11 +773,10 @@ impl PipelineService {
     async fn retranslate_translation(&self, session_id: i64, segment: &SubtitleSegment, settings: &Settings, translator: &Arc<dyn TranslateProvider>) -> AppResult<(worker::MappedOutcome, String)> {
         let prior = self.history.previous_segments(session_id, segment.id, 2)?;
         let context: Vec<String> = prior.iter().filter_map(|item| item.translated.as_deref().map(|translated| context_line(&item.original, translated))).collect();
-        let plan = worker::plan_translation(&settings.translation.target_language, settings.translation.bidirectional.then_some(settings.translation.secondary_target_language.as_str()), &settings.translation.extra_target_languages);
-        let usage = UsageSink { history: self.history.as_ref(), memory_enabled: settings.translation.memory_enabled };
-        let outcome = worker::execute_translation(translator, usage, &segment.original, &settings.translation.source_language, segment.detected_lang.as_deref(), &plan, &context).await;
+        let plan = worker::plan_translation(&settings.translation.target_language, settings.translation.bidirectional.then_some(settings.translation.secondary_target_language.as_str()));
+        let outcome = worker::execute_translation(translator, &segment.original, &settings.translation.source_language, segment.detected_lang.as_deref(), &plan, &context).await;
         let mapped = worker::map_outcome(outcome, segment.translated_secondary.clone(), !settings.translation.bidirectional,
-            |err| log::warn!("重译第 {} 段次要目标失败：{err}", segment.id), |err| log::warn!("重译第 {} 段额外目标失败：{err}", segment.id));
+            |err| log::warn!("重译第 {} 段次要目标失败：{err}", segment.id));
         Ok((mapped, plan.primary))
     }
     /// 按当前设置重译单段：次目标、额外目标与实时管线一致。
@@ -796,10 +786,9 @@ impl PipelineService {
         let translator = self.cached_translator(settings)?;
         let (mapped, primary_target) = self.retranslate_translation(segment.session_id, &segment, settings, &translator).await?;
         let primary = mapped.primary?;
-        self.history.update_segment_translation_full(segment_id, Some(&primary), mapped.secondary.as_deref(), &mapped.extras)?;
+        self.history.update_segment_translation_full(segment_id, Some(&primary), mapped.secondary.as_deref())?;
         segment.translated = Some(primary);
         segment.translated_secondary = mapped.secondary;
-        segment.translated_extra = mapped.extras;
         segment.translation_skipped = false;
         segment.target_lang = Some(primary_target);
         Ok(segment)
@@ -839,7 +828,7 @@ impl PipelineService {
             }
             let (mapped, _) = self.retranslate_translation(session_id, segment, settings, &translator).await?;
             match mapped.primary {
-                Ok(primary) => match self.history.update_segment_translation_full(segment.id, Some(&primary), mapped.secondary.as_deref(), &mapped.extras) {
+                Ok(primary) => match self.history.update_segment_translation_full(segment.id, Some(&primary), mapped.secondary.as_deref()) {
                     Ok(()) => updated += 1,
                     Err(err) => log::warn!("重译第 {} 段写库失败：{err}", segment.id),
                 },
@@ -928,7 +917,6 @@ impl PipelineService {
         };
         let mut last_accepted: Option<String> = None;
         let mut context_pairs: VecDeque<(String, Option<String>)> = VecDeque::new();
-        let usage = worker::UsageSink { history: self.history.as_ref(), memory_enabled: settings.translation.memory_enabled };
         let mut inserted = 0u32;
         let mut last_error: Option<AppError> = None;
         for (index, segment) in segments.iter().enumerate() {
@@ -947,14 +935,13 @@ impl PipelineService {
             if text.is_empty() { continue; }
             if text.chars().count() >= 4 { last_accepted = Some(text.clone()); }
             let context: Vec<String> = context_pairs.iter().filter_map(|(original, translated)| translated.as_deref().map(|translated| context_line(original, translated))).collect();
-            let (mut translated, mut translated_secondary, mut translated_extra, mut target_lang, mut translate_ms) = (None, None, Vec::new(), None, 0u32);
+            let (mut translated, mut translated_secondary, mut target_lang, mut translate_ms) = (None, None, None, 0u32);
             let translation_skipped = translator.is_none();
             if let Some(translator) = &translator {
-                let plan = worker::plan_translation(&settings.translation.target_language, settings.translation.bidirectional.then_some(settings.translation.secondary_target_language.as_str()), &settings.translation.extra_target_languages);
-                let outcome = worker::execute_translation(translator, usage, &text, &settings.translation.source_language, output.detected_language.as_deref(), &plan, &context).await;
+                let plan = worker::plan_translation(&settings.translation.target_language, settings.translation.bidirectional.then_some(settings.translation.secondary_target_language.as_str()));
+                let outcome = worker::execute_translation(translator, &text, &settings.translation.source_language, output.detected_language.as_deref(), &plan, &context).await;
                 let mapped = worker::map_outcome(outcome, None, false,
-                    |err| log::warn!("媒体导入第 {} 段次要目标翻译失败：{err}", index + 1),
-                    |err| log::warn!("媒体导入第 {} 段额外目标翻译失败：{err}", index + 1));
+                    |err| log::warn!("媒体导入第 {} 段次要目标翻译失败：{err}", index + 1));
                 translate_ms = mapped.translate_ms;
                 target_lang = Some(plan.primary.clone());
                 match mapped.primary {
@@ -962,13 +949,12 @@ impl PipelineService {
                     Err(err) => { log::warn!("媒体导入第 {} 段翻译失败：{err}", index + 1); last_error = Some(err); }
                 }
                 translated_secondary = mapped.secondary;
-                translated_extra = mapped.extras;
             }
             let latency_ms = segment_started.elapsed().as_millis().min(u32::MAX as u128) as u32;
             let new_segment = crate::domain::subtitle::NewSegment {
                 ts_ms: segment.start_ms, original: &text, translated: translated.as_deref(), translated_secondary: translated_secondary.as_deref(),
                 detected_lang: output.detected_language.as_deref(), target_lang: target_lang.as_deref(), duration_ms: segment.duration_ms, latency_ms,
-                translated_extra: &translated_extra, edited: false, translation_skipped: translation_skipped || (translator.is_some() && translated.is_none()), asr_ms, translate_ms,
+                edited: false, translation_skipped: translation_skipped || (translator.is_some() && translated.is_none()), asr_ms, translate_ms,
             };
             match self.history.add_segment(session_id, new_segment) {
                 Ok(_) => inserted += 1,
@@ -1018,16 +1004,16 @@ mod tests {
         async fn transcribe(&self, input: AsrInput) -> AppResult<AsrOutput> { self.inputs.lock().unwrap().push(input); Ok(AsrOutput { text: self.text.clone(), detected_language: self.detected.clone() }) }
     }
     #[derive(Default)]
-    struct FakeTranslator { calls: Mutex<Vec<TranslateRequest>>, fail: bool, fail_targets: Vec<String>, delay_ms: u64 }
+    struct FakeTranslator { calls: Mutex<Vec<TranslateRequest>>, fail: bool, delay_ms: u64 }
     impl FakeTranslator {
-        fn failing() -> Arc<Self> { Arc::new(Self { fail: true, ..Default::default() }) } fn failing_targets(targets: &[&str]) -> Arc<Self> { Arc::new(Self { fail_targets: targets.iter().map(|t| t.to_string()).collect(), ..Default::default() }) }
+        fn failing() -> Arc<Self> { Arc::new(Self { fail: true, ..Default::default() }) }
         fn slow(delay_ms: u64) -> Arc<Self> { Arc::new(Self { delay_ms, ..Default::default() }) } fn targets(&self) -> Vec<String> { self.calls.lock().unwrap().iter().map(|req| req.target.clone()).collect() }
     }
     #[async_trait] impl TranslateProvider for FakeTranslator {
         fn name(&self) -> &'static str { "fake_translate" }
         async fn translate(&self, req: TranslateRequest) -> AppResult<TranslateOutput> {
             self.calls.lock().unwrap().push(req.clone()); if self.delay_ms > 0 { tokio::time::sleep(Duration::from_millis(self.delay_ms)).await; }
-            if self.fail || self.fail_targets.iter().any(|t| t.eq_ignore_ascii_case(&req.target)) { return Err(AppError::Provider { provider: "fake_translate".into(), message: "translate failed".into(), retryable: false }); }
+            if self.fail { return Err(AppError::Provider { provider: "fake_translate".into(), message: "translate failed".into(), retryable: false }); }
             Ok(TranslateOutput { text: format!("{}:{}", req.target, req.text), detected_source: Some("en".into()), provider: Some("fake_translate".into()), tokens_in: None, tokens_out: None })
         }
     }
@@ -1073,7 +1059,7 @@ mod tests {
     }
     async fn wait_idle(service: &PipelineService) -> PipelineState { for _ in 0..400 { let state = service.state(); if !state.running { return state; } tokio::time::sleep(Duration::from_millis(10)).await; } panic!("管线未在超时内回到空闲状态：{:?}", service.state()); }
     async fn run_once(h: &Harness, settings: &Settings) { h.service.start(settings, false, None).await.unwrap(); wait_idle(&h.service).await; h.service.stop().await.unwrap(); }
-    fn add_seg(h: &Harness, session: i64, ts_ms: i64, original: &str, translated: Option<&str>, skipped: bool) -> i64 { h.history.add_segment(session, NewSegment { ts_ms, original, translated, translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: skipped, asr_ms: 0, translate_ms: 0 }).unwrap() }
+    fn add_seg(h: &Harness, session: i64, ts_ms: i64, original: &str, translated: Option<&str>, skipped: bool) -> i64 { h.history.add_segment(session, NewSegment { ts_ms, original, translated, translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, edited: false, translation_skipped: skipped, asr_ms: 0, translate_ms: 0 }).unwrap() }
     fn subtitles(events: &Arc<Mutex<Vec<PipelineEvent>>>) -> Vec<SubtitleSegment> { events.lock().unwrap().iter().filter_map(|e| match e { PipelineEvent::Subtitle(s) => Some(s.clone()), _ => None }).collect() }
     fn any_event(events: &Arc<Mutex<Vec<PipelineEvent>>>, f: impl Fn(&PipelineEvent) -> bool) -> bool { events.lock().unwrap().iter().any(f) }
     fn session_id_of(h: &Harness) -> i64 { h.history.list_sessions().unwrap()[0].id }
@@ -1084,8 +1070,8 @@ mod tests {
         assert_eq!((queue.pop(), queue.pop(), queue.pop()), (Some(vec![2.0]), Some(vec![3.0]), None)); queue.push(vec![4.0]); queue.clear(); assert_eq!(queue.pop(), None);
         assert_eq!((context_line("hello", "你好"), asr_language("auto"), asr_language("en"), asr_language("zh-CN")), ("hello => 你好".to_string(), None, Some("en".into()), Some("zh".into())));
         assert_eq!((reconnect_backoff(1), reconnect_backoff(4), reconnect_backoff(10)), (Duration::from_millis(500), Duration::from_millis(3000), Duration::from_millis(3000)));
-        let extras = vec!["ja".to_string(), "fr".to_string()]; let plan = worker::plan_translation("zh-CN", Some("ja"), &extras);
-        assert_eq!((plan.primary.as_str(), plan.secondary.as_deref(), plan.extras, worker::plan_translation("zh-CN", Some("zh-cn"), &[]).secondary), ("zh-CN", Some("ja"), extras, None));
+        let plan = worker::plan_translation("zh-CN", Some("ja"));
+        assert_eq!((plan.primary.as_str(), plan.secondary.as_deref(), worker::plan_translation("zh-CN", Some("zh-cn")).secondary), ("zh-CN", Some("ja"), None));
         let prompt = worker::compose_asr_prompt(true, Some("上一句")).unwrap(); assert!(prompt.starts_with("以下是普通话的句子。上一句"));
         assert_eq!(worker::compose_asr_prompt(false, None), None);
         assert_eq!(worker::compose_asr_prompt(true, Some(&"a".repeat(700))).unwrap().chars().count(), 170);
@@ -1113,7 +1099,7 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn live_overrides_keep_global_privacy_and_survive_resume() {
-        use crate::domain::settings::TranslationProviderKind::{DeepL, Google};
+        use crate::domain::settings::TranslationProviderKind::DeepL;
         use crate::domain::subtitle::LiveSessionOptions;
         let sources: SourceFactory = Arc::new(|_| Ok(Box::new(SlowSource { stop: Arc::new(AtomicBool::new(false)) })));
         let h = harness_full(FakeAsr::new("unused", None), Arc::new(FakeTranslator::default()), sources, Arc::new(Mutex::new(Vec::new())));
@@ -1122,7 +1108,6 @@ mod tests {
         settings.history.keep_audio = true;
         settings.asr.provider = AsrProviderKind::Sherpa;
         settings.translation.provider = DeepL;
-        settings.translation.fallback_providers = vec![Google];
         settings.translation.llm.api_key = "secret-source-value".into();
         let options: LiveSessionOptions = serde_json::from_value(serde_json::json!({"translationEnabled":true,"targetLanguage":"ja","saveHistory":true})).unwrap();
         let started = h.service.start(&settings, false, Some(options)).await.unwrap();
@@ -1131,7 +1116,6 @@ mod tests {
         assert!(id < 0);
         assert_eq!(effective.asr_provider, AsrProviderKind::Sherpa);
         assert_eq!(effective.translation_provider, Some(DeepL));
-        assert_eq!(effective.fallback_providers, vec![Google]);
         assert_eq!(effective.target_language, "ja");
         assert!(!effective.save_history && !effective.keep_audio);
         assert_eq!(settings.translation.target_language, "zh-CN");
@@ -1179,8 +1163,6 @@ mod tests {
         let h = harness_full(FakeAsr::new("private utterance", Some("en")), translator, sources, Arc::new(Mutex::new(Vec::new())));
         let mut settings = test_settings();
         settings.history.keep_audio = true;
-        settings.translation.memory_enabled = true;
-        h.history.remember_translation("private utterance", "zh-CN", "stored preference").unwrap();
         let started = h.service.start(&settings, false, None).await.unwrap();
         let session = started.session_id.unwrap();
         settings.history.enabled = false;
@@ -1198,7 +1180,6 @@ mod tests {
         assert!(row.id < 0 && h.history.session_segments(session).unwrap().is_empty());
         let audio = hound::WavReader::open(h.audio_dir.join(format!("session-{session}.wav"))).unwrap();
         assert_eq!(audio.duration(), 0);
-        assert_eq!(h.history.list_translation_memory().unwrap().len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1209,7 +1190,7 @@ mod tests {
         let options = LiveSessionOptions { translation_enabled: Some(false), ..Default::default() };
         let started = h.service.start(&settings, false, Some(options)).await.unwrap();
         let effective = started.effective.unwrap();
-        assert!(effective.translation_provider.is_none() && effective.fallback_providers.is_empty());
+        assert!(effective.translation_provider.is_none());
         wait_idle(&h.service).await;
         let row = subtitles(&h.events).pop().unwrap();
         assert_eq!(row.original, "hello world");
@@ -1222,8 +1203,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn live_retry_updates_only_failed_rows_using_session_target() {
         let h = harness_with(FakeAsr::new("unused", None), Arc::new(FakeTranslator::default()), Vec::new());
-        let mut settings = test_settings();
-        settings.translation.memory_enabled = true;
+        let settings = test_settings();
         let options = LiveSessionOptions { target_language: Some("ja".into()), ..Default::default() };
         let started = h.service.start(&settings, false, Some(options.clone())).await.unwrap();
         let id = started.session_id.unwrap();
@@ -1241,7 +1221,6 @@ mod tests {
         let private = h.service.start(&settings, false, Some(LiveSessionOptions { save_history: Some(false), ..options })).await.unwrap();
         let private_id = private.session_id.unwrap();
         wait_idle(&h.service).await;
-        h.history.remember_translation("try again", "ja", "stored preference").unwrap();
         let mut row = rows.into_iter().next().unwrap();
         row.id = -1;
         row.translated = None;
@@ -1253,38 +1232,31 @@ mod tests {
         assert!(!h.audio_dir.exists());
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn bidirectional_same_language_and_extras() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn bidirectional_same_language() {
         let mut settings = test_settings(); settings.translation.bidirectional = true; settings.translation.secondary_target_language = "ja".into(); let translator = Arc::new(FakeTranslator::default());
         let h = harness_with(FakeAsr::new("hello world", Some("en")), translator.clone(), speech_chunks()); run_once(&h, &settings).await; let seg = h.history.session_segments(session_id_of(&h)).unwrap().remove(0);
         assert_eq!((seg.translated.as_deref(), seg.translated_secondary.as_deref()), (Some("zh-CN:hello world"), Some("ja:hello world"))); let mut targets = translator.targets(); targets.sort(); assert_eq!(targets, vec!["ja".to_string(), "zh-CN".to_string()]);
         let translator = Arc::new(FakeTranslator::default()); let h = harness_with(FakeAsr::new("hello world", Some("ja")), translator.clone(), speech_chunks()); run_once(&h, &settings).await;
         assert_eq!(h.history.session_segments(session_id_of(&h)).unwrap()[0].translated_secondary.as_deref(), Some("hello world")); assert_eq!(translator.targets(), vec!["zh-CN".to_string()]);
-        settings.translation.extra_target_languages = vec!["ja".into(), "fr".into()]; let h = harness_with(FakeAsr::new("hello world", Some("en")), Arc::new(FakeTranslator::default()), speech_chunks()); run_once(&h, &settings).await;
-        assert_eq!(h.history.session_segments(session_id_of(&h)).unwrap()[0].translated_extra, vec!["ja:hello world".to_string(), "fr:hello world".to_string()]);
-        let h = harness_with(FakeAsr::new("hello world", Some("en")), FakeTranslator::failing_targets(&["fr"]), speech_chunks()); run_once(&h, &settings).await; let seg = h.history.session_segments(session_id_of(&h)).unwrap().remove(0);
-        assert_eq!((seg.translated.as_deref(), seg.translated_extra.clone()), (Some("zh-CN:hello world"), vec!["ja:hello world".to_string(), String::new()])); assert!(!any_event(&h.events, |e| matches!(e, PipelineEvent::Error { phase, .. } if phase == "翻译")));
     }
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn failed_translation_and_memory() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn failed_translation_records_error() {
         let h = harness_with(FakeAsr::new("hello world", Some("en")), FakeTranslator::failing(), speech_chunks()); run_once(&h, &test_settings()).await; let session = session_id_of(&h);
         assert_eq!(h.history.session_segments(session).unwrap()[0].translated, None); assert_eq!(h.history.failed_segments(session).unwrap().len(), 1);
         assert!(any_event(&h.events, |e| matches!(e, PipelineEvent::Error { phase, message } if phase == "翻译" && message.contains("translate failed"))));
-        let translator = FakeTranslator::failing(); let h = harness_with(FakeAsr::new("hello world", Some("en")), translator.clone(), speech_chunks()); h.history.remember_translation("hello world", "zh-CN", "记忆译文").unwrap();
-        let mut settings = test_settings(); settings.translation.memory_enabled = true; run_once(&h, &settings).await; assert_eq!(h.history.session_segments(session_id_of(&h)).unwrap()[0].translated.as_deref(), Some("记忆译文"));
-        assert!(translator.calls.lock().unwrap().is_empty());
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn retranslate_only_failed_context_force_and_targets() {
         let translator = Arc::new(FakeTranslator::default()); let h = harness_with(FakeAsr::new("unused", None), translator.clone(), Vec::new()); let session = h.history.create_session("en", "zh-CN").unwrap();
         let failed = add_seg(&h, session, 1_000, "hello", None, false); let done = add_seg(&h, session, 2_000, "world", Some("世界"), false); let edited = add_seg(&h, session, 3_000, "edited", Some("手工译文"), false);
-        h.history.update_segment(edited, None, Some(Some("手工译文")), None, None).unwrap(); let settings = test_settings();
+        h.history.update_segment(edited, None, Some(Some("手工译文")), None).unwrap(); let settings = test_settings();
         assert_eq!(h.service.retranslate_session(session, true, &settings).await.unwrap(), 1); assert_eq!((h.history.segment(failed).unwrap().translated.as_deref(), h.history.segment(done).unwrap().translated.as_deref()), (Some("zh-CN:hello"), Some("世界")));
         assert!(any_event(&h.events, |e| matches!(e, PipelineEvent::RetranslateProgress { session_id, done: 0, total: 1 } if *session_id == session)) && any_event(&h.events, |e| matches!(e, PipelineEvent::RetranslateProgress { session_id, done: 1, total: 1 } if *session_id == session)));
         assert_eq!(h.service.retranslate_session(session, false, &settings).await.unwrap(), 2); assert_eq!(h.history.segment(edited).unwrap().translated.as_deref(), Some("手工译文")); let last = translator.calls.lock().unwrap().last().unwrap().clone();
         assert_eq!((last.text.as_str(), last.context.clone()), ("world", vec!["hello => zh-CN:hello".to_string()])); assert_eq!(h.service.retranslate_segments(session, None, false, true, &settings).await.unwrap(), 3); assert_eq!(h.history.segment(edited).unwrap().translated.as_deref(), Some("zh-CN:edited"));
         let session = h.history.create_session("en", "zh-CN").unwrap(); let segment_id = add_seg(&h, session, 1_000, "hello world", None, true);
-        let mut settings = test_settings(); settings.translation.bidirectional = true; settings.translation.secondary_target_language = "ja".into(); settings.translation.extra_target_languages = vec!["ja".into(), "ko".into()];
+        let mut settings = test_settings(); settings.translation.bidirectional = true; settings.translation.secondary_target_language = "ja".into();
         let before = translator.calls.lock().unwrap().len(); let updated = h.service.retranslate_segment(segment_id, &settings).await.unwrap();
-        assert_eq!((updated.translated.as_deref(), updated.target_lang.as_deref(), updated.translated_secondary.clone(), updated.translation_skipped), (Some("zh-CN:hello world"), Some("zh-CN"), Some("ja:hello world".to_string()), false)); assert_eq!(updated.translated_extra, vec!["ja:hello world".to_string(), "ko:hello world".to_string()]);
-        let mut targets: Vec<String> = translator.calls.lock().unwrap()[before..].iter().map(|r| r.target.clone()).collect(); targets.sort(); assert_eq!(targets, vec!["ja".to_string(), "ko".to_string(), "zh-CN".to_string()]);
+        assert_eq!((updated.translated.as_deref(), updated.target_lang.as_deref(), updated.translated_secondary.clone(), updated.translation_skipped), (Some("zh-CN:hello world"), Some("zh-CN"), Some("ja:hello world".to_string()), false));
+        let mut targets: Vec<String> = translator.calls.lock().unwrap()[before..].iter().map(|r| r.target.clone()).collect(); targets.sort(); assert_eq!(targets, vec!["ja".to_string(), "zh-CN".to_string()]);
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn translation_disabled_and_cancel_retranslate() {
         let translator = Arc::new(FakeTranslator::default()); let h = harness_with(FakeAsr::new("hello world", Some("en")), translator.clone(), speech_chunks()); let mut settings = test_settings(); settings.translation.enabled = false; run_once(&h, &settings).await;
@@ -1446,10 +1418,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn import_media_success_and_corrupt_cleanup() {
         let dir = tempfile::tempdir().unwrap(); let wav_path = dir.path().join("talk.wav"); let mut writer = hound::WavWriter::create(&wav_path, hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int }).unwrap();
         let samples: Vec<f32> = [silence(100), tone(400), silence(500), tone(300), silence(400)].concat(); for sample in &samples { writer.write_sample((sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).unwrap(); } writer.finalize().unwrap();
-        let h = harness_with(FakeAsr::new("hello world", Some("en")), Arc::new(FakeTranslator::default()), Vec::new()); let mut settings = test_settings(); settings.translation.extra_target_languages = vec!["ja".into()]; let session = h.history.create_session("auto", "zh-CN").unwrap();
+        let h = harness_with(FakeAsr::new("hello world", Some("en")), Arc::new(FakeTranslator::default()), Vec::new()); let settings = test_settings(); let session = h.history.create_session("auto", "zh-CN").unwrap();
         let progress: Arc<Mutex<Vec<crate::domain::stats::MediaProgressPayload>>> = Arc::new(Mutex::new(Vec::new())); let sink = progress.clone();
         let inserted = h.service.import_media("task-1".into(), session, wav_path, settings, Arc::new(AtomicBool::new(false)), Arc::new(move |p| sink.lock().unwrap().push(p))).await.unwrap(); let segments = h.history.session_segments(session).unwrap();
-        assert!(inserted >= 1 && segments[0].asr_ms > 0 && h.history.list_sessions().unwrap().into_iter().find(|s| s.id == session).unwrap().ended_at.is_some()); assert_eq!((segments[0].original.as_str(), segments[0].translated.as_deref(), segments[0].translated_extra.clone()), ("hello world", Some("zh-CN:hello world"), vec!["ja:hello world".to_string()]));
+        assert!(inserted >= 1 && segments[0].asr_ms > 0 && h.history.list_sessions().unwrap().into_iter().find(|s| s.id == session).unwrap().ended_at.is_some()); assert_eq!((segments[0].original.as_str(), segments[0].translated.as_deref()), ("hello world", Some("zh-CN:hello world")));
         { let events = progress.lock().unwrap(); assert!(events.iter().any(|e| e.stage == "decode") && events.iter().any(|e| e.stage == "done" && e.finished)); }
         let broken = dir.path().join("broken.mp3"); std::fs::write(&broken, b"not audio").unwrap(); let h = harness_with(FakeAsr::new("unused", Some("en")), Arc::new(FakeTranslator::default()), Vec::new()); let session = h.history.create_session("auto", "zh-CN").unwrap();
         let err = h.service.import_media("task-2".into(), session, broken, test_settings(), Arc::new(AtomicBool::new(false)), Arc::new(|_| {})).await.unwrap_err(); assert_eq!(err.code(), "media.decode_failed"); assert!(h.history.list_sessions().unwrap().iter().all(|s| s.id != session));
@@ -1548,7 +1520,7 @@ mod tests {
         let session = h.history.create_session("en", "zh-CN").unwrap();
         let other = h.history.create_session("en", "zh-CN").unwrap();
         let other_seg = add_seg(&h, other, 1_000, "other", None, false);
-        let empty_original = h.history.add_segment(session, NewSegment { ts_ms: 1_000, original: "   ", translated: None, translated_secondary: None, detected_lang: None, target_lang: None, duration_ms: 100, latency_ms: 0, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
+        let empty_original = h.history.add_segment(session, NewSegment { ts_ms: 1_000, original: "   ", translated: None, translated_secondary: None, detected_lang: None, target_lang: None, duration_ms: 100, latency_ms: 0, edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
         let normal = add_seg(&h, session, 2_000, "hello", None, false);
         let mut settings = test_settings();
         assert!(matches!(h.service.retranslate_segment(9999, &settings).await.unwrap_err(), AppError::NotFound(_)));

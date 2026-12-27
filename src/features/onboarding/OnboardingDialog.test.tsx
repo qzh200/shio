@@ -121,7 +121,7 @@ describe("OnboardingDialog", () => {
   it("discloses cloud audio and optional translation separately and limits the translation test to the selected provider", async () => {
     const initial = makeSettings({
       asr: { ...settings.asr, provider: "openai" },
-      translation: { ...settings.translation, fallbackProviders: ["llm"] },
+      translation: { ...settings.translation },
     });
     const user = await open({ test_translation: { text: "你好", detectedSource: "en", provider: "google", tokensIn: null, tokensOut: null } }, initial);
     await next(user);
@@ -133,7 +133,7 @@ describe("OnboardingDialog", () => {
     await user.click(translate);
     expect(await screen.findByText("翻译成功：你好")).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith("test_translation", expect.objectContaining({
-      text: "Hello, how are you?", settings: expect.objectContaining({ translation: expect.objectContaining({ provider: "google", fallbackProviders: [], cacheEnabled: false }) }),
+      text: "Hello, how are you?", settings: expect.objectContaining({ translation: expect.objectContaining({ provider: "google", cacheEnabled: false }) }),
     }));
     expect(invokeMock.mock.calls.some(([command]) => command === "test_audio_capture")).toBe(false);
     await tryAudio(user);

@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::{AsrProviderKind, AsrSettings, AudioSettings, ProxyMode, ProxySettings, TranslationProviderKind, TranslationSettings};
 use self::{
-    asr_openai::OpenAiAsr, asr_whisper::WhisperLocalAsr, resilience::{CachingTranslator, FallbackTranslator, RetryingTranslator},
+    asr_openai::OpenAiAsr, asr_whisper::WhisperLocalAsr, resilience::{CachingTranslator, RetryingTranslator},
     translate_custom::CustomTranslator, translate_deepl::DeepLTranslator, translate_google::GoogleTranslator, translate_llm::{LlmOptions, LlmTranslator},
 };
 #[derive(Clone, Debug, Default)]
@@ -118,16 +118,10 @@ fn build_translation_kind(kind: TranslationProviderKind, cfg: &TranslationSettin
 }
 pub fn build_translate_provider(cfg: &TranslationSettings, proxy: &ProxySettings, cache: &Arc<cache::TranslationCache>) -> AppResult<Arc<dyn TranslateProvider>> {
     let client = http_client(proxy)?;
-    let mut kinds = vec![cfg.provider];
-    for kind in &cfg.fallback_providers { if !kinds.contains(kind) { kinds.push(*kind); } }
-    let mut chain: Vec<Arc<dyn TranslateProvider>> = Vec::with_capacity(kinds.len());
-    for kind in kinds {
-        let base = build_translation_kind(kind, cfg, &client);
-        chain.push(Arc::new(RetryingTranslator::new(base, cfg.retry_max_attempts, cfg.retry_base_delay_ms)));
-    }
-    let primary_name = chain.first().map(|p| p.name()).unwrap_or("translate");
-    let mut provider: Arc<dyn TranslateProvider> = Arc::new(FallbackTranslator::new(chain));
-    if cfg.cache_enabled { provider = Arc::new(CachingTranslator::new(provider, cache.clone(), primary_name)); }
+    let base = build_translation_kind(cfg.provider, cfg, &client);
+    let provider_name = base.name();
+    let mut provider: Arc<dyn TranslateProvider> = Arc::new(RetryingTranslator::new(base, cfg.retry_max_attempts, cfg.retry_base_delay_ms));
+    if cfg.cache_enabled { provider = Arc::new(CachingTranslator::new(provider, cache.clone(), provider_name)); }
     Ok(provider)
 }
 pub(crate) fn coded_error(code: &str, message: impl Into<String>) -> AppError { AppError::coded(code, message) }
@@ -203,10 +197,8 @@ mod tests {
         let proxy = ProxySettings::default();
         for (kind, expected) in [(AsrProviderKind::WhisperLocal, "whisper_local"), (AsrProviderKind::OpenAi, "openai")] { assert_eq!(build_asr_provider(&AsrSettings { provider: kind, ..Default::default() }, &AudioSettings::default(), &proxy).unwrap().name(), expected); }
         let cache = Arc::new(cache::TranslationCache::new(8));
-        let kinds = [TranslationProviderKind::Google, TranslationProviderKind::DeepL, TranslationProviderKind::Llm, TranslationProviderKind::Custom];
-        for kind in kinds { assert_eq!(build_translate_provider(&TranslationSettings { provider: kind, ..Default::default() }, &proxy, &cache).unwrap().name(), "fallback"); }
-        let s = TranslationSettings { provider: TranslationProviderKind::Google, fallback_providers: vec![TranslationProviderKind::DeepL, TranslationProviderKind::Custom, TranslationProviderKind::Google], ..Default::default() };
-        assert_eq!(build_translate_provider(&s, &proxy, &cache).unwrap().name(), "fallback");
+        let kinds = [(TranslationProviderKind::Google, "google"), (TranslationProviderKind::DeepL, "deepl"), (TranslationProviderKind::Llm, "llm"), (TranslationProviderKind::Custom, "custom")];
+        for (kind, expected) in kinds { assert_eq!(build_translate_provider(&TranslationSettings { provider: kind, ..Default::default() }, &proxy, &cache).unwrap().name(), expected); }
         let home = dirs::home_dir().unwrap(); assert_eq!(expand_tilde("~"), home); assert_eq!(expand_tilde("~/.shio/models/ggml-large-v3-turbo-q5_0.bin"), home.join(".shio/models/ggml-large-v3-turbo-q5_0.bin"));
         assert_eq!(expand_tilde("Z:/models/ggml-base.bin"), PathBuf::from("Z:/models/ggml-base.bin")); assert_eq!(expand_tilde("relative/path"), PathBuf::from("relative/path"));
     }

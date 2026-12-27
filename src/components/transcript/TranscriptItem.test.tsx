@@ -7,7 +7,7 @@ import { TranscriptItem } from "./TranscriptItem";
 const baseSegment: SubtitleSegment = {
   id: 1, sessionId: 1, tsMs: 1_700_000_000_000, original: "hello", translated: "你好", translatedSecondary: null,
   detectedLang: "en", targetLang: "zh-CN", durationMs: 900, latencyMs: 200,
-  translatedExtra: [], edited: false, translationSkipped: false, asrMs: 0, translateMs: 0,
+  edited: false, translationSkipped: false, asrMs: 0, translateMs: 0,
 };
 
 function makeSegment(overrides: Partial<SubtitleSegment> = {}): SubtitleSegment {
@@ -58,11 +58,10 @@ describe("TranscriptItem", () => {
     expect(screen.queryByText("未翻译")).not.toBeInTheDocument();
   });
 
-  it("marks manually edited rows and renders secondary and extra translations", () => {
-    renderWithProviders(<TranscriptItem segment={makeSegment({ edited: true, translatedSecondary: "次译", translatedExtra: ["补充一", " "] })} />);
+  it("marks manually edited rows and renders secondary translations", () => {
+    renderWithProviders(<TranscriptItem segment={makeSegment({ edited: true, translatedSecondary: "次译" })} />);
     expect(screen.getByTestId("transcript-edited")).toHaveTextContent("已人工编辑");
     expect(screen.getByTestId("transcript-translated-secondary")).toHaveTextContent("次译");
-    expect(screen.getAllByTestId("transcript-translated-extra")).toHaveLength(1);
-    expect(screen.getByTestId("transcript-translated-extra")).toHaveTextContent("补充一");
+    expect(screen.queryByTestId("transcript-translated-extra")).not.toBeInTheDocument();
   });
 });

@@ -29,7 +29,7 @@ const ACTIVE_MSG = "会话进行中，请先停止后再删除";
 const CLEAR_MSG = "会话进行中，请先停止后再清空";
 
 function seg(id: number, overrides: Partial<SubtitleSegment> = {}): SubtitleSegment {
-  return { id, sessionId: 1, tsMs: Date.parse("2026-12-25T10:00:01+08:00") + (id - 11) * 4000, original: "hello", translated: "你好", translatedSecondary: null, detectedLang: "en", targetLang: "zh-CN", durationMs: 800, latencyMs: 320, translatedExtra: [], edited: false, translationSkipped: false, asrMs: 0, translateMs: 0, ...overrides };
+  return { id, sessionId: 1, tsMs: Date.parse("2026-12-25T10:00:01+08:00") + (id - 11) * 4000, original: "hello", translated: "你好", translatedSecondary: null, detectedLang: "en", targetLang: "zh-CN", durationMs: 800, latencyMs: 320, edited: false, translationSkipped: false, asrMs: 0, translateMs: 0, ...overrides };
 }
 const SEGMENTS: SubtitleSegment[] = [seg(11), seg(12, { original: "world", translated: null, latencyMs: 1800, durationMs: 700 })];
 const ONE: Record<string, unknown> = { list_sessions_page: { items: [SESSION], total: 1 }, session_segments: SEGMENTS };
@@ -502,9 +502,8 @@ describe("HistoryPage segments, editing, retranslation and audio", () => {
     await user.clear(within(dialog).getByLabelText("译文"));
     await user.type(within(dialog).getByLabelText("译文"), "新译文");
     await user.type(within(dialog).getByLabelText("次要译文（可选）"), "次译");
-    await user.type(within(dialog).getByLabelText("额外译文（每行一个）"), "a\n\n b ");
     await user.click(save);
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("update_segment", { segmentId: 11, original: "new original", translated: "新译文", translatedSecondary: "次译", translatedExtra: ["a", "b"] }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("update_segment", { segmentId: 11, original: "new original", translated: "新译文", translatedSecondary: "次译" }));
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("已保存字幕修改"));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });

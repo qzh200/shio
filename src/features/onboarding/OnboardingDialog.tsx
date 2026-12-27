@@ -140,7 +140,7 @@ export function OnboardingDialog({ settings }: OnboardingDialogProps) {
     try {
       const result = await testTranslation(TRANSLATION_SAMPLE, {
         ...current,
-        translation: { ...translation, enabled: true, fallbackProviders: [], cacheEnabled: false },
+        translation: { ...translation, enabled: true, cacheEnabled: false },
       });
       const text = result.text.trim();
       setTranslationFeedback(text

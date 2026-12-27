@@ -42,11 +42,10 @@ fn format_cue_time(ms: i64) -> String {
     format!("{:02}:{:02}:{:02},{:03}", total / 3_600_000, total / 60_000 % 60, total / 1000 % 60, total % 1000)
 }
 fn non_empty(text: Option<&str>) -> Option<&str> { text.map(str::trim).filter(|value| !value.is_empty()) }
-/// 主译文、次译文与额外目标语言译文（去空、去首尾空白）。
+/// 主译文与次译文（去空、去首尾空白）。
 fn translations(segment: &SubtitleSegment) -> Vec<&str> {
     [segment.translated.as_deref(), segment.translated_secondary.as_deref()]
         .into_iter()
-        .chain(segment.translated_extra.iter().map(|item| Some(item.as_str())))
         .filter_map(non_empty)
         .collect()
 }
@@ -109,7 +108,6 @@ fn format_markdown(session: &SessionSummary, segments: &[SubtitleSegment], varia
             ExportVariant::Bilingual => {
                 let mut details = vec![non_empty(segment.translated.as_deref()).unwrap_or("（未翻译）").to_string()];
                 details.extend(non_empty(segment.translated_secondary.as_deref()).map(str::to_string));
-                details.extend(segment.translated_extra.iter().filter_map(|extra| non_empty(Some(extra.as_str())).map(str::to_string)));
                 out.push_str(&format!("\n{head}\n{}\n", details.join("\n")));
             }
             ExportVariant::Translated => out.push_str(&format!("\n{head}\n{}\n", if lines.is_empty() { "（未翻译）".to_string() } else { lines.join("\n") })),
@@ -147,13 +145,11 @@ mod tests {
         let store = SqliteHistoryStore::open(&dir.path().join("shio.db"), None).unwrap();
         let session = store.create_session("en", "zh-CN").unwrap();
         let start = chrono::DateTime::parse_from_rfc3339(&store.list_sessions().unwrap()[0].started_at).unwrap().timestamp_millis();
-        let extra = vec!["こんにちは".to_string(), "안녕하세요".to_string()];
-        #[allow(clippy::too_many_arguments)]
-        fn seg<'a>(ts_ms: i64, original: &'a str, translated: Option<&'a str>, secondary: Option<&'a str>, duration_ms: u32, skipped: bool, extra: &'a [String]) -> NewSegment<'a> {
-            NewSegment { ts_ms, original, translated, translated_secondary: secondary, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms, latency_ms: 10, translated_extra: extra, edited: false, translation_skipped: skipped, asr_ms: 0, translate_ms: 0 }
+        fn seg<'a>(ts_ms: i64, original: &'a str, translated: Option<&'a str>, secondary: Option<&'a str>, duration_ms: u32, skipped: bool) -> NewSegment<'a> {
+            NewSegment { ts_ms, original, translated, translated_secondary: secondary, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms, latency_ms: 10, edited: false, translation_skipped: skipped, asr_ms: 0, translate_ms: 0 }
         }
-        store.add_segment(session, seg(start, "hello", Some("你好"), Some("bonjour"), 1_250, false, &extra)).unwrap();
-        store.add_segment(session, seg(start + 2_000, "world", None, None, 500, true, &[])).unwrap();
+        store.add_segment(session, seg(start, "hello", Some("你好"), Some("bonjour"), 1_250, false)).unwrap();
+        store.add_segment(session, seg(start + 2_000, "world", None, None, 500, true)).unwrap();
         (dir, store, session, start)
     }
     fn export(store: &SqliteHistoryStore, session: i64, format: ExportFormat, variant: ExportVariant) -> String { store.session_export(session, format, variant).unwrap() }
@@ -172,15 +168,15 @@ mod tests {
         for bad in ["vtt", "ass", "json", "docx", ""] { assert!(matches!(ExportFormat::parse(bad), Err(AppError::Validation(_)))); }
         let (_dir, store, session, _start) = store_with_session();
         let txt = export(&store, session, ExportFormat::Txt, ExportVariant::Bilingual);
-        assert!(txt.contains("hello\n你好\nbonjour\nこんにちは\n안녕하세요\n\n") && txt.contains("world\n") && !export(&store, session, ExportFormat::Txt, ExportVariant::Original).contains("你好"));
+        assert!(txt.contains("hello\n你好\nbonjour\n\n") && txt.contains("world\n") && !export(&store, session, ExportFormat::Txt, ExportVariant::Original).contains("你好"));
         let txt_translated = export(&store, session, ExportFormat::Txt, ExportVariant::Translated);
-        assert!(txt_translated.contains("你好 / bonjour / こんにちは / 안녕하세요") && !txt_translated.contains("world"));
+        assert!(txt_translated.contains("你好 / bonjour") && !txt_translated.contains("world"));
         let md = export(&store, session, ExportFormat::Markdown, ExportVariant::Bilingual);
-        assert!(md.contains("# 翻译记录") && md.contains("- 语言：en → zh-CN") && md.contains("你好\nbonjour\nこんにちは\n안녕하세요\n") && md.contains("（未翻译）"));
+        assert!(md.contains("# 翻译记录") && md.contains("- 语言：en → zh-CN") && md.contains("你好\nbonjour\n") && md.contains("（未翻译）"));
         let md_translated = export(&store, session, ExportFormat::Markdown, ExportVariant::Translated);
-        assert!(md_translated.contains("你好\nbonjour\nこんにちは\n안녕하세요") && md_translated.contains("（未翻译）") && !md_translated.contains("hello"));
+        assert!(md_translated.contains("你好\nbonjour") && md_translated.contains("（未翻译）") && !md_translated.contains("hello"));
         assert_eq!(export(&store, session, ExportFormat::Srt, ExportVariant::Original), "1\n00:00:00,000 --> 00:00:01,250\nhello\n\n2\n00:00:02,000 --> 00:00:02,500\nworld\n");
-        assert_eq!(export(&store, session, ExportFormat::Srt, ExportVariant::Bilingual), "1\n00:00:00,000 --> 00:00:01,250\nhello\n你好\nbonjour\nこんにちは\n안녕하세요\n\n2\n00:00:02,000 --> 00:00:02,500\nworld\n");
-        assert_eq!(export(&store, session, ExportFormat::Srt, ExportVariant::Translated), "1\n00:00:00,000 --> 00:00:01,250\n你好\nbonjour\nこんにちは\n안녕하세요\n");
+        assert_eq!(export(&store, session, ExportFormat::Srt, ExportVariant::Bilingual), "1\n00:00:00,000 --> 00:00:01,250\nhello\n你好\nbonjour\n\n2\n00:00:02,000 --> 00:00:02,500\nworld\n");
+        assert_eq!(export(&store, session, ExportFormat::Srt, ExportVariant::Translated), "1\n00:00:00,000 --> 00:00:01,250\n你好\nbonjour\n");
     }
 }

@@ -36,14 +36,13 @@ export function ExportDialogEx({ open, onClose, scope, onScopeChange, canExportS
 }
 
 export function EditSegmentDialog({ segment, pending, onClose, onSave }: { segment: SubtitleSegment; pending: boolean; onClose: () => void; onSave: (patch: SegmentEditPatch) => void }) {
-  const { t } = useI18n(), [original, setOriginal] = useState(segment.original), [translated, setTranslated] = useState(segment.translated ?? ""), [secondary, setSecondary] = useState(segment.translatedSecondary ?? ""), [extras, setExtras] = useState(segment.translatedExtra.join("\n"));
-  useEffect(() => { setOriginal(segment.original); setTranslated(segment.translated ?? ""); setSecondary(segment.translatedSecondary ?? ""); setExtras(segment.translatedExtra.join("\n")); }, [segment]);
-  const handleSave = () => onSave({ original: original.trim(), translated: translated.trim(), translatedSecondary: secondary.trim(), translatedExtra: extras.split("\n").map((line) => line.trim()).filter((line) => line.length > 0) });
+  const { t } = useI18n(), [original, setOriginal] = useState(segment.original), [translated, setTranslated] = useState(segment.translated ?? ""), [secondary, setSecondary] = useState(segment.translatedSecondary ?? "");
+  useEffect(() => { setOriginal(segment.original); setTranslated(segment.translated ?? ""); setSecondary(segment.translatedSecondary ?? ""); }, [segment]);
+  const handleSave = () => onSave({ original: original.trim(), translated: translated.trim(), translatedSecondary: secondary.trim() });
   return (
     <DialogShell onClose={onClose} title={t("编辑字幕")} description={t("手工修改后该段会被标记为人工编辑，批量重译默认跳过，可勾选强制覆盖。")} pending={pending} confirmLabel={t("保存修改")} confirmIcon={<Check aria-hidden="true" />} confirmDisabled={original.trim().length === 0} onConfirm={handleSave}>
       <div className="flex flex-col gap-3">
-        {([["edit-original", "原文", original, setOriginal], ["edit-translated", "译文", translated, setTranslated], ["edit-secondary", "次要译文（可选）", secondary, setSecondary], ["edit-extras", "额外译文（每行一个）", extras, setExtras]] as const).map(([id, label, value, setter]) => <div key={id} className="flex flex-col gap-1.5"><Label htmlFor={id}>{t(label)}</Label><textarea id={id} value={value} disabled={pending} onChange={(event) => setter(event.target.value)} className={TEXTAREA} /></div>)}
-        <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("保存译文后会自动记住该译法，后续相同原文优先复用（可在翻译服务设置中管理译文偏好记忆）。")}</p>
+        {([["edit-original", "原文", original, setOriginal], ["edit-translated", "译文", translated, setTranslated], ["edit-secondary", "次要译文（可选）", secondary, setSecondary]] as const).map(([id, label, value, setter]) => <div key={id} className="flex flex-col gap-1.5"><Label htmlFor={id}>{t(label)}</Label><textarea id={id} value={value} disabled={pending} onChange={(event) => setter(event.target.value)} className={TEXTAREA} /></div>)}
       </div>
     </DialogShell>
   );

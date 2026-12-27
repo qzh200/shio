@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { applySettingsPatch, makeSettings } from "@/test/fixtures";
 import { handleInvoke } from "@/test/tauri";
 import { createTestQueryClient, renderWithProviders } from "@/test/render";
-import type { Settings, SettingsPatch, TranslationMemoryEntry, TranslationTestOutput } from "@/types";
+import type { Settings, SettingsPatch, TranslationTestOutput } from "@/types";
 import { TranslationSection } from "./TranslationSection";
 
 const invokeMock = vi.hoisted(() => vi.fn());
@@ -28,9 +28,6 @@ function setupInvoke(settings: Settings, overrides: Record<string, unknown> = {}
     get_settings: settings,
     secret_status: SECRET_STATUS,
     patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(settings, args?.patch),
-    list_translation_memory: [],
-    delete_translation_memory: 1,
-    clear_translation_memory: 0,
     test_translation: TEST_OUTPUT,
     clear_translation_cache: 0,
     ...overrides,
@@ -86,8 +83,6 @@ async function expandAdvanced(user: UserEvent) {
   expect(toggle).toHaveAttribute("aria-expanded", "true");
 }
 
-const MEMORY_ENTRY: TranslationMemoryEntry = { id: 7, source: "hello", targetLang: "zh-CN", translated: "你好", updatedAt: "2026-01-02T03:04:05.000Z" };
-
 beforeEach(() => {
   invokeMock.mockReset();
   bus.reset();
@@ -123,54 +118,56 @@ describe("TranslationSection main controls", () => {
 
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("group", { name: "备用翻译服务" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "备用翻译服务" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "额外目标语言" })).not.toBeInTheDocument();
+    expect(screen.queryByText("译文偏好记忆")).not.toBeInTheDocument();
     expect(screen.getByRole("spinbutton", { name: "最大重试次数" })).toBeInTheDocument();
     expect(screen.queryByText("说话人语言映射")).not.toBeInTheDocument();
     expect(screen.queryByText("自托管 LibreTranslate")).not.toBeInTheDocument();
     expect(screen.queryByRole("spinbutton", { name: "Web 悬浮窗端口" })).not.toBeInTheDocument();
   });
 
-  it("changes provider, resets the test result, and filters the new provider from fallback providers", async () => {
+  it("changes provider and resets the test result", async () => {
     const user = userEvent.setup();
-    renderSection(translationSettings({ provider: "google", fallbackProviders: ["deepl", "custom"] }));
+    renderSection(translationSettings({ provider: "google" }));
     await user.click(screen.getByRole("button", { name: "测试翻译" }));
     expect(await screen.findByText("你好世界")).toBeInTheDocument();
     await chooseOption(user, "翻译服务", "DeepL");
-    await waitFor(() => expect(patchCalls()).toContainEqual({ provider: "deepl", fallbackProviders: ["custom"] }));
+    await waitFor(() => expect(patchCalls()).toContainEqual({ provider: "deepl" }));
     expect(screen.queryByText("你好世界")).not.toBeInTheDocument();
   });
 
   it("changes source, target, and secondary languages including unknown values and bidirectional fallback", async () => {
     const user = userEvent.setup();
     const first = renderSection(translationSettings({
-      sourceLanguage: "xx", targetLanguage: "zh-CN", secondaryTargetLanguage: "en", bidirectional: false, extraTargetLanguages: ["ja", "fr", "en"],
+      sourceLanguage: "xx", targetLanguage: "zh-CN", secondaryTargetLanguage: "en", bidirectional: false,
     }));
     await user.click(screen.getByRole("combobox", { name: "源语言" }));
     expect(await screen.findByRole("option", { name: "xx" })).toBeInTheDocument();
     await user.click(screen.getByRole("option", { name: "English" }));
     await waitFor(() => expect(patchCalls()).toContainEqual({ sourceLanguage: "en" }));
     await chooseOption(user, "目标语言", "日本語");
-    await waitFor(() => expect(patchCalls()).toContainEqual({ targetLanguage: "ja", extraTargetLanguages: ["fr"] }));
+    await waitFor(() => expect(patchCalls()).toContainEqual({ targetLanguage: "ja" }));
     first.unmount();
 
     const second = renderSection(translationSettings({
-      targetLanguage: "zh-CN", secondaryTargetLanguage: "en", bidirectional: true, extraTargetLanguages: ["en", "zh-CN", "ja"],
+      targetLanguage: "zh-CN", secondaryTargetLanguage: "en", bidirectional: true,
     }));
     await chooseOption(user, "目标语言", "English");
     await waitFor(() => expect(patchCalls()).toContainEqual({
-      targetLanguage: "en", secondaryTargetLanguage: "zh-CN", extraTargetLanguages: ["ja"],
+      targetLanguage: "en", secondaryTargetLanguage: "zh-CN",
     }));
     second.unmount();
 
     renderSection(translationSettings({
-      targetLanguage: "zh-CN", secondaryTargetLanguage: "xx", bidirectional: true, extraTargetLanguages: ["fr", "de"],
+      targetLanguage: "zh-CN", secondaryTargetLanguage: "xx", bidirectional: true,
     }));
     await expandAdvanced(user);
     await user.click(screen.getByRole("combobox", { name: "次要目标语言" }));
     expect(await screen.findByRole("option", { name: "xx" })).toBeInTheDocument();
     await user.click(screen.getByRole("option", { name: "日本語" }));
     await waitFor(() => expect(patchCalls()).toContainEqual({
-      secondaryTargetLanguage: "ja", extraTargetLanguages: ["fr", "de"],
+      secondaryTargetLanguage: "ja",
     }));
   });
 
@@ -190,17 +187,14 @@ describe("TranslationSection main controls", () => {
   it("shows a disabled notice and disables dependent controls when translation is off", async () => {
     const user = userEvent.setup();
     const first = renderSection(translationSettings({
-      enabled: false, fallbackProviders: [],
+      enabled: false,
     }));
     expect(screen.getByRole("status")).toHaveTextContent("翻译已关闭：字幕只显示原文，重试与缓存设置不会生效。");
     await expandAdvanced(user);
     expect(screen.getByRole("button", { name: "清空翻译缓存" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "清空记忆" })).toBeDisabled();
     expect(screen.getByRole("switch", { name: "启用翻译缓存" })).toBeDisabled();
     expect(screen.getByRole("spinbutton", { name: "最大重试次数" })).toBeDisabled();
     expect(screen.getByRole("switch", { name: "双向翻译" })).toBeDisabled();
-    expect(within(screen.getByRole("group", { name: "备用翻译服务" })).getAllByRole("button")[0]).toBeDisabled();
-    expect(within(screen.getByRole("group", { name: "额外目标语言" })).getAllByRole("button")[0]).toBeDisabled();
     first.unmount();
 
     renderSection(translationSettings({ enabled: true, cacheEnabled: false }));
@@ -283,19 +277,19 @@ describe("TranslationSection main controls", () => {
 });
 
 describe("TranslationSection advanced options", () => {
-  it("handles bidirectional toggles with secondary language fallback and sanitizes extra languages", async () => {
+  it("handles bidirectional toggles with secondary language fallback", async () => {
     const user = userEvent.setup();
     const first = renderSection(translationSettings({
-      targetLanguage: "zh-CN", secondaryTargetLanguage: "zh-CN", bidirectional: false, extraTargetLanguages: ["zh-CN", "ja"],
+      targetLanguage: "zh-CN", secondaryTargetLanguage: "zh-CN", bidirectional: false,
     }));
     await expandAdvanced(user);
     await user.click(screen.getByRole("switch", { name: "双向翻译" }));
     await waitFor(() => expect(patchCalls()).toContainEqual({
-      bidirectional: true, secondaryTargetLanguage: "zh-TW", extraTargetLanguages: ["ja"],
+      bidirectional: true, secondaryTargetLanguage: "zh-TW",
     }));
     first.unmount();
 
-    const second = renderSection(translationSettings({ targetLanguage: "zh-CN", secondaryTargetLanguage: "en", bidirectional: false, extraTargetLanguages: ["en", "ja"] }));
+    const second = renderSection(translationSettings({ targetLanguage: "zh-CN", secondaryTargetLanguage: "en", bidirectional: false }));
     await expandAdvanced(user);
     await user.click(screen.getByRole("switch", { name: "双向翻译" }));
     await waitFor(() => expect(patchCalls()).toContainEqual({ bidirectional: true }));
@@ -307,43 +301,9 @@ describe("TranslationSection advanced options", () => {
     await waitFor(() => expect(patchCalls()).toContainEqual({ bidirectional: false }));
   });
 
-  it("toggles extra target languages in canonical order and shows the selected summary", async () => {
-    const user = userEvent.setup();
-    const first = renderSection(translationSettings({ targetLanguage: "zh-CN", secondaryTargetLanguage: "en", extraTargetLanguages: ["ja"] }));
-    await expandAdvanced(user);
-    const group = screen.getByRole("group", { name: "额外目标语言" });
-    expect(within(group).queryByRole("button", { name: "简体中文" })).not.toBeInTheDocument();
-    expect(within(group).queryByRole("button", { name: "English" })).not.toBeInTheDocument();
-    expect(within(group).getByRole("button", { name: "日本語" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("已选择：日本語")).toBeInTheDocument();
-    await user.click(within(group).getByRole("button", { name: "Français" }));
-    await waitFor(() => expect(patchCalls()).toContainEqual({ extraTargetLanguages: ["ja", "fr"] }));
-    await user.click(within(group).getByRole("button", { name: "日本語" }));
-    await waitFor(() => expect(patchCalls()).toContainEqual({ extraTargetLanguages: [] }));
-    first.unmount();
-
-    renderSection(translationSettings({ targetLanguage: "zh-CN", secondaryTargetLanguage: "en", extraTargetLanguages: [] }));
-    await expandAdvanced(user);
-    expect(screen.queryByText(/已选择：/)).not.toBeInTheDocument();
-  });
-
-  it("toggles fallback providers excluding the current provider and orders them canonically", async () => {
-    const user = userEvent.setup();
-    renderSection(translationSettings({ provider: "google", fallbackProviders: ["google", "custom"] }));
-    await expandAdvanced(user);
-    const group = screen.getByRole("group", { name: "备用翻译服务" });
-    expect(within(group).queryByRole("button", { name: "Google 翻译" })).not.toBeInTheDocument();
-    expect(within(group).getByRole("button", { name: "自定义 HTTP" })).toHaveAttribute("aria-pressed", "true");
-    expect(within(group).getAllByRole("button")).toHaveLength(3);
-    await user.click(within(group).getByRole("button", { name: "DeepL" }));
-    await waitFor(() => expect(patchCalls()).toContainEqual({ fallbackProviders: ["deepl", "custom"] }));
-    await user.click(within(group).getByRole("button", { name: "自定义 HTTP" }));
-    await waitFor(() => expect(patchCalls()).toContainEqual({ fallbackProviders: ["google"] }));
-  });
-
   it("commits retry sliders and translation switches", async () => {
     const user = userEvent.setup();
-    renderSection(translationSettings({ retryMaxAttempts: 3, retryBaseDelayMs: 500, cacheEnabled: true, speculativeTranslation: true, memoryEnabled: true }));
+    renderSection(translationSettings({ retryMaxAttempts: 3, retryBaseDelayMs: 500, cacheEnabled: true, speculativeTranslation: true }));
     await expandAdvanced(user);
     typeAndBlur(screen.getByRole("spinbutton", { name: "最大重试次数" }), "5");
     await waitFor(() => expect(patchCalls()).toContainEqual({ retryMaxAttempts: 5 }));
@@ -353,8 +313,6 @@ describe("TranslationSection advanced options", () => {
     await waitFor(() => expect(patchCalls()).toContainEqual({ cacheEnabled: false }));
     await user.click(screen.getByRole("switch", { name: "推测翻译" }));
     await waitFor(() => expect(patchCalls()).toContainEqual({ speculativeTranslation: false }));
-    await user.click(screen.getByRole("switch", { name: "启用译文偏好记忆" }));
-    await waitFor(() => expect(patchCalls()).toContainEqual({ memoryEnabled: false }));
   });
 
   it("renders LLM advanced fields only for the llm provider", async () => {
@@ -397,111 +355,4 @@ describe("TranslationSection advanced options", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
-  it("loads translation memory with loading, empty, error retry, formatted dates, and the visible limit", async () => {
-    const user = userEvent.setup();
-    const pending = deferred<TranslationMemoryEntry[]>();
-    const first = renderSection(makeSettings(), { list_translation_memory: () => pending.promise });
-    await expandAdvanced(user);
-    expect(await screen.findByText("正在加载译文记忆…")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "清空记忆" })).toBeDisabled();
-    await act(async () => { pending.resolve([]); });
-    expect(await screen.findByText("还没有译文偏好记忆。人工编辑译文后会记录在这里。")).toBeInTheDocument();
-    first.unmount();
-
-    let attempts = 0;
-    const retry = deferred<TranslationMemoryEntry[]>();
-    const second = renderSection(makeSettings(), {
-      list_translation_memory: () => {
-        attempts += 1;
-        if (attempts === 1) throw new Error("db locked");
-        return retry.promise;
-      },
-    });
-    await expandAdvanced(user);
-    expect(await screen.findByText("加载译文记忆失败：db locked")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "重试" }));
-    await act(async () => { retry.resolve([MEMORY_ENTRY, { id: 8, source: "raw", targetLang: "xx", translated: "?", updatedAt: "bad-date" }]); });
-    expect(await screen.findByText("hello")).toBeInTheDocument();
-    expect(attempts).toBe(2);
-    expect(screen.getByText("共 2 条")).toBeInTheDocument();
-    expect(screen.getByText(new Date(MEMORY_ENTRY.updatedAt).toLocaleString())).toBeInTheDocument();
-    expect(screen.getByText("bad-date")).toBeInTheDocument();
-    const memoryList = screen.getByRole("list", { name: "译文偏好记忆" });
-    expect(within(memoryList).getByText("简体中文")).toBeInTheDocument();
-    expect(within(memoryList).getByText("xx")).toBeInTheDocument();
-    second.unmount();
-
-    const many: TranslationMemoryEntry[] = Array.from({ length: 51 }, (_, index) => ({
-      id: index + 1, source: `source-${index + 1}`, targetLang: "en", translated: `t-${index + 1}`, updatedAt: "2026-01-01T00:00:00Z",
-    }));
-    renderSection(makeSettings(), { list_translation_memory: many });
-    await expandAdvanced(user);
-    expect(await screen.findByText("共 51 条，仅显示前 50 条")).toBeInTheDocument();
-    const list = screen.getByRole("list", { name: "译文偏好记忆" });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(50);
-    expect(within(list).getByText("source-50")).toBeInTheDocument();
-    expect(within(list).queryByText("source-51")).not.toBeInTheDocument();
-  });
-
-  it("deletes translation memory entries with pending state and handles errors", async () => {
-    const user = userEvent.setup();
-    const pending = deferred<void>();
-    const remove = vi.fn(() => pending.promise);
-    const first = renderSection(makeSettings(), {
-      list_translation_memory: [MEMORY_ENTRY, { ...MEMORY_ENTRY, id: 8, source: "other" }],
-      delete_translation_memory: remove,
-    });
-    await expandAdvanced(user);
-    const buttons = await screen.findAllByRole("button", { name: "删除译文记忆" });
-    await user.click(buttons[0]);
-    await waitFor(() => expect(buttons[0]).toBeDisabled());
-    await user.click(buttons[1]);
-    expect(remove).toHaveBeenCalledTimes(1);
-    expect(remove).toHaveBeenCalledWith({ id: 7 });
-    await act(async () => { pending.resolve(); });
-    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("已删除译文记忆"));
-    first.unmount();
-
-    renderSection(makeSettings(), {
-      list_translation_memory: [MEMORY_ENTRY],
-      delete_translation_memory: () => { throw new Error("nope"); },
-    });
-    await expandAdvanced(user);
-    const failing = await screen.findByRole("button", { name: "删除译文记忆" });
-    await user.click(failing);
-    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith("删除译文记忆失败：nope"));
-    await waitFor(() => expect(failing).not.toBeDisabled());
-  });
-
-  it("clears translation memory with confirmation, cancel, and error", async () => {
-    const user = userEvent.setup();
-    const clear = vi.fn(() => 5);
-    const first = renderSection(makeSettings(), { list_translation_memory: [MEMORY_ENTRY], clear_translation_memory: clear });
-    await expandAdvanced(user);
-    await screen.findByText("hello");
-    await user.click(screen.getByRole("button", { name: "清空记忆" }));
-    let dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveTextContent("确定清空全部 1 条译文偏好记忆吗？此操作无法撤销。");
-    await user.click(within(dialog).getByRole("button", { name: "取消" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(clear).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "清空记忆" }));
-    dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "确认清空" }));
-    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("已清空 5 条译文记忆"));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    first.unmount();
-
-    renderSection(makeSettings(), {
-      list_translation_memory: [MEMORY_ENTRY],
-      clear_translation_memory: () => { throw new Error("mem boom"); },
-    });
-    await expandAdvanced(user);
-    await screen.findByText("hello");
-    await user.click(screen.getByRole("button", { name: "清空记忆" }));
-    dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "确认清空" }));
-    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith("清空译文记忆失败：mem boom"));
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
-  });
 });

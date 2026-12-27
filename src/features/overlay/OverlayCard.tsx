@@ -144,7 +144,6 @@ export function OverlayCard({
                       <>
                         <p className={cn("overlay-text m-0 whitespace-pre-wrap break-words tracking-[-0.01em]", isLatest && settings.highlightCurrent ? "font-semibold" : "font-medium")} style={textEffectStyle("1em")} dir={textDirection(segment.targetLang, settings.autoDirection)}>{segment.translated!}</p>
                         {segment.translatedSecondary ? <p data-testid="overlay-secondary" className="overlay-text m-0 whitespace-pre-wrap break-words font-normal tracking-[-0.01em]" style={textEffectStyle("0.86em")} dir="auto">{segment.translatedSecondary}</p> : null}
-                        {segment.translatedExtra.map((text, extraIndex) => <p key={extraIndex} data-testid="overlay-extra" className="overlay-text m-0 whitespace-pre-wrap break-words font-normal tracking-[-0.01em]" style={textEffectStyle("0.78em")} dir="auto">{text}</p>)}
                       </>
                     ) : failed ? <div className="flex items-center gap-1.5"><Badge variant="destructive" className="gap-1 px-2 py-0.5 text-[11px]"><TriangleAlert className="h-3 w-3" aria-hidden="true" />{t("翻译失败")}</Badge></div> : null;
                     const originalBlock = showOriginalLine ? <p className={cn(originalCls, !settings.showTranslation && "font-medium text-ink", !settings.showTranslation && isLatest && settings.highlightCurrent && "font-semibold")} style={textEffectStyle(settings.showTranslation ? "0.78em" : "1em")} dir={textDirection(segment.detectedLang, settings.autoDirection)}>{segment.original}</p> : null;

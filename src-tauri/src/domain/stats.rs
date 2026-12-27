@@ -15,6 +15,4 @@ pub struct MediaImportTask { pub task_id: String, pub session_id: i64, pub file_
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase")]
 pub struct MediaProgressPayload { pub task_id: String, pub stage: String, pub done: u32, pub total: u32, pub finished: bool }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)]
-pub struct TranslationMemoryEntry { pub id: i64, pub source: String, pub target_lang: String, pub translated: String, pub updated_at: String }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)]
 pub struct AudioCaptureTestResult { pub text: String, pub detected_language: Option<String>, pub rms: f32, pub peak: f32, pub threshold: f32, pub voiced_ms: u32, pub duration_ms: u32 }

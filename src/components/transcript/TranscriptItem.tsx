@@ -30,8 +30,7 @@ export function TranscriptItem({ segment, highlight = false, onCopy, onRetry, re
   const { t } = useI18n();
   const skipped = segment.translated === null && segment.translationSkipped, failed = segment.translated === null && !skipped;
   const showSkippedBadge = skipped && !hideSkippedBadge;
-  const extraTranslations = segment.translatedExtra.filter((text) => text.trim().length > 0);
-  const hasMeta = failed || showSkippedBadge || segment.edited || extraTranslations.length > 0;
+  const hasMeta = failed || showSkippedBadge || segment.edited;
   const slowLatency = segment.latencyMs > 1500;
   const slowSeconds = `${(segment.latencyMs / 1000).toFixed(1)} s`;
   const slowLatencyLabel = t("识别延迟较高，耗时 {seconds}", { seconds: slowSeconds });
@@ -52,7 +51,6 @@ export function TranscriptItem({ segment, highlight = false, onCopy, onRetry, re
         </div> : null}
         {skipped || failed ? null : <p className="text-[15px] font-medium leading-relaxed tracking-[-0.01em] text-ink"><Highlighted text={segment.translated ?? ""} query={highlightQuery} /></p>}
         {!failed && segment.translatedSecondary ? <p data-testid="transcript-translated-secondary" className="text-[13px] leading-relaxed text-ink-muted"><Highlighted text={segment.translatedSecondary} query={highlightQuery} /></p> : null}
-        {!failed ? extraTranslations.map((text, index) => <p key={index} data-testid="transcript-translated-extra" className="text-[13px] leading-relaxed text-ink-muted"><Highlighted text={text} query={highlightQuery} /></p>) : null}
         <p className={cn("leading-relaxed", skipped ? "text-[15px] font-medium tracking-[-0.01em] text-ink" : failed ? "text-[12.5px] text-ink/80" : "text-[12.5px] text-ink-muted")}><Highlighted text={segment.original} query={highlightQuery} /></p>
       </div>
     </div>

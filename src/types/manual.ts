@@ -13,9 +13,9 @@ export interface SettingsPatch {
   asr?: { provider?: AsrProviderKind; openai?: Partial<OpenAiAsrConfig>; local?: Partial<LocalWhisperConfig>; sherpa?: Partial<SherpaConfig> };
   translation?: {
     provider?: TranslationProviderKind; sourceLanguage?: string; targetLanguage?: string;
-    deepl?: Partial<DeepLConfig>; llm?: Partial<LlmConfig>; custom?: Partial<CustomConfig>; fallbackProviders?: TranslationProviderKind[];
+    deepl?: Partial<DeepLConfig>; llm?: Partial<LlmConfig>; custom?: Partial<CustomConfig>;
     retryMaxAttempts?: number; retryBaseDelayMs?: number; cacheEnabled?: boolean; bidirectional?: boolean;
-    secondaryTargetLanguage?: string; enabled?: boolean; extraTargetLanguages?: string[]; speculativeTranslation?: boolean; memoryEnabled?: boolean;
+    secondaryTargetLanguage?: string; enabled?: boolean; speculativeTranslation?: boolean;
   };
   proxy?: Partial<ProxySettings>;
   overlay?: Partial<OverlaySettings>;

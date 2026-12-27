@@ -321,7 +321,7 @@ mod tests {
     fn download_guard_and_data_stats() { let dir = tempfile::tempdir().unwrap(); let state = AppState::initialize(dir.path().to_path_buf(), std::sync::Arc::new(|_| {})).unwrap(); let guard = try_acquire_download(&state, X_ASR_MODEL_ID).unwrap();
         assert!(matches!(try_acquire_download(&state, X_ASR_MODEL_ID), Err(AppError::Validation(message)) if message == "该模型正在下载中")); drop(try_acquire_download(&state, "large-v3-turbo").unwrap()); drop(guard); try_acquire_download(&state, X_ASR_MODEL_ID).unwrap();
         let db = dir.path().join("shio.db"); let history = SqliteHistoryStore::open(&db, None).unwrap(); let session = history.create_session("en", "zh-CN").unwrap();
-        history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 1, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
+        history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 1, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
         let stats = compute_data_stats(&db, &history).unwrap(); assert_eq!((stats.session_count, stats.segment_count, stats.db_size_bytes > 0), (1, 1, true));
     }
 

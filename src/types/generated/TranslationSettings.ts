@@ -5,3 +5,4 @@ import type { LlmConfig } from "./LlmConfig";
 import type { TranslationProviderKind } from "./TranslationProviderKind";
 
 export type TranslationSettings = { provider: TranslationProviderKind, sourceLanguage: string, targetLanguage: string, deepl: DeepLConfig, llm: LlmConfig, fallbackProviders: Array<TranslationProviderKind>, retryMaxAttempts: number, retryBaseDelayMs: number, cacheEnabled: boolean, bidirectional: boolean, secondaryTargetLanguage: string, enabled: boolean, extraTargetLanguages: Array<string>, speculativeTranslation: boolean, memoryEnabled: boolean, custom: CustomConfig, };
+export type TranslationSettings = { provider: TranslationProviderKind, sourceLanguage: string, targetLanguage: string, deepl: DeepLConfig, llm: LlmConfig, retryMaxAttempts: number, retryBaseDelayMs: number, cacheEnabled: boolean, bidirectional: boolean, secondaryTargetLanguage: string, enabled: boolean, speculativeTranslation: boolean, custom: CustomConfig, };

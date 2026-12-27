@@ -3,7 +3,7 @@ use super::filter::filter_transcript;
 use super::{asr_language, context_line, EventSink, PipelineEvent};
 use crate::audio::{pcm::{encode_wav_16k_mono, TARGET_SAMPLE_RATE}, segmenter::SegmenterConfig, RawAudioSink};
 use crate::domain::{error::{AppError, AppResult}, language::iso639_1, subtitle::{InterimSubtitle, NewSegment, PipelinePhase, PipelineState, SubtitleSegment}};
-use crate::providers::{AsrInput, AsrProvider, StreamingRecognizer, TranslateOutput, TranslateProvider, TranslateRequest};
+use crate::providers::{AsrInput, AsrProvider, StreamingRecognizer, TranslateProvider, TranslateRequest};
 use crate::storage::history_store::SqliteHistoryStore;
 use chrono::Utc;
 use std::collections::VecDeque;
@@ -23,12 +23,10 @@ pub(crate) struct LiveTranslation {
     pub provider: Option<Arc<dyn TranslateProvider>>,
     pub target: String,
     pub secondary: Option<String>,
-    pub extras: Vec<String>,
-    pub memory_enabled: bool,
     pub speculative: bool,
 }
 impl LiveTranslation {
-    pub fn plan(&self) -> TranslationPlan { plan_translation(&self.target, self.secondary.as_deref(), &self.extras) }
+    pub fn plan(&self) -> TranslationPlan { plan_translation(&self.target, self.secondary.as_deref()) }
 }
 pub(crate) struct WorkerConfig {
     pub asr: Arc<dyn AsrProvider>, pub streaming: Option<Arc<dyn StreamingRecognizer>>, pub history: Arc<SqliteHistoryStore>,
@@ -178,51 +176,36 @@ pub(crate) async fn recognize_segment(samples: Vec<f32>, ctx: &WorkerContext, in
     if ctx.is_cancelled() { return None; }
     Some(RecognizedSegment { interim_id, ts_ms, text, detected_lang, duration_ms, samples, started, asr_ms, endpoint_wait_ms: 0 })
 }
-/// 一次翻译计划：主目标 + 去重后的次目标 + 按设置顺序排列的额外目标。
-pub(crate) struct TranslationPlan { pub primary: String, pub secondary: Option<String>, pub extras: Vec<String> }
-pub(crate) struct TranslationOutcome { pub primary: AppResult<String>, pub secondary: Option<AppResult<String>>, pub extras: Vec<AppResult<String>>, pub translate_ms: u32 }
-/// 统一映射翻译结果：次要目标失败回退旧值（若允许保留），额外目标失败留空并回调记录错误。
-pub(crate) struct MappedOutcome { pub primary: AppResult<String>, pub secondary: Option<String>, pub extras: Vec<String>, pub translate_ms: u32 }
-pub(crate) fn map_outcome(outcome: TranslationOutcome, previous_secondary: Option<String>, keep_secondary_when_unset: bool, mut on_secondary: impl FnMut(&AppError), mut on_extra: impl FnMut(&AppError)) -> MappedOutcome {
+/// 一次翻译计划：主目标 + 去重后的次目标。
+pub(crate) struct TranslationPlan { pub primary: String, pub secondary: Option<String> }
+pub(crate) struct TranslationOutcome { pub primary: AppResult<String>, pub secondary: Option<AppResult<String>>, pub translate_ms: u32 }
+/// 统一映射翻译结果：次要目标失败回退旧值（若允许保留）。
+pub(crate) struct MappedOutcome { pub primary: AppResult<String>, pub secondary: Option<String>, pub translate_ms: u32 }
+pub(crate) fn map_outcome(outcome: TranslationOutcome, previous_secondary: Option<String>, keep_secondary_when_unset: bool, mut on_secondary: impl FnMut(&AppError)) -> MappedOutcome {
     let secondary = match outcome.secondary {
         Some(Ok(text)) => Some(text),
         Some(Err(err)) => { on_secondary(&err); previous_secondary }
         None if keep_secondary_when_unset => previous_secondary,
         None => None,
     };
-    let extras = outcome.extras.into_iter().map(|result| match result { Ok(text) => text, Err(err) => { on_extra(&err); String::new() } }).collect();
-    MappedOutcome { primary: outcome.primary, secondary, extras, translate_ms: outcome.translate_ms }
+    MappedOutcome { primary: outcome.primary, secondary, translate_ms: outcome.translate_ms }
 }
 /// 按双向设置生成翻译计划：与主目标相同的次目标不重复翻译。
-pub(crate) fn plan_translation(target: &str, secondary: Option<&str>, extras: &[String]) -> TranslationPlan {
+pub(crate) fn plan_translation(target: &str, secondary: Option<&str>) -> TranslationPlan {
     let primary = target.to_string();
     let secondary = secondary.filter(|lang| !lang.eq_ignore_ascii_case(&primary)).map(str::to_string);
-    TranslationPlan { primary, secondary, extras: extras.to_vec() }
+    TranslationPlan { primary, secondary }
 }
-/// 本次翻译可使用的译文记忆；隐私会话不读取记忆。
-#[derive(Clone, Copy)]
-pub(crate) struct UsageSink<'a> { pub history: &'a SqliteHistoryStore, pub memory_enabled: bool }
-/// 单次翻译：优先查询翻译记忆，未命中时调用服务商。
-pub(crate) async fn translate_with_usage(translator: &Arc<dyn TranslateProvider>, usage: UsageSink<'_>, text: &str, source_lang: &str, target: &str, context: &[String]) -> AppResult<TranslateOutput> {
-    if usage.memory_enabled {
-        match usage.history.lookup_translation_memory(text, target) {
-            Ok(Some(hit)) => return Ok(TranslateOutput { text: hit, detected_source: None, provider: Some("memory".into()), tokens_in: None, tokens_out: None }),
-            Ok(None) => {}
-            Err(err) => log::warn!("查询翻译记忆失败，回退到翻译服务商：{err}"),
-        }
-    }
-    translator.translate(TranslateRequest { text: text.to_string(), source: source_lang.to_string(), target: target.to_string(), context: context.to_vec() }).await
-}
-/// 执行一次完整翻译：主目标、次目标与全部额外目标并发请求；相同目标复用结果、与源语言相同的目标直接复用原文。
-pub(crate) async fn execute_translation(translator: &Arc<dyn TranslateProvider>, usage: UsageSink<'_>, text: &str, source_lang: &str, detected_lang: Option<&str>, plan: &TranslationPlan, context: &[String]) -> TranslationOutcome {
+/// 执行一次完整翻译：主目标与次目标并发请求；相同目标复用结果、与源语言相同的目标直接复用原文。
+pub(crate) async fn execute_translation(translator: &Arc<dyn TranslateProvider>, text: &str, source_lang: &str, detected_lang: Option<&str>, plan: &TranslationPlan, context: &[String]) -> TranslationOutcome {
     let started = Instant::now();
     let source_for_match = detected_lang.or_else(|| (source_lang != "auto").then_some(source_lang));
     let same = |candidate: &str| source_for_match.is_some_and(|source| source.eq_ignore_ascii_case(candidate));
     let mut targets: Vec<String> = Vec::new();
-    for target in std::iter::once(plan.primary.as_str()).chain(plan.secondary.as_deref()).chain(plan.extras.iter().map(String::as_str)) {
+    for target in std::iter::once(plan.primary.as_str()).chain(plan.secondary.as_deref()) {
         if !same(target) && !targets.iter().any(|existing| existing.eq_ignore_ascii_case(target)) { targets.push(target.to_string()); }
     }
-    let results = futures_util::future::join_all(targets.iter().map(|target| translate_with_usage(translator, usage, text, source_lang, target, context))).await;
+    let results = futures_util::future::join_all(targets.iter().map(|target| translator.translate(TranslateRequest { text: text.to_string(), source: source_lang.to_string(), target: target.clone(), context: context.to_vec() }))).await;
     // 错误以 (provider, message, retryable) 保存，便于相同目标的复用结果时重建错误（AppError 不实现 Clone）。
     type StoredError = (String, String, bool);
     let outputs: Vec<(String, Result<String, StoredError>)> = results.into_iter().zip(targets).map(|(result, target)| {
@@ -243,26 +226,23 @@ pub(crate) async fn execute_translation(translator: &Arc<dyn TranslateProvider>,
     };
     let primary = lookup(&plan.primary);
     let secondary = plan.secondary.as_deref().map(&lookup);
-    let extras = plan.extras.iter().map(|target| lookup(target)).collect();
     let translate_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-    TranslationOutcome { primary, secondary, extras, translate_ms }
+    TranslationOutcome { primary, secondary, translate_ms }
 }
 /// 翻译阶段：翻译（仅识别时跳过）→ 落库并发出 Subtitle 事件。
 pub(crate) async fn translate_and_persist(segment: RecognizedSegment, ctx: &WorkerContext, state: &mut TranslateSessionState) {
     if ctx.is_cancelled() { return; }
     let _guard = ctx.phase_guard(PhaseKind::Translate);
     let translation = ctx.cfg.shared.translation.read().unwrap().clone();
-    let (translated, translated_secondary, translated_extra, translate_ms, translation_skipped) = if let Some(provider) = &translation.provider {
+    let (translated, translated_secondary, translate_ms, translation_skipped) = if let Some(provider) = &translation.provider {
         let plan = translation.plan();
         let context = state.context_lines();
-        let persist = ctx.cfg.persist.load(Ordering::SeqCst);
-        let usage = UsageSink { history: ctx.cfg.history.as_ref(), memory_enabled: persist && translation.memory_enabled };
-        let outcome = execute_translation(provider, usage, &segment.text, &ctx.cfg.source_lang, segment.detected_lang.as_deref(), &plan, &context).await;
-        let mapped = map_outcome(outcome, None, false, |err| ctx.emit_error("翻译", err.to_string()), |err| log::warn!("额外目标语言翻译失败：{err}"));
+        let outcome = execute_translation(provider, &segment.text, &ctx.cfg.source_lang, segment.detected_lang.as_deref(), &plan, &context).await;
+        let mapped = map_outcome(outcome, None, false, |err| ctx.emit_error("翻译", err.to_string()));
         let translated = match mapped.primary { Ok(text) => Some(text), Err(err) => { ctx.emit_error("翻译", err.to_string()); None } };
-        (translated, mapped.secondary, mapped.extras, mapped.translate_ms, false)
+        (translated, mapped.secondary, mapped.translate_ms, false)
     } else {
-        (None, None, Vec::new(), 0, true)
+        (None, None, 0, true)
     };
     if ctx.is_cancelled() { return; }
     let latency_ms = (segment.started.elapsed().as_millis().min(u32::MAX as u128) as u32).saturating_add(segment.endpoint_wait_ms);
@@ -276,7 +256,7 @@ pub(crate) async fn translate_and_persist(segment: RecognizedSegment, ctx: &Work
         match ctx.cfg.history.add_segment(ctx.session_id, NewSegment {
             ts_ms: segment.ts_ms, original: &segment.text, translated: translated.as_deref(), translated_secondary: translated_secondary.as_deref(),
             detected_lang: segment.detected_lang.as_deref(), target_lang: target_lang.as_deref(), duration_ms: segment.duration_ms,
-            latency_ms, translated_extra: &translated_extra, edited: false, translation_skipped, asr_ms: segment.asr_ms, translate_ms,
+            latency_ms, edited: false, translation_skipped, asr_ms: segment.asr_ms, translate_ms,
         }) {
             Ok(id) => id,
             Err(err) => { ctx.emit_error("存储", err.to_string()); return; }
@@ -289,6 +269,6 @@ pub(crate) async fn translate_and_persist(segment: RecognizedSegment, ctx: &Work
     (ctx.cfg.sink)(PipelineEvent::Subtitle(SubtitleSegment {
         id, session_id: ctx.session_id, ts_ms: segment.ts_ms, original: segment.text, translated, translated_secondary,
         detected_lang: segment.detected_lang, target_lang, duration_ms: segment.duration_ms, latency_ms,
-        translated_extra, edited: false, translation_skipped, asr_ms: segment.asr_ms, translate_ms,
+        edited: false, translation_skipped, asr_ms: segment.asr_ms, translate_ms,
     }));
 }

@@ -375,7 +375,7 @@ mod tests {
         assert_eq!(resolve_draft_settings(&state, Some(explicit)).translation.deepl.api_key, "dl-draft");
         assert!(diagnostics_content(&state, false).contains("未包含字幕内容") && diagnostics_content(&state, true).contains("暂无字幕内容"));
         let session_id = state.history.create_session("auto", "zh-CN").unwrap();
-        let seg = crate::domain::subtitle::NewSegment { ts_ms: 65_000, original: "hello world", translated: Some("你好世界"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 1000, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 };
+        let seg = crate::domain::subtitle::NewSegment { ts_ms: 65_000, original: "hello world", translated: Some("你好世界"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 1000, latency_ms: 10, edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 };
         state.history.add_segment(session_id, seg).unwrap();
         let on = diagnostics_content(&state, true);
         assert!(on.contains("hello world → 你好世界") && on.contains("[01:05]") && !diagnostics_content(&state, false).contains("hello world"), "{on}");
@@ -480,8 +480,8 @@ mod tests {
         let session = st.history.create_session("en", "zh-CN").unwrap();
         let report = build_diagnostics_report(&st, "0.1.0", "win/x64", "120", "C:\\data", &log, &panic, |_, _| Ok(vec![])).unwrap();
         assert!(report.contains("（暂无字幕内容）"));
-        st.history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 65_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
-        st.history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 3_000, original: "raw", translated: None, translated_secondary: None, detected_lang: None, target_lang: None, duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: true, asr_ms: 0, translate_ms: 0 }).unwrap();
+        st.history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 65_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
+        st.history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 3_000, original: "raw", translated: None, translated_secondary: None, detected_lang: None, target_lang: None, duration_ms: 500, latency_ms: 10, edited: false, translation_skipped: true, asr_ms: 0, translate_ms: 0 }).unwrap();
         let report = build_diagnostics_report(&st, "0.1.0", "win/x64", "120", "C:\\data", &log, &panic, |_, _| Ok(vec![])).unwrap();
         assert!(report.contains("[01:05] hello → 你好") && report.contains("[00:03] raw"));
     }

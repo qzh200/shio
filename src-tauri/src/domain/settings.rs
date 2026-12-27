@@ -44,12 +44,6 @@ impl Settings {
             t.retry_base_delay_ms => 100..=5000, "重试基础间隔", "毫秒";
         }
         if t.provider == TranslationProviderKind::Custom { ensure_base_url(&t.custom.url, "自定义翻译")?; }
-        let mut seen_targets = std::collections::HashSet::new();
-        for lang in &t.extra_target_languages {
-            if !is_valid_target_language(lang) { return Err(AppError::Validation(format!("不支持的额外目标语言：{lang}"))); }
-            if *lang == t.target_language { return Err(AppError::Validation(format!("额外目标语言不能与主目标语言相同：{lang}"))); }
-            if !seen_targets.insert(lang.as_str()) { return Err(AppError::Validation(format!("额外目标语言重复：{lang}"))); }
-        }
         if !is_valid_target_language(&t.secondary_target_language) { return Err(AppError::Validation(format!("不支持的次要目标语言：{}", t.secondary_target_language))); }
         if t.bidirectional && t.secondary_target_language == t.target_language { return Err(AppError::Validation("双向翻译的两个目标语言不能相同".into())); }
         self.proxy.validate()?;
@@ -104,16 +98,16 @@ impl Default for LocalWhisperConfig { fn default() -> Self { Self { model_path: 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)]
 pub struct TranslationSettings {
     pub provider: TranslationProviderKind, pub source_language: String, pub target_language: String, pub deepl: DeepLConfig, pub llm: LlmConfig,
-    pub fallback_providers: Vec<TranslationProviderKind>, pub retry_max_attempts: u32, pub retry_base_delay_ms: u32, pub cache_enabled: bool,
-    pub bidirectional: bool, pub secondary_target_language: String, pub enabled: bool, pub extra_target_languages: Vec<String>, pub speculative_translation: bool,
-    pub memory_enabled: bool, pub custom: CustomConfig,
+    pub retry_max_attempts: u32, pub retry_base_delay_ms: u32, pub cache_enabled: bool,
+    pub bidirectional: bool, pub secondary_target_language: String, pub enabled: bool, pub speculative_translation: bool,
+    pub custom: CustomConfig,
 }
 impl Default for TranslationSettings {
     fn default() -> Self {
         Self {
             provider: TranslationProviderKind::Google, source_language: "auto".into(), target_language: "zh-CN".into(), deepl: DeepLConfig::default(),
-            llm: LlmConfig::default(), fallback_providers: Vec::new(), retry_max_attempts: 3, retry_base_delay_ms: 500, cache_enabled: true,
-            bidirectional: false, secondary_target_language: "en".into(), enabled: true, extra_target_languages: Vec::new(), speculative_translation: true, memory_enabled: true,
+            llm: LlmConfig::default(), retry_max_attempts: 3, retry_base_delay_ms: 500, cache_enabled: true,
+            bidirectional: false, secondary_target_language: "en".into(), enabled: true, speculative_translation: true,
             custom: CustomConfig::default(),
         }
     }
@@ -270,12 +264,13 @@ mod tests {
         for expected in ["\"maxSegmentMs\":10000", "\"numThreads\":8", "\"micGain\":1.0", "\"retryMaxAttempts\":3", "\"secondaryTargetLanguage\":\"en\"", "\"bidirectional\":true", "\"stylePreset\":\"high-contrast\"", "\"perMonitorPositions\":{\"DISPLAY1\":{\"x\":12,\"y\":34}}", "\"provider\":\"whisper_local\""] { assert!(json.contains(expected), "JSON 缺少 {expected}：{json}"); }
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), m);
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap(), Settings::default());
-        let legacy = r#"{"audio":{"source":"microphone","silenceMs":500,"queueCapacity":1},"asr":{"local":{"modelPath":"C:/models/base.bin"}},"translation":{"targetLanguage":"en","provider":"deepl","glossary":"a = b","glossaryCheck":true,"glossaryProfiles":[{"id":"p","name":"n","content":"c"}]},"overlay":{"opacity":0.5,"showOriginal":false,"highlightTerms":true,"windowMode":"split","webOverlayEnabled":true},"general":{"theme":"dark","presets":[{"id":"x"}],"autoSwitchPresets":true},"history":{"retentionDays":30},"sync":{"enabled":true}}"#;
+        let legacy = r#"{"audio":{"source":"microphone","silenceMs":500,"queueCapacity":1},"asr":{"local":{"modelPath":"C:/models/base.bin"}},"translation":{"targetLanguage":"en","provider":"deepl","glossary":"a = b","glossaryCheck":true,"glossaryProfiles":[{"id":"p","name":"n","content":"c"}],"fallbackProviders":["deepl"],"extraTargetLanguages":["ja"],"memoryEnabled":true},"overlay":{"opacity":0.5,"showOriginal":false,"highlightTerms":true,"windowMode":"split","webOverlayEnabled":true},"general":{"theme":"dark","presets":[{"id":"x"}],"autoSwitchPresets":true},"history":{"retentionDays":30},"sync":{"enabled":true}}"#;
         let p: Settings = serde_json::from_str(legacy).unwrap();
         assert_eq!((p.audio.source, p.audio.silence_ms, p.audio.auto_reconnect, p.asr.local.model_path.as_str()), (AudioSourceKind::Microphone, 500, true, "C:/models/base.bin"));
         let value = serde_json::to_value(&p).unwrap();
         assert!(value["audio"].get("queueCapacity").is_none());
         assert!(value["translation"].get("glossary").is_none() && value["translation"].get("glossaryCheck").is_none() && value["translation"].get("glossaryProfiles").is_none());
+        assert!(value["translation"].get("fallbackProviders").is_none() && value["translation"].get("extraTargetLanguages").is_none() && value["translation"].get("memoryEnabled").is_none());
         assert!(value["overlay"].get("highlightTerms").is_none());
         assert_eq!((p.asr.sherpa.clone(), p.translation.provider, p.translation.target_language.as_str()), (SherpaConfig::default(), TranslationProviderKind::DeepL, "en"));
         assert_eq!((p.overlay.opacity, p.overlay.show_original, p.overlay.style_preset, p.overlay.text_align, p.general.theme, p.general.language), (0.5, false, OverlayStylePreset::Classic, OverlayTextAlign::Left, ThemeMode::Dark, UiLanguage::Zh));

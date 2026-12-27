@@ -85,7 +85,7 @@ function SubtitleFeed({ subtitles, gaps, interims, running, transcriptionOnly = 
     return "kind" in row ? `${row.ordinal}-${row.kind}-${row.at}-${index}` : `${row.sessionId}-${row.id}`;
   }, estimateSize: (index) => "kind" in rows[index] ? 42 : 84, overscan: 6 });
   const virtualItems = virtualizer.getVirtualItems(), totalSize = virtualizer.getTotalSize(), needle = query.trim().toLowerCase(), searching = searchOpen && needle.length > 0;
-  const matches = useMemo(() => { if (!needle) return []; const indices: number[] = []; rows.forEach((segment, index) => { if (!("kind" in segment) && [segment.original, segment.translated ?? "", segment.translatedSecondary ?? "", ...segment.translatedExtra].some((text) => text.toLowerCase().includes(needle))) indices.push(index); }); return indices; }, [rows, needle]);
+  const matches = useMemo(() => { if (!needle) return []; const indices: number[] = []; rows.forEach((segment, index) => { if (!("kind" in segment) && [segment.original, segment.translated ?? "", segment.translatedSecondary ?? ""].some((text) => text.toLowerCase().includes(needle))) indices.push(index); }); return indices; }, [rows, needle]);
   const closeSearch = () => { setSearchOpen(false); setQuery(""); setMatchIndex(0); };
   const jumpToMatch = (index: number) => { if (matches.length === 0) return; const next = ((index % matches.length) + matches.length) % matches.length; setMatchIndex(next); virtualizer.scrollToIndex(matches[next], { align: "center" }); };
   const currentMatchIndex = matches.length > 0 ? Math.min(matchIndex, matches.length - 1) : 0;
@@ -164,7 +164,6 @@ function sessionDefaults(settings: Settings, options?: LiveSessionOptions): Live
   return {
     asrProvider: settings.asr.provider,
     ...(translation ? { translationProvider: settings.translation.provider } : {}),
-    fallbackProviders: translation ? settings.translation.fallbackProviders : [],
     targetLanguage: options?.targetLanguage ?? settings.translation.targetLanguage,
     saveHistory,
     keepAudio: saveHistory && settings.history.keepAudio,
