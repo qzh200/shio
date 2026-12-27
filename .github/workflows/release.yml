@@ -5,8 +5,8 @@ name: Release
 # 需要配置的仓库 Secrets：
 #   - TAURI_SIGNING_PRIVATE_KEY：`pnpm tauri signer generate` 生成的更新签名私钥内容
 #   - TAURI_SIGNING_PRIVATE_KEY_PASSWORD：该私钥的密码（无密码可留空）
-# 同时请把 `src-tauri/tauri.conf.json` 的 `plugins.updater.endpoints` 改为真实仓库地址
-# `https://github.com/OWNER/REPO/releases/latest/download/latest.json`，并替换占位公钥。
+# updater 端点与公钥已在 `src-tauri/tauri.conf.json` 配置为当前仓库与对应密钥；
+# 更换签名密钥时需同步更新公钥。
 on:
   push:
     tags:
@@ -24,6 +24,11 @@ jobs:
   release:
     name: Build and publish (Windows NSIS)
     runs-on: windows-latest
+    env:
+      # whisper-rs-sys 的 Vulkan 着色器子工程（vulkan-shaders-gen）默认落在
+      # src-tauri/target 下，路径会超过 Windows 260 字符上限导致 MSBuild 失败；
+      # 改用短的独立 target 目录规避。
+      CARGO_TARGET_DIR: ${{ runner.temp }}\t
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -46,7 +51,8 @@ jobs:
       - name: Cache Rust build
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
+          # 与 CARGO_TARGET_DIR（%RUNNER_TEMP%\t，相对 src-tauri 为 ../../../_temp/t）保持一致
+          workspaces: src-tauri -> ../../../_temp/t
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile

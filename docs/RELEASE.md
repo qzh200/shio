@@ -19,3 +19,4 @@ pnpm check:release      # 报告未配置项；加 --strict 作为发布门禁
 - 仅构建 Windows x64 NSIS（简体中文 / English，按当前用户安装）；平台支持范围见 README。
 - 图标：`pnpm tauri icon src/assets/app-icon.svg` 后删除 `src-tauri/icons/{android,ios}`。
 - 依赖 `pnpm fetch:sherpa` 与 cmake（whisper-rs / aws-lc-rs）；打包前退出正在运行的 `shio.exe`。
+- 本地构建 release 时建议设置短的 `CARGO_TARGET_DIR`（如 `E:\t`）：`whisper-rs-sys` 的 Vulkan 着色器子工程路径在 `src-tauri/target` 下会超过 Windows 260 字符上限，导致 MSBuild 构建失败。release 工作流已设置独立的短 target 目录。
