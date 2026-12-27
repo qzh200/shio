@@ -10,46 +10,12 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
+import { OVERLAY_APPEARANCE_DEFAULTS, OVERLAY_LAYOUT_OPTIONS, OVERLAY_SNAP_OPTIONS, OVERLAY_STYLE_PRESET_OPTIONS, OVERLAY_WINDOW_MODE_OPTIONS, overlayFontOptions } from "./overlayOptions";
 const COLOR_DEFAULTS: Record<ResolvedTheme, { background: string; text: string }> = {
   light: { background: "#ffffff", text: "#0b1219" },
   dark: { background: "#0a0d12", text: "#eef2f7" },
 };
-const APPEARANCE_DEFAULTS: Partial<OverlaySettings> = {
-  opacity: 0.86, fontSize: 22, maxLines: 3, showOriginal: true, contrast: "normal", backgroundColor: "", textColor: "",
-  showTranslation: true, autoFont: false, fontFamily: "", stylePreset: "classic", highlightTerms: false, speakerLabels: true, directionLabels: false,
-  layout: "stacked", lineHeight: 1.35, textShadow: 50, textStroke: 0, backdropBlur: 0, highlightCurrent: true, autoDirection: true,
-};
-const STYLE_PRESET_OPTIONS: ReadonlyArray<{ value: OverlayStylePreset; label: string }> = [
-  { value: "classic", label: "经典" },
-  { value: "cinema", label: "影院" },
-  { value: "minimal", label: "极简" },
-  { value: "high-contrast", label: "高对比" },
-  { value: "custom", label: "自定义" },
-];
-const FONT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: "default", label: "系统默认" },
-  { value: "Microsoft YaHei", label: "微软雅黑" },
-  { value: "Segoe UI", label: "Segoe UI" },
-  { value: "Noto Sans SC", label: "Noto Sans SC" },
-  { value: "KaiTi", label: "楷体" },
-];
-const WINDOW_MODE_OPTIONS: ReadonlyArray<{ value: OverlayWindowMode; label: string }> = [
-  { value: "single", label: "单窗口" },
-  { value: "split", label: "分屏双窗口" },
-];
-const LAYOUT_OPTIONS: ReadonlyArray<{ value: OverlayLayout; label: string }> = [
-  { value: "stacked", label: "上下排列" },
-  { value: "side-by-side", label: "左右并排" },
-];
-const SNAP_OPTIONS: ReadonlyArray<{ value: OverlaySnap; label: string }> = [
-  { value: "none", label: "不贴靠" },
-  { value: "top-center", label: "顶部居中" },
-  { value: "bottom-center", label: "底部居中" },
-  { value: "top-left", label: "左上角" },
-  { value: "top-right", label: "右上角" },
-  { value: "bottom-left", label: "左下角" },
-  { value: "bottom-right", label: "右下角" },
-];
+const DEFAULT_FONT_VALUE = "__default__";
 interface CompactSliderProps {
   label: string; value: number; min: number; max: number; step: number; unit?: string; decimals?: number; disabled?: boolean;
   onCommit: (value: number) => void;
@@ -155,7 +121,8 @@ export function OverlaySettingsPanel({ settings, theme, onPatch, onSnap, onClose
   const { t } = useI18n();
   const defaults = COLOR_DEFAULTS[theme];
   const styleLocked = settings.stylePreset !== "classic" && settings.stylePreset !== "custom";
-  const fontValue = settings.fontFamily && FONT_OPTIONS.some((option) => option.value === settings.fontFamily) ? settings.fontFamily : "default";
+  const fontValue = settings.fontFamily === "" ? DEFAULT_FONT_VALUE : settings.fontFamily;
+  const fontOptions = overlayFontOptions(settings.fontFamily);
   const [webInfo, setWebInfo] = useState<WebOverlayInfo | null>(null);
   const webEnabled = settings.webOverlayEnabled || settings.remoteControlEnabled;
   useEffect(() => {
@@ -203,7 +170,7 @@ export function OverlaySettingsPanel({ settings, theme, onPatch, onSnap, onClose
       <div className="flex shrink-0 items-center justify-between gap-2">
         <span className="text-[12px] font-semibold text-ink">{t("悬浮窗设置")}</span>
         <div className="flex items-center gap-1">
-          <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px] text-ink-muted hover:text-ink" onClick={() => onPatch(APPEARANCE_DEFAULTS)}><RotateCcw aria-hidden="true" />{t("恢复默认外观")}</Button>
+          <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px] text-ink-muted hover:text-ink" onClick={() => onPatch(OVERLAY_APPEARANCE_DEFAULTS)}><RotateCcw aria-hidden="true" />{t("恢复默认外观")}</Button>
           <button type="button" aria-label={t("关闭悬浮窗设置")} onClick={onClose} className="flex h-6 w-6 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-[var(--surface-2)] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"><X className="h-3.5 w-3.5" aria-hidden="true" /></button>
         </div>
       </div>
@@ -212,35 +179,35 @@ export function OverlaySettingsPanel({ settings, theme, onPatch, onSnap, onClose
           <span className="text-[11.5px] font-medium text-ink-muted">{t("样式预设")}</span>
           <Select value={settings.stylePreset} onValueChange={(value) => onPatch({ stylePreset: value as OverlayStylePreset })}>
             <SelectTrigger aria-label={t("样式预设")} className="h-7 w-[124px] px-2 text-[11.5px]"><SelectValue /></SelectTrigger>
-            <SelectContent>{STYLE_PRESET_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
+            <SelectContent>{OVERLAY_STYLE_PRESET_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
           </Select>
         </div>
         <div className="flex items-center gap-2">
           <span className="text-[11.5px] font-medium text-ink-muted">{t("字体")}</span>
-          <Select value={fontValue} onValueChange={(value) => onPatch({ fontFamily: value === "default" ? "" : value })}>
+          <Select value={fontValue} onValueChange={(value) => onPatch({ fontFamily: value === DEFAULT_FONT_VALUE ? "" : value })}>
             <SelectTrigger aria-label={t("字体")} className="h-7 w-[136px] px-2 text-[11.5px]"><SelectValue /></SelectTrigger>
-            <SelectContent>{FONT_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
+            <SelectContent>{fontOptions.map((option) => <SelectItem key={option.value === "" ? DEFAULT_FONT_VALUE : option.value} value={option.value === "" ? DEFAULT_FONT_VALUE : option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
           </Select>
         </div>
         <div className="flex items-center gap-2">
           <span className="text-[11.5px] font-medium text-ink-muted">{t("窗口模式")}</span>
           <Select value={settings.windowMode} onValueChange={(value) => onPatch({ windowMode: value as OverlayWindowMode })}>
             <SelectTrigger aria-label={t("窗口模式")} className="h-7 w-[128px] px-2 text-[11.5px]"><SelectValue /></SelectTrigger>
-            <SelectContent>{WINDOW_MODE_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
+            <SelectContent>{OVERLAY_WINDOW_MODE_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
           </Select>
         </div>
         <div className="flex items-center gap-2">
           <span className="text-[11.5px] font-medium text-ink-muted">{t("排版")}</span>
           <Select value={settings.layout} onValueChange={(value) => onPatch({ layout: value as OverlayLayout })}>
             <SelectTrigger aria-label={t("排版")} className="h-7 w-[112px] px-2 text-[11.5px]"><SelectValue /></SelectTrigger>
-            <SelectContent>{LAYOUT_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
+            <SelectContent>{OVERLAY_LAYOUT_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
           </Select>
         </div>
         <div className="flex items-center gap-2">
           <span className="text-[11.5px] font-medium text-ink-muted">{t("贴靠位置")}</span>
           <Select value={settings.snapPosition} onValueChange={handleSnap}>
             <SelectTrigger aria-label={t("贴靠位置")} className="h-7 w-[116px] px-2 text-[11.5px]"><SelectValue /></SelectTrigger>
-            <SelectContent>{SNAP_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
+            <SelectContent>{OVERLAY_SNAP_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
           </Select>
         </div>
       </div>

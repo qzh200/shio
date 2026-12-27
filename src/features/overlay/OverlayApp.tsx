@@ -6,7 +6,7 @@ import { OverlayCard } from "./OverlayCard";
 import { useOverlay } from "./useOverlay";
 export function OverlayApp() {
   const queryClient = useQueryClient();
-  const { settings, lines, interim, state, level, pinned, secondary, start, stop, hide, openMain, toggleShowOriginal, toggleShowTranslation, patchOverlay, pin, snap } = useOverlay();
+  const { settings, lines, interim, state, level, pinned, secondary, start, stop, pause, resume, hide, openMain, cycleTargetLanguage, toggleShowOriginal, toggleShowTranslation, patchOverlay, adjustFontSize, pin, snap } = useOverlay();
   useI18n();
   const resolvedTheme = useTheme(settings?.general.theme ?? "system");
   // 悬浮窗通过本地状态持有设置；同步到查询缓存，供 useI18n 读取界面语言。
@@ -24,6 +24,7 @@ export function OverlayApp() {
         settings={settings.overlay} glossary={settings.translation.glossary} lines={lines} interim={interim} state={state} level={level} theme={resolvedTheme}
         privacyMode={!settings.history.enabled} pinned={pinned} secondary={secondary}
         onStart={start} onStop={stop} onHide={hide} onOpenMain={openMain} onToggleShowOriginal={toggleShowOriginal} onToggleShowTranslation={toggleShowTranslation} onPatchSettings={patchOverlay}
+        onCycleTargetLanguage={cycleTargetLanguage} onPause={pause} onResume={resume} onAdjustFontSize={adjustFontSize}
         onPin={pin} onSnap={snap}
       />
     </div>

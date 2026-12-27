@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Copy, Eye, LoaderCircle, RotateCcw, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
@@ -7,28 +7,18 @@ import { getWebOverlayInfo, resetOverlayPosition, setOverlayPreset, setOverlayWi
 import { getSettings } from "@/lib/api/settings";
 import { copyToClipboard } from "@/lib/clipboard";
 import { useI18n } from "@/lib/i18n";
-import type { OverlayContrast, OverlayLayout, OverlayPreset, OverlaySettings, OverlaySnap, OverlayWindowMode, WebOverlayInfo } from "@/types";
+import { useTheme } from "@/lib/theme";
+import { cn } from "@/lib/utils";
+import type { OverlayPreset, OverlaySettings, OverlaySnap, OverlayWindowMode, ThemeMode, WebOverlayInfo } from "@/types";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { BusyButton, Field, NumberField, NumberSliderField, SettingTextInput, SwitchRow, useDebouncedText } from "@/components/settings/fields";
 import { SegmentedField } from "@/components/settings/SegmentedField";
-import { OVERLAY_STYLE_PRESET_OPTIONS } from "@/components/settings/options";
+import { backdropBlurFilter, resolveOverlayStyle, resolveOverlayTextEffects } from "@/features/overlay/overlayStyle";
+import { OVERLAY_CONTRAST_OPTIONS, OVERLAY_LAYOUT_OPTIONS, OVERLAY_SNAP_OPTIONS, OVERLAY_STYLE_PRESET_OPTIONS, OVERLAY_WINDOW_MODE_OPTIONS, overlayFontOptions } from "@/features/overlay/overlayOptions";
 import { SETTINGS_QUERY_KEY, usePatchSettings } from "../useSettings";
-const CONTRAST_OPTIONS: ReadonlyArray<{ value: OverlayContrast; label: string }> = [{ value: "normal", label: "标准" }, { value: "high", label: "高对比" }];
 const PRESET_OPTIONS: ReadonlyArray<{ value: OverlayPreset; label: string }> = [{ value: "top-center", label: "顶部居中" }, { value: "bottom-center", label: "底部居中" }, { value: "top-right", label: "右上角" }];
-const WINDOW_MODE_OPTIONS: ReadonlyArray<{ value: OverlayWindowMode; label: string }> = [{ value: "single", label: "单窗口" }, { value: "split", label: "分屏双窗口" }];
-const LAYOUT_OPTIONS: ReadonlyArray<{ value: OverlayLayout; label: string }> = [{ value: "stacked", label: "上下排列" }, { value: "side-by-side", label: "左右并排" }];
-const SNAP_OPTIONS: ReadonlyArray<{ value: OverlaySnap; label: string }> = [
-  { value: "none", label: "不贴靠" },
-  { value: "top-center", label: "顶部居中" },
-  { value: "bottom-center", label: "底部居中" },
-  { value: "top-left", label: "左上角" },
-  { value: "top-right", label: "右上角" },
-  { value: "bottom-left", label: "左下角" },
-  { value: "bottom-right", label: "右下角" },
-];
 const DEFAULT_FONT_VALUE = "__default__";
-const FONT_FAMILIES: ReadonlyArray<string> = ["Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", "Cascadia Code", "Consolas"];
 const SLIDERS: ReadonlyArray<{ key: "opacity" | "fontSize" | "maxLines" | "width" | "height" | "lineHeight" | "textShadow" | "textStroke" | "backdropBlur"; label: string; min: number; max: number; step: number; unit?: string; decimals?: number; hint?: string }> = [
   { key: "opacity", label: "不透明度", min: 0.2, max: 1, step: 0.01, decimals: 2 },
   { key: "fontSize", label: "字号", min: 14, max: 48, step: 1, unit: "px" },
@@ -68,16 +58,73 @@ function ColorField({ id, label, value, fallback, onCommit }: { id: string; labe
     </div>
   );
 }
-export interface OverlaySectionProps { value: OverlaySettings }
+function OverlayPreview({ value, theme }: { value: OverlaySettings; theme: ThemeMode }) {
+  const { t } = useI18n();
+  const resolvedTheme = useTheme(theme);
+  const resolved = resolveOverlayStyle(value, resolvedTheme);
+  const effects = resolveOverlayTextEffects(value, resolved.darkSurface);
+  const blur = backdropBlurFilter(value, resolved.transparent);
+  const maxLines = Math.max(1, Math.floor(value.maxLines));
+  const effectiveFontSize = value.autoFont
+    ? Math.min(48, Math.max(14, value.height / (maxLines * 1.7)))
+    : value.fontSize;
+  const surfaceStyle: CSSProperties = {
+    opacity: resolved.opacity,
+    ...(resolved.background ? { background: resolved.background } : {}),
+    ...(blur ? { backdropFilter: blur, WebkitBackdropFilter: blur } : {}),
+    ...(resolved.transparent ? { background: "transparent", border: "none", boxShadow: "none", backdropFilter: "none", WebkitBackdropFilter: "none" } : {}),
+  };
+  const contentStyle: CSSProperties = {
+    fontSize: `${effectiveFontSize}px`,
+    ...(resolved.textColor ? { color: resolved.textColor } : {}),
+  };
+  const textEffectStyle = (fontSize: string): CSSProperties => ({
+    fontSize,
+    lineHeight: effects.lineHeight,
+    textShadow: effects.textShadow,
+    ...(effects.textStroke ? { WebkitTextStroke: effects.textStroke } : {}),
+    ...(value.fontFamily ? { fontFamily: value.fontFamily } : {}),
+  });
+  const originalColor = resolved.textColor
+    ? { color: resolved.mutedTextColor ?? `color-mix(in srgb, ${resolved.textColor} 78%, transparent)` }
+    : undefined;
+  const sideBySide = value.layout === "side-by-side" && value.showTranslation && value.showOriginal;
+  return (
+    <div data-testid="overlay-preview" className="relative flex h-[160px] flex-col overflow-hidden rounded-xl border border-line bg-[var(--surface-2)] p-2">
+      <span className="pointer-events-none absolute right-3 top-1.5 z-10 text-[10px] font-medium uppercase tracking-wide text-ink-faint">{t("实时预览")}</span>
+      <div
+        className={cn("overlay-surface pointer-events-none relative flex h-full w-full flex-col justify-center overflow-hidden rounded-lg px-4 py-2", resolved.contrast === "high" && "overlay-contrast-high")}
+        style={surfaceStyle}
+      >
+        <div className={cn("overlay-text flex flex-col gap-1 text-foreground", sideBySide && "grid grid-cols-2 items-start gap-x-4")} style={contentStyle}>
+          {value.showTranslation ? (
+            <p className={cn("m-0 whitespace-pre-wrap break-words font-semibold", sideBySide && "min-w-0")} style={textEffectStyle("1em")}>
+              {t("示例字幕")}
+            </p>
+          ) : null}
+          {value.showOriginal ? (
+            <p
+              className={cn("m-0 whitespace-pre-wrap break-words", !value.showTranslation ? "font-medium text-foreground" : "text-ink-muted", sideBySide && "min-w-0")}
+              style={{ ...textEffectStyle(value.showTranslation ? "0.78em" : "1em"), ...originalColor }}
+            >
+              {t("示例原文")}
+            </p>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+export interface OverlaySectionProps { value: OverlaySettings; theme?: ThemeMode }
 /** 悬浮窗外观与交互：每次调整经防抖补丁自动保存，后端立即应用到悬浮窗预览。 */
-export function OverlaySection({ value }: OverlaySectionProps) {
+export function OverlaySection({ value, theme = "system" }: OverlaySectionProps) {
   const { t } = useI18n();
   const queryClient = useQueryClient(), patch = usePatchSettings();
   const [toggling, setToggling] = useState(false), [presetting, setPresetting] = useState<OverlayPreset | null>(null), [resettingPosition, setResettingPosition] = useState(false);
   const [modeBusy, setModeBusy] = useState(false), [snapping, setSnapping] = useState<OverlaySnap | null>(null);
   const [webInfo, setWebInfo] = useState<WebOverlayInfo | null>(null), [webError, setWebError] = useState<string | null>(null);
   const fontValue = value.fontFamily === "" ? DEFAULT_FONT_VALUE : value.fontFamily;
-  const fontOptions = value.fontFamily === "" || FONT_FAMILIES.includes(value.fontFamily) ? FONT_FAMILIES : [value.fontFamily, ...FONT_FAMILIES];
+  const fontOptions = overlayFontOptions(value.fontFamily);
   const webEnabled = value.webOverlayEnabled || value.remoteControlEnabled;
   useEffect(() => {
     if (!webEnabled) {
@@ -124,9 +171,10 @@ export function OverlaySection({ value }: OverlaySectionProps) {
   };
   return (
     <div className="flex flex-col gap-5">
+      <OverlayPreview value={value} theme={theme} />
       <div className="grid gap-5 border-b border-line pb-5 sm:grid-cols-2">
-        <SegmentedField label={t("窗口模式")} labelId="settings-overlay-window-mode-label" value={value.windowMode} disabled={modeBusy} options={WINDOW_MODE_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} hint={t("分屏模式会额外打开一个只显示译文的副悬浮窗，适合双屏或投屏。")} onChange={(windowMode) => void handleMode(windowMode)} />
-        <SegmentedField label={t("排版")} labelId="settings-overlay-layout-label" value={value.layout} options={LAYOUT_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} hint={t("左右并排会在同一行同时显示原文与译文。")} onChange={(layout) => void patch({ overlay: { layout } })} />
+        <SegmentedField label={t("窗口模式")} labelId="settings-overlay-window-mode-label" value={value.windowMode} disabled={modeBusy} options={OVERLAY_WINDOW_MODE_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} hint={t("分屏模式会额外打开一个只显示译文的副悬浮窗，适合双屏或投屏。")} onChange={(windowMode) => void handleMode(windowMode)} />
+        <SegmentedField label={t("排版")} labelId="settings-overlay-layout-label" value={value.layout} options={OVERLAY_LAYOUT_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} hint={t("左右并排会在同一行同时显示原文与译文。")} onChange={(layout) => void patch({ overlay: { layout } })} />
       </div>
       <SegmentedField label={t("样式预设")} labelId="settings-overlay-style-label" value={value.stylePreset} options={OVERLAY_STYLE_PRESET_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} hint={t("预设样式会统一调整颜色与排版；选择「自定义」可手动设置颜色。")} onChange={(stylePreset) => void patch({ overlay: { stylePreset } })} />
       <div className="grid gap-x-8 gap-y-5 border-t border-line pt-5 sm:grid-cols-2 lg:grid-cols-3">
@@ -138,12 +186,12 @@ export function OverlaySection({ value }: OverlaySectionProps) {
             <SelectTrigger id="settings-overlay-font-family" aria-label={t("字体")}><SelectValue placeholder={t("系统默认字体")} /></SelectTrigger>
             <SelectContent>
               <SelectItem value={DEFAULT_FONT_VALUE}>{t("系统默认字体")}</SelectItem>
-              {fontOptions.map((family) => <SelectItem key={family} value={family}>{family}</SelectItem>)}
+              {fontOptions.filter((option) => option.value !== "").map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}
             </SelectContent>
           </Select>
           <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("字体需要已安装在系统中，否则会回退到系统默认字体。")}</p>
         </Field>
-        <SegmentedField label={t("对比度")} labelId="settings-overlay-contrast-label" value={value.contrast} options={CONTRAST_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} hint={t("提高字幕与背景的区分度。")} onChange={(contrast) => void patch({ overlay: { contrast } })} />
+        <SegmentedField label={t("对比度")} labelId="settings-overlay-contrast-label" value={value.contrast} options={OVERLAY_CONTRAST_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} hint={t("提高字幕与背景的区分度。")} onChange={(contrast) => void patch({ overlay: { contrast } })} />
       </div>
       {value.stylePreset === "custom" ? (
         <div className="grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
@@ -160,7 +208,7 @@ export function OverlaySection({ value }: OverlaySectionProps) {
           <div className="flex flex-wrap items-center gap-2">
             <Select value={value.snapPosition} onValueChange={(next) => void handleSnap(next as OverlaySnap)}>
               <SelectTrigger aria-label={t("贴靠位置")} className="w-[168px]"><SelectValue /></SelectTrigger>
-              <SelectContent>{SNAP_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
+              <SelectContent>{OVERLAY_SNAP_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
             </Select>
             {snapping !== null ? <span className="flex items-center gap-1.5 text-[11.5px] text-ink-muted"><LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />{t("正在贴靠…")}</span> : null}
           </div>

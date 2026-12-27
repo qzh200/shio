@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type UIEvent } from "react";
 import { AnimatePresence, motion, useReducedMotion, type Transition } from "framer-motion";
-import { ArrowDown, AudioLines, Eye, EyeOff, GripHorizontal, Languages, Lock, PanelTopClose, PanelTopOpen, Pin, PinOff, Play, PointerOff, Settings as SettingsIcon, ShieldOff, Square, TriangleAlert, Unlock, X } from "lucide-react";
+import { ArrowDown, AudioLines, Eye, EyeOff, GripHorizontal, Languages, Lock, Minus, PanelTopClose, PanelTopOpen, Pause, Pin, PinOff, Play, Plus, PointerOff, Settings as SettingsIcon, ShieldOff, Square, TriangleAlert, Unlock, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ContextMenu, useContextMenu, type ContextMenuItem } from "@/components/layout/ContextMenu";
@@ -51,10 +51,15 @@ interface OverlayCardProps {
   onPatchSettings: (patch: Partial<OverlaySettings>) => void;
   onPin?: (segmentId: number | null) => void;
   onSnap?: (slot: OverlaySnap) => void;
+  onCycleTargetLanguage?: () => void;
+  onPause?: () => void;
+  onResume?: () => void;
+  onAdjustFontSize?: (delta: number) => void;
 }
 export function OverlayCard({
   settings, glossary = "", lines, interim, state, level, theme, privacyMode = false, pinned = null, secondary = false,
   onStart, onStop, onHide, onOpenMain, onToggleShowOriginal, onToggleShowTranslation, onPatchSettings, onPin, onSnap,
+  onCycleTargetLanguage, onPause, onResume, onAdjustFontSize,
 }: OverlayCardProps) {
   const { t } = useI18n();
   const reducedMotion = useReducedMotion() ?? false;
@@ -214,14 +219,19 @@ export function OverlayCard({
     if (pinned) onPin?.(null);
     else if (latestLine) onPin?.(latestLine.id);
   };
+  const paused = state.phase === "paused";
   const handleContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
     const items: ContextMenuItem[] = [
       { label: panelOpen ? t("关闭悬浮窗设置") : t("悬浮窗设置"), icon: SettingsIcon, onSelect: () => setPanelOpen((open) => !open) },
       { label: pinLabel, icon: pinned ? PinOff : Pin, onSelect: togglePin },
       { label: settings.showTranslation ? t("隐藏译文") : t("显示译文"), icon: Languages, onSelect: onToggleShowTranslation },
       { label: settings.showOriginal ? t("隐藏原文") : t("显示原文"), icon: settings.showOriginal ? EyeOff : Eye, onSelect: onToggleShowOriginal },
+      { label: t("切换目标语言"), icon: Languages, onSelect: onCycleTargetLanguage },
+      { label: t("字号增大"), icon: Plus, disabled: settings.autoFont, onSelect: () => onAdjustFontSize?.(1) },
+      { label: t("字号减小"), icon: Minus, disabled: settings.autoFont, onSelect: () => onAdjustFontSize?.(-1) },
       { label: settings.locked ? t("解锁位置") : t("锁定位置"), icon: settings.locked ? Unlock : Lock, onSelect: () => onPatchSettings({ locked: !settings.locked }) },
       { separator: true, label: "" },
+      ...(state.running ? [{ label: paused ? t("继续") : t("暂停"), icon: paused ? Play : Pause, onSelect: paused ? onResume : onPause }] : []),
       { label: state.running ? t("停止翻译") : t("开始翻译"), icon: state.running ? Square : Play, onSelect: state.running ? onStop : onStart },
       { label: t("打开主窗口"), icon: PanelTopOpen, onSelect: onOpenMain },
       { label: t("隐藏悬浮窗"), icon: PanelTopClose, onSelect: onHide },
@@ -317,6 +327,17 @@ export function OverlayCard({
               </TooltipTrigger>
               <TooltipContent side="bottom">{showOriginalLabel}</TooltipContent>
             </Tooltip>
+            {state.running ? (
+              paused ? (
+                <OverlayIconButton label={t("继续")} tooltip={t("继续会话")} onClick={() => onResume?.()} disabled={!onResume}>
+                  <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                </OverlayIconButton>
+              ) : (
+                <OverlayIconButton label={t("暂停")} tooltip={t("暂停会话")} onClick={() => onPause?.()} disabled={!onPause}>
+                  <Pause className="h-3 w-3 fill-current" aria-hidden="true" />
+                </OverlayIconButton>
+              )
+            ) : null}
             {state.running ? (
               <OverlayIconButton label={t("停止")} tooltip={t("停止会话")} onClick={onStop}>
                 <Square className="h-3 w-3 fill-current" aria-hidden="true" />

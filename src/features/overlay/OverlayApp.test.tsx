@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applySettingsPatch, IDLE_PIPELINE_STATE, makeSettings } from "@/test/fixtures";
@@ -51,6 +51,9 @@ function setupInvoke(current: Settings, overrides: Record<string, unknown> = {})
       toggle_overlay_show_original: { ...current, overlay: { ...current.overlay, showOriginal: !current.overlay.showOriginal } },
       toggle_overlay_show_translation: { ...current, overlay: { ...current.overlay, showTranslation: !current.overlay.showTranslation } },
       patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(current, args?.patch),
+      pause_session: { ...RUNNING_STATE, phase: "paused" },
+      resume_session: RUNNING_STATE,
+      cycle_target_language: { ...current, translation: { ...current.translation, targetLanguage: "en" } },
       ...overrides,
     }),
   );
@@ -293,6 +296,31 @@ describe("OverlayApp", () => {
       bus.emitPin({ segment: SEGMENT });
     });
     expect(await screen.findByTestId("overlay-pin-bar")).toHaveTextContent("你好");
+  });
+
+  it("adjusts font size from the context menu", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<OverlayApp />);
+    await screen.findByText("等待音频…");
+
+    fireEvent.contextMenu(screen.getByTestId("overlay-frame"));
+    await user.click(await screen.findByRole("menuitem", { name: "字号增大" }));
+
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { overlay: { fontSize: 23 } } }));
+  });
+
+  it("pauses and resumes a running session from the top bar", async () => {
+    const user = userEvent.setup();
+    setupInvoke(makeSettings(), { pipeline_state: RUNNING_STATE });
+    renderWithProviders(<OverlayApp />);
+
+    await user.click(await screen.findByRole("button", { name: "暂停" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("pause_session"));
+    expect(await screen.findByRole("button", { name: "继续" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "继续" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("resume_session"));
+    expect(await screen.findByRole("button", { name: "暂停" })).toBeInTheDocument();
   });
 
   it("shows a privacy badge when history is disabled", async () => {
