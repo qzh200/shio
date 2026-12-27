@@ -248,6 +248,15 @@ describe("OverlaySection switches and selects", () => {
     await waitFor(() => expect(patchCalls()).toContainEqual({ overlay: { fontFamily: "PingFang SC" } }));
   });
 
+  it("changes text alignment via segmented control and reflects it in the preview", async () => {
+    const user = userEvent.setup();
+    const first = renderSection(overlay({ textAlign: "center" }));
+    expect(screen.getByText("示例字幕").closest(".overlay-text")).toHaveStyle({ textAlign: "center" });
+    first.unmount();
+    renderSection();
+    await user.click(screen.getByRole("button", { name: "右对齐" }));
+    await waitFor(() => expect(patchCalls()).toContainEqual({ overlay: { textAlign: "right" } }));
+  });
   it("changes layout and style preset via segmented controls", async () => {
     const user = userEvent.setup();
     renderSection();

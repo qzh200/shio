@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref, type UIEvent } from "react";
 import { AnimatePresence, motion, useReducedMotion, type Transition } from "framer-motion";
-import { ArrowDown, AudioLines, Eye, EyeOff, GripHorizontal, Lock, Minus, PanelTopClose, PanelTopOpen, Pause, Pin, PinOff, Play, Plus, PointerOff, RotateCcw, Settings as SettingsIcon, ShieldOff, Square, TriangleAlert, Unlock, X, type LucideIcon } from "lucide-react";
+import { ArrowDown, AudioLines, Eye, EyeOff, GripHorizontal, Lock, Minus, PanelTopClose, PanelTopOpen, Pause, Play, Plus, PointerOff, RotateCcw, Settings as SettingsIcon, ShieldOff, Square, TriangleAlert, Unlock, type LucideIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ContextMenu, useContextMenu, type ContextMenuItem } from "@/components/layout/ContextMenu";
@@ -49,13 +49,13 @@ function OverlayLine({ id, enter, transition, opacity, dir, className, style, ch
   return <motion.div data-testid={`overlay-line-${id}`} initial={enter} animate={{ opacity, y: 0 }} transition={transition} dir={dir} className={className} style={style}>{children}</motion.div>;
 }
 interface OverlayCardProps {
-  settings: OverlaySettings; lines: SubtitleSegment[]; interim: InterimSubtitle | null; state: PipelineState; level: number; theme: ResolvedTheme; privacyMode?: boolean; pinned?: SubtitleSegment | null; translationEnabled?: boolean;
+  settings: OverlaySettings; lines: SubtitleSegment[]; interim: InterimSubtitle | null; state: PipelineState; level: number; theme: ResolvedTheme; privacyMode?: boolean; translationEnabled?: boolean;
   onStart: () => void; onStop: () => void; onHide: () => void; onOpenMain: () => void; onOpenOverlaySettings: () => void; onToggleShowOriginal: () => void; onToggleShowTranslation: () => void; onPatchSettings: (patch: Partial<OverlaySettings>) => void;
-  onPin: (segmentId: number | null) => void; onPause: () => void; onResume: () => void; onAdjustFontSize: (delta: number) => void; onResetPosition: () => void;
+  onPause: () => void; onResume: () => void; onAdjustFontSize: (delta: number) => void; onResetPosition: () => void;
 }
 export function OverlayCard({
-  settings, lines, interim, state, level, theme, privacyMode = false, pinned = null, translationEnabled = true,
-  onStart, onStop, onHide, onOpenMain, onOpenOverlaySettings, onToggleShowOriginal, onToggleShowTranslation, onPatchSettings, onPin, onPause, onResume, onAdjustFontSize, onResetPosition,
+  settings, lines, interim, state, level, theme, privacyMode = false, translationEnabled = true,
+  onStart, onStop, onHide, onOpenMain, onOpenOverlaySettings, onToggleShowOriginal, onToggleShowTranslation, onPatchSettings, onPause, onResume, onAdjustFontSize, onResetPosition,
 }: OverlayCardProps) {
   const { t } = useI18n();
   const reducedMotion = useReducedMotion() ?? false, meta = PHASE_META[sessionPhase(state.phase)], pulse = state.running && state.phase !== "idle" && state.phase !== "error" && state.phase !== "paused";
@@ -75,12 +75,10 @@ export function OverlayCard({
   // minimal 预设沿用主题的 --text-strong / --text-muted，避免覆盖为自引用变量；其余预设按解析出的文字颜色派生弱化色。
   const subtitleVars = (resolved.textColor ? (resolved.mutedTextColor ? { color: resolved.textColor } : { color: resolved.textColor, "--text-strong": resolved.textColor, "--text-muted": `color-mix(in srgb, ${resolved.textColor} 78%, transparent)` }) : undefined) as CSSProperties | undefined;
   const surfaceStyle: CSSProperties = { opacity: resolved.opacity, ...(resolved.background ? { background: resolved.background } : {}), ...(resolved.transparent ? { background: "transparent" } : {}) };
-  const contentStyle: CSSProperties = { ...subtitleVars, fontSize: `${effectiveFontSize}px`, lineHeight: OVERLAY_LINE_HEIGHT, ...(settings.fontFamily ? { fontFamily: settings.fontFamily } : {}) };
+  const contentStyle: CSSProperties = { ...subtitleVars, fontSize: `${effectiveFontSize}px`, lineHeight: OVERLAY_LINE_HEIGHT, textAlign: settings.textAlign, ...(settings.fontFamily ? { fontFamily: settings.fontFamily } : {}) };
   const textEffectStyle = (fontSize: string | number): CSSProperties => ({ fontSize, lineHeight: OVERLAY_LINE_HEIGHT, textShadow: effects.textShadow, ...(effects.textStroke ? { WebkitTextStroke: effects.textStroke } : {}) });
   const privacyBadge = privacyMode ? <Badge variant="warning" data-testid="overlay-privacy-badge" title={t("隐私模式：不保存历史与音频")} className="pointer-events-none shrink-0 gap-1 border border-warning/40 px-1.5 py-0.5 text-[10px] leading-4"><ShieldOff className="h-2.5 w-2.5" aria-hidden="true" />{t("隐私模式")}</Badge> : null;
-  const latestLine = lines.length > 0 ? lines[lines.length - 1] : null;
-  const pinLabel = t("固定本句"), canPin = pinned !== null || latestLine !== null, paused = state.phase === "paused";
-  const togglePin = () => { if (pinned) onPin(null); else if (latestLine) onPin(latestLine.id); };
+  const paused = state.phase === "paused";
   const originalForced = !settings.showTranslation, originalShown = originalForced || settings.showOriginal;
   const handleContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
     const items: ContextMenuItem[] = [
@@ -92,7 +90,7 @@ export function OverlayCard({
     ];
     openContextMenu(event, items);
   };
-  const emptyState = lines.length === 0 && interim === null && !pinned, controlsVisible = emptyState || Boolean(state.error);
+  const emptyState = lines.length === 0 && interim === null, controlsVisible = emptyState || Boolean(state.error);
   return (
     <OverlayFrame idle={idle} reducedMotion={reducedMotion} onContextMenu={handleContextMenu}>
       <OverlaySurface contrast={resolved.contrast} style={surfaceStyle} />
@@ -107,7 +105,6 @@ export function OverlayCard({
             {privacyBadge}
           </div>
           <div className={cn("flex shrink-0 items-center gap-1", !reducedMotion && "transition-opacity duration-200", controlsVisible ? "opacity-100" : "opacity-0 group-hover/frame:opacity-100 group-focus-within/frame:opacity-100")}>
-            <OverlayToggleChip label={pinLabel} text={pinLabel} tooltip={pinned ? t("取消固定当前字幕") : t("固定当前字幕到顶部，滚动时仍可对照")} pressed={pinned !== null} disabled={!canPin} onClick={togglePin} Icon={pinned ? PinOff : Pin} />
             <OverlayIconButton label={t("悬浮窗设置")} tooltip={t("在主窗口中打开悬浮窗设置")} onClick={onOpenOverlaySettings}><SettingsIcon className="h-3.5 w-3.5" aria-hidden="true" /></OverlayIconButton>
             {translationEnabled ? (
               <div role="group" aria-label={t("显示")} className="flex items-center gap-1.5">
@@ -134,16 +131,6 @@ export function OverlayCard({
           </div>
         ) : (
           <div className="relative flex min-h-0 flex-1 flex-col justify-end pt-11">
-            {pinned ? (
-              <div data-testid="overlay-pin-bar" className="relative z-10 mx-4 mb-1.5 flex shrink-0 items-start gap-2 rounded-lg border border-primary/30 bg-[var(--surface-2)] px-2.5 py-1.5">
-                <Pin className="mt-0.5 h-3 w-3 shrink-0 text-primary" aria-hidden="true" />
-                <div className="min-w-0 flex-1">
-                  {pinned.translated ? <p dir={textDirection(pinned.targetLang, settings.autoDirection)} className="overlay-text m-0 whitespace-pre-wrap break-words font-medium text-ink" style={textEffectStyle("0.82em")}>{pinned.translated}</p> : null}
-                  <p dir={textDirection(pinned.detectedLang, settings.autoDirection)} className="overlay-text m-0 whitespace-pre-wrap break-words text-ink-muted" style={textEffectStyle("0.72em")}>{pinned.original}</p>
-                </div>
-                <button type="button" aria-label={t("取消固定")} onClick={() => onPin(null)} className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-[var(--surface-3)] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"><X className="h-3 w-3" aria-hidden="true" /></button>
-              </div>
-            ) : null}
             <OverlayScroll scrollRef={scrollRef} onScroll={handleScroll} className="min-h-0 overflow-y-auto px-5 pb-4 pt-2">
               <div className="flex flex-col gap-2">
                 <AnimatePresence initial={false}>
@@ -163,7 +150,7 @@ export function OverlayCard({
                     const originalBlock = showOriginalLine ? <p className={cn(originalCls, !settings.showTranslation && "font-medium text-ink", !settings.showTranslation && isLatest && settings.highlightCurrent && "font-semibold")} style={textEffectStyle(settings.showTranslation ? "0.78em" : "1em")} dir={textDirection(segment.detectedLang, settings.autoDirection)}>{segment.original}</p> : null;
                     return (
                       <OverlayLine key={segment.id} id={segment.id} enter={enter} transition={transition} opacity={dimmed ? 0.6 : 1} className={cn("flex shrink-0 flex-col gap-0.5", dimmed ? "opacity-60" : "opacity-100", sideBySide && "grid grid-cols-2 items-start gap-x-4 gap-y-0.5")}>
-                        {hasTranslation && directionChip ? <div className={cn("flex flex-wrap items-center gap-1.5", sideBySide && "col-span-2")}>{directionChip}</div> : null}
+                        {hasTranslation && directionChip ? <div className={cn("flex flex-wrap items-center gap-1.5", settings.textAlign === "center" ? "justify-center" : settings.textAlign === "right" ? "justify-end" : "justify-start", sideBySide && "col-span-2")}>{directionChip}</div> : null}
                         {sideBySide ? <>{originalBlock}<div className="flex min-w-0 flex-col gap-0.5">{translatedBlock}</div></> : <>{translatedBlock}{originalBlock}</>}
                       </OverlayLine>
                     );

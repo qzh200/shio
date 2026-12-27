@@ -20,7 +20,7 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
     proxy: { mode: "auto", url: "" },
     overlay: {
       opacity: 0.86, fontSize: 22, showOriginal: true, width: 760, height: 260, x: 100, y: 100, clickThrough: false, locked: false, backgroundColor: "", textColor: "", showTranslation: true, autoFont: false, fontFamily: "",
-      stylePreset: "classic", directionLabels: false, perMonitorPositions: {}, layout: "stacked", textShadow: 50, textStroke: 0, highlightCurrent: true, snapPosition: "none",
+      stylePreset: "classic", directionLabels: false, perMonitorPositions: {}, layout: "stacked", textAlign: "left", textShadow: 50, textStroke: 0, highlightCurrent: true, snapPosition: "none",
       followActiveMonitor: true, autoDirection: true,
     },
     general: {

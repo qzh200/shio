@@ -10,13 +10,7 @@ const invokeMock = vi.hoisted(() => vi.fn());
 // vi.hoisted 在静态 import 之前执行，只能用动态 import 复用测试辅助模块。
 const bus = await vi.hoisted(async () => {
   const { createEventMocks } = await import("@/test/tauri");
-  const base = createEventMocks();
-  const pinHandlers: Array<(payload: { segment: SubtitleSegment | null }) => void> = [];
-  return {
-    emit: base.emit, reset: () => { base.reset(); pinHandlers.length = 0; },
-    emitPin: (payload: { segment: SubtitleSegment | null }) => { for (const cb of pinHandlers) cb(payload); },
-    api: { ...base.api, onOverlayPin: vi.fn((cb: (payload: { segment: SubtitleSegment | null }) => void) => { pinHandlers.push(cb); return Promise.resolve(base.unlisten); }) },
-  };
+  return createEventMocks();
 });
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock, convertFileSrc: (path: string) => `asset://${path}` }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -24,7 +18,7 @@ vi.mock("@/lib/api/events", () => bus.api);
 const RUNNING_STATE = { running: true, sessionId: 1, phase: "listening" as const, error: null };
 function setupInvoke(current: Settings, overrides: Record<string, unknown> = {}) {
   invokeMock.mockImplementation(handleInvoke({
-    get_settings: current, pipeline_state: IDLE_PIPELINE_STATE, start_session: RUNNING_STATE, stop_session: IDLE_PIPELINE_STATE, hide_overlay: undefined, show_main_window: undefined, open_overlay_settings: undefined, get_overlay_pin: null,
+    get_settings: current, pipeline_state: IDLE_PIPELINE_STATE, start_session: RUNNING_STATE, stop_session: IDLE_PIPELINE_STATE, hide_overlay: undefined, show_main_window: undefined, open_overlay_settings: undefined,
     toggle_overlay_show_original: { ...current, overlay: { ...current.overlay, showOriginal: !current.overlay.showOriginal } },
     toggle_overlay_show_translation: { ...current, overlay: { ...current.overlay, showTranslation: !current.overlay.showTranslation } },
     patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(current, args?.patch),
@@ -73,7 +67,7 @@ describe("OverlayApp", () => {
     await ready(makeSettings({ translation: { ...makeSettings().translation, enabled: false } }));
     expect(screen.queryByRole("button", { name: "显示译文" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "显示原文" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "固定本句" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "悬浮窗设置" })).toBeInTheDocument();
   });
   it("keeps the original visible and locks its toggle while translation is hidden", async () => {
     const user = userEvent.setup(); await ready(overlay({ showTranslation: false, showOriginal: false })); await emit(["subtitle", SEGMENT]);
@@ -105,6 +99,12 @@ describe("OverlayApp", () => {
     expect(screen.getByTestId("overlay-card")).toHaveStyle({ background: "#000000", opacity: "0.78" });
     await emit(["settings-changed", overlay({ stylePreset: "minimal", opacity: 1 })]);
     await waitFor(() => expect(screen.getByTestId("overlay-card")).toHaveStyle({ background: "transparent", opacity: "1" }));
+  });
+  it("applies the configured text alignment to the overlay content", async () => {
+    await ready(overlay({ textAlign: "center" }));
+    expect(screen.getByTestId("overlay-content")).toHaveStyle({ textAlign: "center" });
+    await emit(["settings-changed", overlay({ textAlign: "right" })]);
+    await waitFor(() => expect(screen.getByTestId("overlay-content")).toHaveStyle({ textAlign: "right" }));
   });
   it("applies fixed line height, shadow, stroke and side-by-side layout from settings", async () => {
     await ready(overlay({ layout: "side-by-side", textShadow: 80, textStroke: 40, stylePreset: "custom", backgroundColor: "#101010", textColor: "#ffcc00" }));
@@ -153,16 +153,6 @@ describe("OverlayApp", () => {
     await emit(["subtitle", SEGMENT], ["subtitle", { ...SEGMENT, id: 10, original: "world", translated: "世界", translatedSecondary: null }]);
     const lines = screen.getAllByTestId("overlay-line-7");
     expect(lines[lines.length - 1]).toHaveClass("opacity-100"); expect(lines[lines.length - 1]).not.toHaveClass("opacity-60");
-  });
-  it("pins and unpins the latest subtitle and reacts to overlay-pin events", async () => {
-    const user = userEvent.setup(); await ready(makeSettings(), { set_overlay_pin: (args?: Record<string, unknown>) => (args?.segmentId === null ? null : SEGMENT) }); await emit(["subtitle", SEGMENT]);
-    await user.click(screen.getByRole("button", { name: "固定本句" })); await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("set_overlay_pin", { segmentId: 7 }));
-    expect(screen.getByRole("button", { name: "固定本句" })).toHaveAttribute("aria-pressed", "true");
-    const pinBar = await screen.findByTestId("overlay-pin-bar");
-    expect(pinBar).toHaveTextContent("你好"); expect(pinBar).toHaveTextContent("hello");
-    await user.click(within(pinBar).getByRole("button", { name: "取消固定" })); await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("set_overlay_pin", { segmentId: null }));
-    await waitFor(() => expect(screen.queryByTestId("overlay-pin-bar")).not.toBeInTheDocument());
-    await act(async () => { bus.emitPin({ segment: SEGMENT }); }); expect(await screen.findByTestId("overlay-pin-bar")).toHaveTextContent("你好");
   });
   it("adjusts font size from the context menu", async () => {
     const user = userEvent.setup(); await ready(); fireEvent.contextMenu(screen.getByTestId("overlay-frame"));

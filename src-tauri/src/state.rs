@@ -1,4 +1,4 @@
-use crate::{audio, domain::{error::{AppError, AppResult}, settings::Settings, subtitle::{LiveSessionOptions, PipelineState, SubtitleSegment}}, paths, pipeline::{EventSink, PipelineService, ProviderFactory, SourceFactory}, providers::{cache::TranslationCache, expand_tilde, whisper_models}, shortcuts::ShortcutRegistration, storage::{history_store::{remove_database_files, SqliteHistoryStore}, secrets::{self, SecretStore}, settings_store::SettingsStore}};
+use crate::{audio, domain::{error::{AppError, AppResult}, settings::Settings, subtitle::{LiveSessionOptions, PipelineState}}, paths, pipeline::{EventSink, PipelineService, ProviderFactory, SourceFactory}, providers::{cache::TranslationCache, expand_tilde, whisper_models}, shortcuts::ShortcutRegistration, storage::{history_store::{remove_database_files, SqliteHistoryStore}, secrets::{self, SecretStore}, settings_store::SettingsStore}};
 use std::{collections::{HashMap, HashSet}, fs, io::ErrorKind, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex, RwLock}};
 type Sink = EventSink; type Sec = Arc<dyn SecretStore>;
 pub struct AppState {
@@ -7,7 +7,7 @@ pub struct AppState {
     pub quitting: AtomicBool, pub downloading_models: Mutex<HashSet<String>>,
     pub overlay_move_generation: AtomicU64, pub overlay_resize_generation: AtomicU64, pub main_resize_generation: AtomicU64, pub pending_main_size: Mutex<Option<(u32, u32)>>,
     pub settings_write: Mutex<()>, pub shortcut_status: Mutex<Vec<ShortcutRegistration>>, pub translation_cache: Arc<TranslationCache>,
-    pub pinned_segment: Mutex<Option<SubtitleSegment>>, pub media_tasks: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub media_tasks: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 impl AppState {
     #[cfg(test)]
@@ -32,7 +32,7 @@ impl AppState {
             settings: RwLock::new(settings), settings_store, secrets, history, pipeline, quitting: AtomicBool::new(false), downloading_models: Mutex::new(HashSet::new()),
             overlay_move_generation: AtomicU64::new(0), overlay_resize_generation: AtomicU64::new(0), main_resize_generation: AtomicU64::new(0), pending_main_size: Mutex::new(None),
             settings_write: Mutex::new(()), shortcut_status: Mutex::new(Vec::new()), translation_cache,
-            pinned_segment: Mutex::new(None), media_tasks: Mutex::new(HashMap::new()),
+            media_tasks: Mutex::new(HashMap::new()),
         })
     }
     pub async fn start_live_session(&self, resume: bool, options: Option<LiveSessionOptions>) -> AppResult<PipelineState> {

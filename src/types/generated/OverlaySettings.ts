@@ -3,5 +3,6 @@ import type { OverlayLayout } from "./OverlayLayout";
 import type { OverlayPosition } from "./OverlayPosition";
 import type { OverlaySnap } from "./OverlaySnap";
 import type { OverlayStylePreset } from "./OverlayStylePreset";
+import type { OverlayTextAlign } from "./OverlayTextAlign";
 
-export type OverlaySettings = { opacity: number, fontSize: number, showOriginal: boolean, width: number, height: number, x: number, y: number, clickThrough: boolean, locked: boolean, backgroundColor: string, textColor: string, showTranslation: boolean, autoFont: boolean, fontFamily: string, stylePreset: OverlayStylePreset, directionLabels: boolean, perMonitorPositions: { [key in string]: OverlayPosition }, layout: OverlayLayout, textShadow: number, textStroke: number, highlightCurrent: boolean, snapPosition: OverlaySnap, followActiveMonitor: boolean, autoDirection: boolean, };
+export type OverlaySettings = { opacity: number, fontSize: number, showOriginal: boolean, width: number, height: number, x: number, y: number, clickThrough: boolean, locked: boolean, backgroundColor: string, textColor: string, showTranslation: boolean, autoFont: boolean, fontFamily: string, stylePreset: OverlayStylePreset, directionLabels: boolean, perMonitorPositions: { [key in string]: OverlayPosition }, layout: OverlayLayout, textAlign: OverlayTextAlign, textShadow: number, textStroke: number, highlightCurrent: boolean, snapPosition: OverlaySnap, followActiveMonitor: boolean, autoDirection: boolean, };

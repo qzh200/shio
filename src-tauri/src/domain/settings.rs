@@ -163,7 +163,7 @@ pub struct OverlaySettings {
     pub opacity: f32, pub font_size: u32, pub show_original: bool, pub width: u32, pub height: u32, pub x: i32, pub y: i32, pub click_through: bool, pub locked: bool,
     pub background_color: String, pub text_color: String, pub show_translation: bool, pub auto_font: bool, pub font_family: String, pub style_preset: OverlayStylePreset,
     pub direction_labels: bool, pub per_monitor_positions: std::collections::BTreeMap<String, OverlayPosition>,
-    pub layout: OverlayLayout, pub text_shadow: u32, pub text_stroke: u32, pub highlight_current: bool, pub snap_position: OverlaySnap,
+    pub layout: OverlayLayout, pub text_align: OverlayTextAlign, pub text_shadow: u32, pub text_stroke: u32, pub highlight_current: bool, pub snap_position: OverlaySnap,
     pub follow_active_monitor: bool, pub auto_direction: bool,
 }
 impl Default for OverlaySettings {
@@ -171,7 +171,7 @@ impl Default for OverlaySettings {
         Self {
             opacity: 0.86, font_size: 22, show_original: true, width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false,
             background_color: String::new(), text_color: String::new(), show_translation: true, auto_font: false, font_family: String::new(), style_preset: OverlayStylePreset::Classic,
-            direction_labels: false, per_monitor_positions: std::collections::BTreeMap::new(), layout: OverlayLayout::Stacked,
+            direction_labels: false, per_monitor_positions: std::collections::BTreeMap::new(), layout: OverlayLayout::Stacked, text_align: OverlayTextAlign::Left,
             text_shadow: 50, text_stroke: 0, highlight_current: true, snap_position: OverlaySnap::None, follow_active_monitor: true, auto_direction: true,
         }
     }
@@ -179,6 +179,7 @@ impl Default for OverlaySettings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum OverlayStylePreset { #[default] Classic, Cinema, Minimal, #[serde(rename = "high-contrast")] HighContrast, Custom }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase")] pub struct OverlayPosition { pub x: i32, pub y: i32 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "kebab-case")] pub enum OverlayLayout { #[default] Stacked, SideBySide }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum OverlayTextAlign { #[default] Left, Center, Right }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "kebab-case")] pub enum OverlaySnap { #[default] None, TopCenter, BottomCenter, TopLeft, TopRight, BottomLeft, BottomRight }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)]
 pub struct GeneralSettings {
@@ -277,7 +278,7 @@ mod tests {
         assert!(value["translation"].get("glossary").is_none() && value["translation"].get("glossaryCheck").is_none() && value["translation"].get("glossaryProfiles").is_none());
         assert!(value["overlay"].get("highlightTerms").is_none());
         assert_eq!((p.asr.sherpa.clone(), p.translation.provider, p.translation.target_language.as_str()), (SherpaConfig::default(), TranslationProviderKind::DeepL, "en"));
-        assert_eq!((p.overlay.opacity, p.overlay.show_original, p.overlay.style_preset, p.general.theme, p.general.language), (0.5, false, OverlayStylePreset::Classic, ThemeMode::Dark, UiLanguage::Zh));
+        assert_eq!((p.overlay.opacity, p.overlay.show_original, p.overlay.style_preset, p.overlay.text_align, p.general.theme, p.general.language), (0.5, false, OverlayStylePreset::Classic, OverlayTextAlign::Left, ThemeMode::Dark, UiLanguage::Zh));
         assert_eq!((p.general.shortcuts.clone(), p.history.clone()), (ShortcutSettings::default(), HistorySettings::default()));
         assert!(p.validate().is_ok());
     }

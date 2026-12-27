@@ -9,7 +9,7 @@ mod tests {
         AudioCaptureTestResult, DailyUsage, ExportVariant, MediaImportTask, MediaProgressPayload, SessionPage, TranslationMemoryEntry, UsageStats,
     };
     use crate::domain::subtitle::{InterimSubtitle, LiveSessionOptions, PipelinePhase, PipelineState, SessionSearchResult, SessionSummary, SubtitleSegment};
-    use crate::frontend_events::{AudioLevelPayload, ModelDownloadPayload, NavigatePayload, OverlayPinPayload, PipelineDroppedPayload, PipelineErrorPayload, RetranslateProgressPayload, UpdateProgressPayload};
+    use crate::frontend_events::{AudioLevelPayload, ModelDownloadPayload, NavigatePayload, PipelineDroppedPayload, PipelineErrorPayload, RetranslateProgressPayload, UpdateProgressPayload};
     use crate::shortcuts::ShortcutRegistration;
     use crate::storage::history_store::ExportFormat;
     use std::path::Path;
@@ -32,7 +32,7 @@ mod tests {
         export::<ExportVariant>(&cfg); export::<MediaImportTask>(&cfg); export::<MediaProgressPayload>(&cfg); export::<TranslationMemoryEntry>(&cfg);
         export::<AudioCaptureTestResult>(&cfg);
         export::<PipelineDroppedPayload>(&cfg); export::<RetranslateProgressPayload>(&cfg); export::<PipelineErrorPayload>(&cfg); export::<AudioLevelPayload>(&cfg);
-        export::<ModelDownloadPayload>(&cfg); export::<UpdateProgressPayload>(&cfg); export::<OverlayPinPayload>(&cfg); export::<NavigatePayload>(&cfg);
+        export::<ModelDownloadPayload>(&cfg); export::<UpdateProgressPayload>(&cfg); export::<NavigatePayload>(&cfg);
         export::<ReadinessItem>(&cfg); export::<ReadinessIssue>(&cfg); export::<EngineReadiness>(&cfg); export::<DataStats>(&cfg); export::<AppInfo>(&cfg); export::<AsrTestOutput>(&cfg);
         export::<TranslationTestOutput>(&cfg); export::<SecretStatus>(&cfg); export::<ApiKeyField>(&cfg); export::<SettingsResetSection>(&cfg); export::<UpdateInfo>(&cfg);
         export::<AudioDeviceInfo>(&cfg); export::<AudioProcessInfo>(&cfg); export::<ShortcutRegistration>(&cfg); export::<ExportFormat>(&cfg);

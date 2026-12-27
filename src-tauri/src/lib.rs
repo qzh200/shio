@@ -121,7 +121,7 @@ pub fn run() {
             export_sessions set_session_favorite delete_segment usage_stats backup_data restore_backup session_audio_path last_open_session end_open_session set_history_encryption hide_overlay
             toggle_overlay toggle_overlay_show_original toggle_overlay_show_translation get_overlay_visible show_main_window open_overlay_settings set_overlay_click_through reset_overlay_position test_asr test_translation list_speech_models download_speech_model delete_speech_model
             engine_readiness open_data_dir open_logs_dir data_stats app_info clear_translation_cache notify_user
-            retranslate_segments cancel_retranslate update_segment snap_overlay set_overlay_pin get_overlay_pin export_session_audio import_media_file cancel_media_import delete_sessions delete_segments
+            retranslate_segments cancel_retranslate update_segment snap_overlay export_session_audio import_media_file cancel_media_import delete_sessions delete_segments
             list_translation_memory delete_translation_memory clear_translation_memory test_audio_capture export_live_subtitles retry_live_segments
         ])
         .run(tauri::generate_context!())

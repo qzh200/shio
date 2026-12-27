@@ -1,8 +1,7 @@
 use super::settings::{emit_changed, persist_settings_emit};
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::{OverlayPosition, OverlaySettings, OverlaySnap, Settings};
-use crate::domain::subtitle::SubtitleSegment;
-use crate::frontend_events::{NavigatePayload, OverlayPinPayload, EVENT_NAVIGATE, EVENT_OVERLAY_PIN, EVENT_OVERLAY_VISIBILITY};
+use crate::frontend_events::{NavigatePayload, EVENT_NAVIGATE, EVENT_OVERLAY_VISIBILITY};
 use crate::state::AppState;
 use crate::storage::secrets;
 use std::sync::atomic::Ordering;
@@ -286,15 +285,6 @@ pub(crate) fn open_overlay_settings_generic<R: Runtime>(app: &AppHandle<R>) -> R
     })?;
     Ok(())
 }
-pub fn set_overlay_pin_inner<R: Runtime>(app: &AppHandle<R>, state: &AppState, segment_id: Option<i64>) -> AppResult<Option<SubtitleSegment>> {
-    let segment = match segment_id { Some(id) if id >= 0 => state.history.segment(id).ok(), _ => None };
-    *state.pinned_segment.lock().unwrap() = segment.clone();
-    if let Err(err) = app.emit(EVENT_OVERLAY_PIN, OverlayPinPayload { segment: segment.clone() }) { log::warn!("发送固定字幕事件失败：{err}"); }
-    Ok(segment)
-}
-#[tauri::command] pub fn set_overlay_pin(app: H, state: St<'_>, segment_id: Option<i64>) -> Res<Option<SubtitleSegment>> { set_overlay_pin_inner(&app, &state, segment_id) }
-#[tauri::command] pub fn get_overlay_pin(state: St<'_>) -> Res<Option<SubtitleSegment>> { Ok(state.pinned_segment.lock().unwrap().clone()) }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,7 +317,6 @@ mod tests {
         assert!(clamp_overlay_position(5000.0, 0.0, 760.0, 260.0, &small).0 <= 520.0 + 1e-6 && clamp_overlay_position(0.0, 5000.0, 760.0, 260.0, &small).1 <= 160.0 + 1e-6);
     }
 
-    use crate::domain::subtitle::NewSegment;
     use tauri::test::MockRuntime;
     use tauri::{WebviewUrl, WebviewWindowBuilder};
     fn mock_app_with_state() -> (tempfile::TempDir, tauri::App<MockRuntime>) {
@@ -398,13 +387,6 @@ mod tests {
         toggle_overlay_generic(app.handle()).unwrap();
         show_main_window_generic(app.handle()).unwrap();
         open_overlay_settings_generic(app.handle()).unwrap();
-        // 固定字幕与状态命令
-        let session = st.history.create_session("en", "zh-CN").unwrap();
-        let segment_id = st.history.add_segment(session, NewSegment { ts_ms: 1_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
-        assert_eq!(set_overlay_pin_inner(app.handle(), &st, Some(segment_id)).unwrap().unwrap().id, segment_id);
-        assert!(get_overlay_pin(st.clone()).unwrap().is_some());
-        assert!(set_overlay_pin_inner(app.handle(), &st, Some(-1)).unwrap().is_none());
-        assert!(get_overlay_pin(st.clone()).unwrap().is_none());
         // 切换开关与保存
         assert!(toggle_overlay_click_through(app.handle()).unwrap().overlay.click_through);
         assert!(toggle_overlay_locked(app.handle()).unwrap().overlay.locked);
@@ -412,7 +394,6 @@ mod tests {
         assert_eq!((saved.overlay.x, saved.overlay.y), (111, 222));
         let saved = save_overlay(app.handle(), &st, |o| o.snap_position = OverlaySnap::TopCenter).unwrap();
         assert_eq!(saved.overlay.snap_position, OverlaySnap::TopCenter);
-        assert_eq!(set_overlay_pin_inner(app.handle(), &st, None).unwrap(), None);
         assert!(saved.overlay.snap_position == OverlaySnap::TopCenter);
         // 缺少窗口时的安全返回
         let (_dir2, empty_app) = mock_app_with_state();
