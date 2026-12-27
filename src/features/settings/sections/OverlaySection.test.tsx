@@ -1,12 +1,11 @@
-import { useState } from "react";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { applySettingsPatch, makeSettings } from "@/test/fixtures";
 import { handleInvoke } from "@/test/tauri";
 import { createTestQueryClient, renderWithProviders } from "@/test/render";
 import { SETTINGS_QUERY_KEY } from "../useSettings";
-import type { Settings, WebOverlayInfo } from "@/types";
+import type { Settings } from "@/types";
 import { OverlaySection } from "./OverlaySection";
 
 const invokeMock = vi.hoisted(() => vi.fn());
@@ -18,7 +17,6 @@ vi.mock("@/lib/api/events", () => bus.api);
 vi.mock("sonner", () => ({ toast: toastMock }));
 
 const BASE_SETTINGS = makeSettings();
-const WEB_INFO: WebOverlayInfo = { enabled: true, port: 17890, token: "secret-token", url: "http://127.0.0.1:17890", remoteUrl: "http://192.168.1.5:17890" };
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (reason?: unknown) => void };
 function deferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void, reject!: (reason?: unknown) => void;
@@ -30,12 +28,10 @@ function setupInvoke(overrides: Record<string, unknown> = {}) {
   invokeMock.mockImplementation(handleInvoke({
     get_settings: BASE_SETTINGS,
     patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(BASE_SETTINGS, args?.patch),
-    set_overlay_window_mode: undefined,
     snap_overlay: undefined,
     reset_overlay_position: BASE_SETTINGS,
     toggle_overlay: undefined,
     get_overlay_visible: true,
-    get_web_overlay_info: WEB_INFO,
     ...overrides,
   }));
 }
@@ -47,17 +43,13 @@ function renderSection(value = overlay(), theme: Settings["general"]["theme"] = 
 }
 const patchCalls = () => invokeMock.mock.calls.filter(([command]) => command === "patch_settings").map(([, args]) => (args as { patch?: unknown } | undefined)?.patch);
 const commandCalls = (command: string) => invokeMock.mock.calls.filter(([name]) => name === command);
-const writeText = vi.fn(async () => {});
 
 beforeEach(() => {
   invokeMock.mockReset();
   toastMock.success.mockReset();
   toastMock.error.mockReset();
   bus.reset();
-  writeText.mockReset();
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
 });
-afterEach(() => { Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined }); });
 
 describe("OverlaySection preview", () => {
   it("renders translation and original according to the visibility switches", () => {
@@ -91,14 +83,20 @@ describe("OverlaySection preview", () => {
     expect(screen.getByText("已开启自动字号，字号会根据行数与窗口高度自动计算；关闭自动字号后可手动调整。")).toBeInTheDocument();
   });
 
-  it("shows font color for every preset and background color only for the custom preset", () => {
+  it("shows custom background and text colors only for the custom preset inside advanced options", async () => {
+    const user = userEvent.setup();
     const first = renderSection(overlay({ stylePreset: "classic" }));
+    expect(screen.queryByRole("button", { name: "高级选项" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("字体颜色")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
     expect(screen.queryByLabelText("背景颜色")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("字体颜色")).toHaveValue("");
+    expect(screen.queryByLabelText("字体颜色")).not.toBeInTheDocument();
     expect(screen.queryByRole("spinbutton", { name: "行高" })).not.toBeInTheDocument();
     first.unmount();
 
     renderSection(overlay({ stylePreset: "custom", backgroundColor: "#112233", textColor: "#ff0000", opacity: 0.7 }));
+    expect(screen.queryByLabelText("背景颜色")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
     expect(screen.getByLabelText("背景颜色")).toHaveValue("#112233");
     expect(screen.getByLabelText("字体颜色")).toHaveValue("#ff0000");
     const preview = screen.getByTestId("overlay-preview");
@@ -129,8 +127,10 @@ describe("OverlaySection preview", () => {
 
 describe("OverlaySection sliders and color fields", () => {
   it("commits every slider change via blur and patch_settings", async () => {
+    const user = userEvent.setup();
     renderSection();
     for (const removed of ["最大行数", "悬浮窗宽度", "悬浮窗高度"]) expect(screen.queryByRole("spinbutton", { name: removed })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
     const cases: Array<[string, string, number]> = [
       ["不透明度", "0.5", 0.5], ["字号", "30", 30],
       ["文字阴影", "20", 20], ["文字描边", "10", 10],
@@ -160,7 +160,9 @@ describe("OverlaySection sliders and color fields", () => {
   });
 
   it("commits custom color text and picker values", async () => {
+    const user = userEvent.setup();
     renderSection(overlay({ stylePreset: "custom", backgroundColor: "not-a-color", textColor: "#ffffff" }));
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
     const picker = screen.getByLabelText("背景颜色取色器") as HTMLInputElement;
     expect(picker.value).toBe("#0b1219");
     fireEvent.change(picker, { target: { value: "#abcdef" } });
@@ -184,32 +186,62 @@ function keyFor(label: string): string {
 }
 
 describe("OverlaySection switches and selects", () => {
+  it("hides advanced overlay controls until expanded", async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const toggle = screen.getByRole("button", { name: "高级选项" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("switch", { name: "自动字号" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "字体" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("spinbutton", { name: "文字阴影" })).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "显示原文" })).toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("switch", { name: "自动字号" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "字体" })).toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "文字阴影" })).toBeInTheDocument();
+  });
+
   it("patches every switch in the overlay settings", async () => {
     const user = userEvent.setup();
     renderSection();
-    const switches: Array<[string, string, boolean]> = [
+    const mainSwitches: Array<[string, string, boolean]> = [
       ["显示原文", "showOriginal", true], ["显示译文", "showTranslation", true], ["点击穿透", "clickThrough", false], ["锁定位置", "locked", false],
-      ["自动字号", "autoFont", false], ["高亮术语", "highlightTerms", false], ["高亮当前行", "highlightCurrent", true], ["显示说话人", "speakerLabels", true],
-      ["显示翻译方向", "directionLabels", false], ["自动文字方向", "autoDirection", true], ["跟随活动显示器", "followActiveMonitor", true],
     ];
-    for (const [label, key, initial] of switches) {
+    for (const [label, key, initial] of mainSwitches) {
       const control = screen.getByRole("switch", { name: label });
       expect(control).toHaveAttribute("aria-checked", String(initial));
       await user.click(control);
       await waitFor(() => expect(patchCalls()).toContainEqual({ overlay: { [key]: !initial } }));
     }
+    expect(screen.queryByRole("switch", { name: "显示说话人" })).not.toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "背景模糊" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
+    const advancedSwitches: Array<[string, string, boolean]> = [
+      ["自动字号", "autoFont", false], ["高亮当前行", "highlightCurrent", true],
+      ["显示翻译方向", "directionLabels", false], ["自动文字方向", "autoDirection", true], ["跟随活动显示器", "followActiveMonitor", true],
+    ];
+    for (const [label, key, initial] of advancedSwitches) {
+      const control = screen.getByRole("switch", { name: label });
+      expect(control).toHaveAttribute("aria-checked", String(initial));
+      await user.click(control);
+      await waitFor(() => expect(patchCalls()).toContainEqual({ overlay: { [key]: !initial } }));
+    }
   });
 
   it("changes font family including the default option and custom fonts", async () => {
     const user = userEvent.setup();
     const first = renderSection(overlay({ fontFamily: "Consolas" }));
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
     await user.click(screen.getByRole("combobox", { name: "字体" }));
     await user.click(await screen.findByRole("option", { name: "系统默认字体" }));
     await waitFor(() => expect(patchCalls()).toContainEqual({ overlay: { fontFamily: "" } }));
     first.unmount();
 
     renderSection(overlay({ fontFamily: "Comic Sans MS" }));
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
     await user.click(screen.getByRole("combobox", { name: "字体" }));
     expect(await screen.findByRole("option", { name: "Comic Sans MS" })).toBeInTheDocument();
     await user.click(screen.getByRole("option", { name: "PingFang SC" }));
@@ -223,38 +255,8 @@ describe("OverlaySection switches and selects", () => {
     await waitFor(() => expect(patchCalls()).toContainEqual({ overlay: { layout: "side-by-side" } }));
     await user.click(screen.getByRole("button", { name: "影院" }));
     await waitFor(() => expect(patchCalls()).toContainEqual({ overlay: { stylePreset: "cinema" } }));
-  });
-
-  it("switches window mode, refreshes settings and ignores the active mode", async () => {
-    const user = userEvent.setup();
-    const updated = makeSettings({ overlay: overlay({ windowMode: "split" }) });
-    const { client } = renderSection(overlay(), "system", { get_settings: updated, set_overlay_window_mode: undefined });
-    const single = screen.getByRole("button", { name: "单窗口" });
-    expect(single).toHaveAttribute("aria-pressed", "true");
-    await user.click(single);
-    expect(commandCalls("set_overlay_window_mode")).toHaveLength(0);
-
-    await user.click(screen.getByRole("button", { name: "分屏双窗口" }));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("set_overlay_window_mode", { mode: "split" }));
-    await waitFor(() => expect(client.getQueryData(SETTINGS_QUERY_KEY)).toEqual(updated));
-    expect(invokeMock).toHaveBeenCalledWith("get_settings");
-  });
-
-  it("disables window mode while switching and reports failures", async () => {
-    const user = userEvent.setup();
-    const pending = deferred<void>();
-    const { unmount: cleanupFirst } = renderSection(overlay(), "system", { set_overlay_window_mode: () => pending.promise });
-    await user.click(screen.getByRole("button", { name: "分屏双窗口" }));
-    expect(screen.getByRole("button", { name: "单窗口" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "分屏双窗口" })).toBeDisabled();
-    pending.resolve();
-    await waitFor(() => expect(screen.getByRole("button", { name: "单窗口" })).toBeEnabled());
-    cleanupFirst();
-
-    const failing = renderSection(overlay(), "system", { set_overlay_window_mode: () => Promise.reject(new Error("模式失败")) });
-    await user.click(screen.getByRole("button", { name: "分屏双窗口" }));
-    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith("切换悬浮窗模式失败：模式失败"));
-    failing.unmount();
+    expect(screen.queryByRole("button", { name: "单窗口" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "分屏双窗口" })).not.toBeInTheDocument();
   });
 
   it("snaps to an edge, patches none and resets the position", async () => {
@@ -349,81 +351,5 @@ describe("OverlaySection switches and selects", () => {
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith("切换悬浮窗失败：无法切换"));
     expect(screen.getByRole("button", { name: "隐藏悬浮窗" })).toBeEnabled();
     expect(screen.getByRole("status", { name: "" })).toHaveTextContent("显示中");
-  });
-});
-
-describe("OverlaySection web overlay and remote control", () => {
-  it("keeps the web info hidden and patches both switches when disabled", async () => {
-    const user = userEvent.setup();
-    renderSection();
-    expect(invokeMock).not.toHaveBeenCalledWith("get_web_overlay_info");
-    expect(screen.getByText("开启后会自动生成访问令牌，并显示浏览器源与远程控制地址。")).toBeInTheDocument();
-    expect(screen.queryByRole("spinbutton", { name: "Web 悬浮窗端口" })).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole("switch", { name: "Web 悬浮窗" }));
-    await waitFor(() => expect(patchCalls()).toContainEqual({ overlay: { webOverlayEnabled: true } }));
-    await user.click(screen.getByRole("switch", { name: "远程控制" }));
-    await waitFor(() => expect(patchCalls()).toContainEqual({ overlay: { remoteControlEnabled: true } }));
-  });
-
-  it("loads web info, shows loading first, copies the address and commits the port", async () => {
-    const pending = deferred<WebOverlayInfo>();
-    renderSection(overlay({ webOverlayEnabled: true, remoteControlEnabled: false }), "system", { get_web_overlay_info: () => pending.promise });
-    expect(screen.getByText("正在启动 Web 悬浮窗服务…")).toBeInTheDocument();
-    expect(screen.getByRole("spinbutton", { name: "Web 悬浮窗端口" })).toHaveValue(17890);
-    pending.resolve(WEB_INFO);
-
-    const token = await screen.findByLabelText("访问令牌");
-    expect(token).toHaveValue("secret-token");
-    expect(token).toHaveAttribute("readonly");
-    expect(screen.getByText(WEB_INFO.url)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "复制远程地址" })).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "复制地址" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(WEB_INFO.url));
-    expect(toastMock.success).toHaveBeenCalledWith("已复制到剪贴板");
-
-    const port = screen.getByRole("spinbutton", { name: "Web 悬浮窗端口" });
-    fireEvent.focus(port);
-    fireEvent.change(port, { target: { value: "18080" } });
-    fireEvent.blur(port);
-    await waitFor(() => expect(patchCalls()).toContainEqual({ overlay: { webOverlayPort: 18080 } }));
-  });
-
-  it("shows both copy buttons when both features are enabled and copies the remote address", async () => {
-    renderSection(overlay({ webOverlayEnabled: true, remoteControlEnabled: true }));
-    expect(await screen.findByText(WEB_INFO.url)).toBeInTheDocument();
-    expect(screen.getByText(WEB_INFO.remoteUrl)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "复制远程地址" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(WEB_INFO.remoteUrl));
-    fireEvent.click(screen.getByRole("button", { name: "复制地址" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(WEB_INFO.url));
-  });
-
-  it("shows web info errors and retries the request", async () => {
-    const user = userEvent.setup();
-    let attempts = 0;
-    renderSection(overlay({ remoteControlEnabled: true, webOverlayEnabled: false }), "system", {
-      get_web_overlay_info: () => { attempts += 1; if (attempts === 1) return Promise.reject({ kind: "io", message: "端口被占用" }); return WEB_INFO; },
-    });
-    expect(await screen.findByText("读取 Web 悬浮窗信息失败：端口被占用")).toBeInTheDocument();
-    expect(screen.queryByText(WEB_INFO.url)).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "重试" }));
-    expect(await screen.findByText(WEB_INFO.remoteUrl)).toBeInTheDocument();
-    expect(attempts).toBe(2);
-    expect(screen.getByRole("button", { name: "复制远程地址" })).toBeInTheDocument();
-  });
-
-  it("clears web info when both features are turned off via rerender", async () => {
-    function ToggleWebOverlay() {
-      const [enabled, setEnabled] = useState(true);
-      return <><OverlaySection value={overlay({ webOverlayEnabled: enabled })} /><button type="button" onClick={() => setEnabled(false)}>关闭网页悬浮窗</button></>;
-    }
-    setupInvoke();
-    renderWithProviders(<ToggleWebOverlay />);
-    expect(await screen.findByText(WEB_INFO.url)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "关闭网页悬浮窗" }));
-    await waitFor(() => expect(screen.queryByText(WEB_INFO.url)).not.toBeInTheDocument());
-    expect(screen.getByText("开启后会自动生成访问令牌，并显示浏览器源与远程控制地址。")).toBeInTheDocument();
   });
 });

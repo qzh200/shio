@@ -36,7 +36,7 @@ function ShortcutHarness({ initial }: { initial: ShortcutSettings }) {
   const [value, setValue] = useState(initial);
   return (
     <div>
-      <button type="button" onClick={() => setValue((current) => ({ ...current, cyclePreset: "Ctrl+Alt+Z" }))}>update-shortcuts</button>
+      <button type="button" onClick={() => setValue((current) => ({ ...current, toggleClickThrough: "Ctrl+Alt+Z" }))}>update-shortcuts</button>
       <ShortcutsSection value={value} />
     </div>
   );
@@ -49,17 +49,19 @@ beforeEach(() => { invokeMock.mockReset(); setup(); });
 
 describe("ShortcutsSection", () => {
   it("renders every global shortcut action with bound keys, unbound state and disabled clear", async () => {
-    renderSection();
-    expect(screen.getAllByRole("group")).toHaveLength(9);
+    renderSection({ ...shortcuts, toggleClickThrough: "" });
+    expect(screen.getAllByRole("group")).toHaveLength(4);
     const sessionRow = actionRow("开始/停止翻译");
     expect(within(sessionRow).getByText("Ctrl")).toBeInTheDocument();
     expect(within(sessionRow).getByText("Shift")).toBeInTheDocument();
     expect(within(sessionRow).getByText("Space")).toBeInTheDocument();
     expect(within(sessionRow).getByRole("button", { name: "清除" })).toBeEnabled();
+    expect(actionRow("暂停/继续翻译")).toBeInTheDocument();
+    expect(actionRow("显示/隐藏悬浮字幕窗")).toBeInTheDocument();
 
-    const presetRow = actionRow("切换场景预设");
-    expect(within(presetRow).getByText("未绑定")).toBeInTheDocument();
-    expect(within(presetRow).getByRole("button", { name: "清除" })).toBeDisabled();
+    const clickRow = actionRow("切换点击穿透");
+    expect(within(clickRow).getByText("未绑定")).toBeInTheDocument();
+    expect(within(clickRow).getByRole("button", { name: "清除" })).toBeDisabled();
     expect(screen.getByText("窗口内快捷键请按 ? 查看。")).toBeInTheDocument();
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("shortcut_status"));
   });

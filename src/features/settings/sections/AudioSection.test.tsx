@@ -54,6 +54,13 @@ beforeEach(() => {
 });
 
 describe("AudioSection", () => {
+  it("shows SenseVoice’s actual limits rather than an ineffective shortest speech setting", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<AudioSection value={{ ...BASE_AUDIO, silenceMs: 2500 }} provider="sherpa" />);
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
+    expect(screen.queryByText("最短语音时长")).not.toBeInTheDocument();
+    expect(screen.getByRole("slider", { name: "静音结束时长" })).toHaveAttribute("aria-valuemax", "2000");
+  });
   it("switches the audio source, patches settings, and clears previous capture feedback", async () => {
     const user = userEvent.setup();
     renderSection();
@@ -87,7 +94,9 @@ describe("AudioSection", () => {
     expect(await screen.findByRole("option", { name: "扬声器（默认）" })).toBeInTheDocument();
     await user.click(screen.getByRole("option", { name: "耳机" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { deviceId: "hd" } } }));
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
     expect(screen.queryByRole("switch", { name: "回声消除" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("spinbutton", { name: "麦克风增益" })).not.toBeInTheDocument();
   });
 
   it("renders microphone device selection and patches the chosen device", async () => {
@@ -117,6 +126,7 @@ describe("AudioSection", () => {
     await user.click(await screen.findByRole("option", { name: "麦克风" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { micDeviceId: "mic" } } }));
 
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
     const echoCancel = screen.getByRole("switch", { name: "回声消除" });
     await user.click(echoCancel);
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { echoCancel: true } } }));
@@ -153,6 +163,7 @@ describe("AudioSection", () => {
   it("toggles audio processing and advanced switches", async () => {
     const user = userEvent.setup();
     renderSection();
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
     await user.click(screen.getByRole("switch", { name: "噪声抑制" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { noiseSuppression: false } } }));
     await user.click(screen.getByRole("switch", { name: "自动增益" }));
@@ -168,6 +179,7 @@ describe("AudioSection", () => {
   it("commits queue capacity and VAD slider inputs", async () => {
     const user = userEvent.setup();
     renderSection();
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
     expect(screen.getByRole("spinbutton", { name: "最长分段时长" })).toHaveValue(10000);
     const commit = async (label: string, value: string, patch: Record<string, unknown>) => {
       const input = screen.getByRole("spinbutton", { name: label });
@@ -175,11 +187,31 @@ describe("AudioSection", () => {
       await user.type(input, `${value}{Enter}`);
       await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: patch } }));
     };
-    await commit("分段队列容量", "12", { queueCapacity: 12 });
     await commit("静音结束时长", "600", { silenceMs: 600 });
     await commit("最短语音时长", "800", { minSpeechMs: 800 });
     await commit("最长分段时长", "7000", { maxSegmentMs: 7000 });
     await commit("语音检测阈值", "0.05", { threshold: 0.05 });
+  });
+
+  it("hides advanced audio controls until expanded and shows mix-only controls in mix mode", async () => {
+    const user = userEvent.setup();
+    const first = renderSection();
+    expect(screen.queryByRole("switch", { name: "噪声抑制" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("spinbutton", { name: "静音结束时长" })).not.toBeInTheDocument();
+    const toggle = screen.getByRole("button", { name: "高级选项" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("switch", { name: "噪声抑制" })).toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "静音结束时长" })).toHaveValue(450);
+    expect(screen.queryByRole("switch", { name: "回声消除" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("spinbutton", { name: "麦克风增益" })).not.toBeInTheDocument();
+    first.unmount();
+
+    renderSection({ source: "mix" });
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
+    expect(screen.getByRole("switch", { name: "回声消除" })).toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "麦克风增益" })).toHaveValue(1);
   });
 
   it("shows pending and success capture feedback with detected language", async () => {

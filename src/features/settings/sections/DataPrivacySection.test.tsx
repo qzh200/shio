@@ -1,11 +1,11 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { applySettingsPatch, makeSettings } from "@/test/fixtures";
 import { handleInvoke } from "@/test/tauri";
 import { createTestQueryClient, renderWithProviders } from "@/test/render";
-import type { Settings } from "@/types";
+import type { Settings, UsageStats } from "@/types";
 import { DataPrivacySection } from "./DataPrivacySection";
 
 const invokeMock = vi.hoisted(() => vi.fn());
@@ -20,21 +20,20 @@ function deferred<T>() {
 }
 
 const base = makeSettings();
-const SECRET = {
-  asrOpenai: false, translationDeepl: false, translationMicrosoft: false, translationLlm: false, translationLibreTranslate: false,
-  translationBaidu: false, translationYoudao: false, translationTencent: false, translationAzure: false, translationVolcengine: false, translationCustom: false, keyringAvailable: true,
-};
+const SECRET = { asrOpenai: false, translationDeepl: false, translationLlm: false, translationCustom: false, keyringAvailable: true };
 const STATS = { dbSizeBytes: 1024, modelSizeBytes: 2048, modelsDownloaded: 1, sessionCount: 2, segmentCount: 3 };
+const USAGE: UsageStats = { totalSessions: 4, totalSegments: 120, totalChars: 3400, totalDurationMs: 90_000, daily: [] };
+const EMPTY_USAGE: UsageStats = { totalSessions: 0, totalSegments: 0, totalChars: 0, totalDurationMs: 0, daily: [] };
 const INFO = { version: "0.1.0", dataDir: "/data/shio" };
 
 function setup(overrides: Record<string, unknown> = {}) {
   invokeMock.mockImplementation(handleInvoke({
     app_info: INFO,
     data_stats: STATS,
+    usage_stats: USAGE,
     secret_status: SECRET,
     patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(base, args?.patch),
     set_history_encryption: (args?: Record<string, unknown>) => applySettingsPatch(base, { history: { encrypt: Boolean(args?.enabled) } }),
-    prune_history: 5,
     clear_history: undefined,
     open_data_dir: undefined,
     open_logs_dir: undefined,
@@ -60,6 +59,30 @@ beforeEach(() => {
 });
 
 describe("DataPrivacySection", () => {
+  it("shows lifetime totals from saved sessions even when saving new history is disabled", async () => {
+    setup({ usage_stats: (args?: Record<string, unknown>) => args?.days === 0 ? USAGE : EMPTY_USAGE });
+    renderSection(historySettings({ enabled: false }));
+    expect((await screen.findByText("会话数量")).parentElement).toHaveTextContent(/^会话数量4$/);
+    expect(screen.getByText("总时长").parentElement).toHaveTextContent("1 分 30 秒");
+  });
+
+  it("keeps storage data available and lets users retry a failed lifetime totals request", async () => {
+    const user = userEvent.setup();
+    let available = false;
+    setup({ usage_stats: () => {
+      if (!available) throw { kind: "storage", message: "数据库不可用" };
+      return USAGE;
+    } });
+    renderSection();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("无法加载统计数据：数据库不可用");
+    expect((await screen.findByText("数据库大小")).parentElement).toHaveTextContent("1.0 KB");
+    available = true;
+    await user.click(within(alert).getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("1 分 30 秒")).toBeInTheDocument();
+    expect(screen.queryByText("无法加载统计数据：数据库不可用")).not.toBeInTheDocument();
+  });
+
   it("renders data stats, data directory and toggles the history and general switches", async () => {
     const user = userEvent.setup();
     renderSection();
@@ -67,36 +90,22 @@ describe("DataPrivacySection", () => {
     expect(stats).toHaveTextContent("数据库大小");
     expect(stats).toHaveTextContent("1.0 KB");
     expect(stats).toHaveTextContent("2.0 KB");
-    expect(stats).toHaveTextContent("会话数量");
+    expect(stats).toHaveTextContent("字幕段数");
     expect(await screen.findByText("/data/shio")).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "保存历史记录" })).toBeChecked();
-    expect(screen.getByRole("switch", { name: "会话结束后自动生成摘要" })).not.toBeChecked();
     expect(screen.getByRole("switch", { name: "保留会话音频" })).not.toBeChecked();
     expect(screen.getByRole("switch", { name: "加密历史数据库" })).not.toBeChecked();
     expect(screen.getByRole("switch", { name: "诊断信息包含字幕内容" })).not.toBeChecked();
+    expect(screen.queryByRole("switch", { name: "会话结束后自动生成摘要" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("spinbutton", { name: "历史保留天数" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "清理过期会话" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("switch", { name: "保存历史记录" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { history: { enabled: false } } }));
-    await user.click(screen.getByRole("switch", { name: "会话结束后自动生成摘要" }));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { general: { autoSummary: true } } }));
     await user.click(screen.getByRole("switch", { name: "保留会话音频" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { history: { keepAudio: true } } }));
     await user.click(screen.getByRole("switch", { name: "诊断信息包含字幕内容" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { general: { diagnosticsIncludeContent: true } } }));
-  });
-
-  it("commits retention days and max sessions fields", async () => {
-    renderSection();
-    await screen.findByTestId("data-stats");
-    const days = screen.getByRole("spinbutton", { name: "历史保留天数" });
-    fireEvent.change(days, { target: { value: "30" } });
-    fireEvent.blur(days);
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { history: { retentionDays: 30 } } }));
-
-    const max = screen.getByRole("spinbutton", { name: "最多保留会话数" });
-    fireEvent.change(max, { target: { value: "100" } });
-    fireEvent.blur(max);
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { history: { retentionMaxSessions: 100 } } }));
   });
 
   it("shows privacy mode badge and disables history controls", async () => {
@@ -105,24 +114,19 @@ describe("DataPrivacySection", () => {
     expect(screen.getAllByText("隐私模式下不可用，请先开启「保存历史记录」。").length).toBeGreaterThan(0);
     expect(screen.getByRole("switch", { name: "保存历史记录" })).not.toBeChecked();
     expect(screen.getByRole("switch", { name: "保存历史记录" })).toBeEnabled();
-    expect(screen.getByRole("switch", { name: "会话结束后自动生成摘要" })).toBeEnabled();
     expect(screen.getByRole("switch", { name: "保留会话音频" })).toBeDisabled();
     expect(screen.getByRole("switch", { name: "加密历史数据库" })).toBeDisabled();
-    expect(screen.getByRole("spinbutton", { name: "历史保留天数" })).toBeDisabled();
-    expect(screen.getByRole("spinbutton", { name: "最多保留会话数" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "清理过期会话" })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: "诊断信息包含字幕内容" })).toBeEnabled();
     const clear = screen.getByRole("button", { name: "清空历史…" });
     expect(clear).toBeDisabled();
     expect(clear).toHaveAttribute("title", "隐私模式下不可用，请先开启「保存历史记录」。");
     expect(await screen.findByTestId("data-stats")).toBeInTheDocument();
   });
 
-  it("disables prune and clear while a session is running and explains why", async () => {
+  it("disables clear while a session is running and explains why", async () => {
     renderSection(base, true);
     await screen.findByTestId("data-stats");
-    expect(screen.getByText("会话进行中无法清理历史记录，请先停止翻译。")).toBeInTheDocument();
     expect(screen.getByText("会话进行中无法清空历史记录，请先停止翻译。")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "清理过期会话" })).toBeDisabled();
     const clear = screen.getByRole("button", { name: "清空历史…" });
     expect(clear).toBeDisabled();
     expect(clear).toHaveAttribute("title", "会话进行中无法清空历史记录");
@@ -220,56 +224,13 @@ describe("DataPrivacySection", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
-  it("prunes expired sessions after confirmation and supports cancel", async () => {
-    const user = userEvent.setup();
-    const prune = vi.fn(() => 5);
-    setup({ prune_history: prune });
-    const { client } = renderSection();
-    const invalidate = vi.spyOn(client, "invalidateQueries");
-    await screen.findByTestId("data-stats");
-    await user.click(screen.getByRole("button", { name: "清理过期会话" }));
-    let dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveTextContent("清理过期会话");
-    expect(dialog).toHaveTextContent("确定按当前保留天数与会话数限制清理过期会话吗？此操作无法撤销。");
-    await user.click(within(dialog).getByRole("button", { name: "取消" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(prune).not.toHaveBeenCalled();
-
-    await user.click(screen.getByRole("button", { name: "清理过期会话" }));
-    dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "确认清理" }));
-    await waitFor(() => expect(prune).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(toast.success).toHaveBeenCalledWith("已清理 5 条历史会话");
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["sessions"] });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["data-stats"] });
-  });
-
-  it("shows prune errors in the dialog and clears them when reopened", async () => {
-    const user = userEvent.setup();
-    setup({ prune_history: () => { throw { kind: "storage", message: "清理失败" }; } });
-    renderSection();
-    await screen.findByTestId("data-stats");
-    await user.click(screen.getByRole("button", { name: "清理过期会话" }));
-    let dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "确认清理" }));
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("清理历史失败：清理失败"));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent("清理失败");
-    await user.click(within(dialog).getByRole("button", { name: "取消" }));
-
-    await user.click(screen.getByRole("button", { name: "清理过期会话" }));
-    dialog = await screen.findByRole("dialog");
-    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "取消" }));
-  });
-
   it("clears history after confirmation and supports cancel", async () => {
     const user = userEvent.setup();
     const clear = vi.fn();
-    setup({ clear_history: clear });
+    setup({ clear_history: clear, usage_stats: () => clear.mock.calls.length > 0 ? EMPTY_USAGE : USAGE });
     const { client } = renderSection();
     const invalidate = vi.spyOn(client, "invalidateQueries");
-    await screen.findByTestId("data-stats");
+    expect(await screen.findByText("1 分 30 秒")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "清空历史…" }));
     let dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("清空历史记录");
@@ -285,6 +246,7 @@ describe("DataPrivacySection", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(toast.success).toHaveBeenCalledWith("历史记录已清空");
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["history-search"] });
+    expect(await screen.findByText("0 秒")).toBeInTheDocument();
   });
 
   it("shows clear errors in the dialog and clears them when reopened", async () => {

@@ -7,7 +7,7 @@ export function SegmentedField<T extends string>({ label, value, options, onChan
   return (
     <div className={cn("flex flex-col gap-2", className)}>
       <div className="flex flex-wrap items-center gap-2"><span id={id} className="text-xs font-medium text-ink-muted">{label}</span>{labelAdornment}</div>
-      <div role="group" aria-labelledby={id} className="segmented w-fit">{options.map((option) => { const active = value === option.value, Icon = option.icon; return <button key={option.value} type="button" aria-pressed={active} disabled={disabled} onClick={() => { if (!active) onChange(option.value); }} className="segmented-item">{Icon ? <Icon className="h-3.5 w-3.5" aria-hidden="true" /> : null}{option.label}</button>; })}</div>
+      <div role="group" aria-labelledby={id} className="segmented w-fit max-w-full flex-wrap">{options.map((option) => { const active = value === option.value, Icon = option.icon; return <button key={option.value} type="button" aria-pressed={active} disabled={disabled} onClick={() => { if (!active) onChange(option.value); }} className="segmented-item">{Icon ? <Icon className="h-3.5 w-3.5" aria-hidden="true" /> : null}{option.label}</button>; })}</div>
       {hint ? <p className="text-[11.5px] leading-relaxed text-ink-faint">{hint}</p> : null}
     </div>
   );

@@ -1,38 +1,34 @@
-import { useState, type ReactNode } from "react";
-import { Check, Info, LoaderCircle, RefreshCw, RotateCcw, TriangleAlert } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Info, LoaderCircle, RefreshCw, RotateCcw, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { SETTINGS_SECTION_ICONS } from "@/lib/icons";
 import { useI18n } from "@/lib/i18n";
 import { SETTINGS_SECTION_LABELS, type SettingsSectionId } from "@/lib/navigation";
-import { RUNNING_NOTICE } from "@/lib/pipeline-status";
 import type { Settings, SettingsResetSection } from "@/types";
 import { usePipeline } from "@/features/live/usePipeline";
-import { startSession, stopSession } from "@/lib/api/session";
 import { Button } from "@/components/ui/button";
 import { BusyButton, ConfirmDialog } from "@/components/settings/fields";
 import { AboutSection } from "./sections/AboutSection";
 import { AppearanceSection } from "./sections/AppearanceSection";
 import { AsrSection } from "./sections/AsrSection";
 import { AudioSection } from "./sections/AudioSection";
-import { BackupSyncSection } from "./sections/BackupSyncSection";
+import { BackupSection } from "./sections/BackupSection";
 import { DataPrivacySection } from "./sections/DataPrivacySection";
 import { NetworkSection } from "./sections/NetworkSection";
 import { OverlaySection } from "./sections/OverlaySection";
-import { PresetsSection } from "./sections/PresetsSection";
 import { ShortcutsSection } from "./sections/ShortcutsSection";
 import { TranslationSection } from "./sections/TranslationSection";
 import { useRequest } from "./helpers";
 import { useResetSettingsSection, useSettingsData, useSettingsSaveStatus } from "./useSettings";
 const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
-  audio: "配置音频输入与语音分段。", asr: "配置语音识别方式与模型。", translation: "配置翻译方式并验证连接。", network: "配置应用访问网络的方式。", overlay: "调整悬浮字幕窗的外观与交互。", presets: "管理场景预设与前台应用自动切换规则。",
-  appearance: "调整界面外观与窗口行为。", shortcuts: "管理全局与窗口内快捷键。", privacy: "管理历史记录、隐私模式与数据占用。", sync: "配置加密备份、恢复与多设备同步。", about: "查看版本更新、使用引导与恢复默认设置。", };
-/** 会话进行中提示只在这些分区展示（与运行中会话直接相关的设置）。 */
-const RUNNING_NOTICE_SECTIONS: ReadonlyArray<SettingsSectionId> = ["audio", "asr", "translation", "network", "overlay", "presets"];
+  audio: "配置音频输入与语音分段。", asr: "配置语音识别方式与模型。", translation: "配置翻译方式并验证连接。", network: "配置应用访问网络的方式。", overlay: "调整悬浮字幕窗的外观与交互。",
+  appearance: "调整界面外观与窗口行为。", shortcuts: "管理全局与窗口内快捷键。", privacy: "管理历史记录、隐私模式与数据占用。", backup: "配置加密备份与恢复。", about: "查看版本更新、使用引导与恢复默认设置。", };
+const isResettableSection = (id: SettingsSectionId): id is SettingsResetSection => id !== "about" && id !== "backup";
 const SECTIONS: Record<SettingsSectionId, (settings: Settings, running: boolean) => ReactNode> = {
-  audio: (settings, running) => <AudioSection value={settings.audio} running={running} />, asr: (settings) => <AsrSection settings={settings} />, translation: (settings) => <TranslationSection settings={settings} />, network: (settings) => <NetworkSection value={settings.proxy} />,
-  overlay: (settings) => <OverlaySection value={settings.overlay} theme={settings.general.theme} />, presets: (settings) => <PresetsSection value={settings.general} glossaryProfiles={settings.translation.glossaryProfiles} />, appearance: (settings) => <AppearanceSection value={settings.general} />,
-  shortcuts: (settings) => <ShortcutsSection value={settings.general.shortcuts} />, privacy: (settings, running) => <DataPrivacySection settings={settings} running={running} />, sync: (settings, running) => <BackupSyncSection settings={settings} running={running} />, about: () => <AboutSection />, };
+  audio: (settings, running) => <AudioSection value={settings.audio} provider={settings.asr.provider} running={running} />, asr: (settings) => <AsrSection settings={settings} />, translation: (settings) => <TranslationSection settings={settings} />, network: (settings) => <NetworkSection value={settings.proxy} />,
+  overlay: (settings) => <OverlaySection value={settings.overlay} theme={settings.general.theme} />, appearance: (settings) => <AppearanceSection value={settings.general} />,
+  shortcuts: (settings) => <ShortcutsSection value={settings.general.shortcuts} />, privacy: (settings, running) => <DataPrivacySection settings={settings} running={running} />, backup: (settings, running) => <BackupSection settings={settings} running={running} />, about: () => <AboutSection />, };
 function SettingsLoading() {
   const { t } = useI18n();
   return <div className="flex h-full min-h-0 flex-col" aria-busy="true"><div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-[13px] text-ink-muted"><LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />{t("正在加载设置…")}</div></div>;
@@ -46,15 +42,29 @@ function SettingsSection({ id, title, description, action, children }: { id: Set
 export interface SettingsPageProps { section: SettingsSectionId }
 /** 设置页（单分区 + 自动保存）：只渲染传入分区的 `.panel`，上方为会话进行中提示；分区导航在侧栏。 */
 export function SettingsPage({ section }: SettingsPageProps) {
-  const { t } = useI18n(), { data: settings, isError, isFetching, error, refetch } = useSettingsData(), { state: pipelineState } = usePipeline();
-  const running = pipelineState.running, resetSection = useResetSettingsSection(), saveStatus = useSettingsSaveStatus(), [resetTarget, setResetTarget] = useState<SettingsSectionId | null>(null);
+  const { t } = useI18n(), { data: settings, isError, isFetching, error, refetch } = useSettingsData(), { state: pipelineState, start, stop } = usePipeline();
+  const running = pipelineState.running, resetSection = useResetSettingsSection(), saveStatus = useSettingsSaveStatus(), [resetTarget, setResetTarget] = useState<SettingsResetSection | null>(null);
+  const [confirmRestart, setConfirmRestart] = useState(false);
+  const restartPending = running && (section === "audio" && pipelineState.pendingAudio || (section === "asr" || section === "network") && pipelineState.pendingAsr);
+  const lastSavedAtRef = useRef(saveStatus.lastSavedAt);
+  useEffect(() => {
+    if (saveStatus.lastSavedAt === null || saveStatus.lastSavedAt === lastSavedAtRef.current) return;
+    lastSavedAtRef.current = saveStatus.lastSavedAt;
+    toast.success(t("已保存"), { id: "settings-saved", position: "bottom-right", duration: 2500 });
+  }, [saveStatus.lastSavedAt, t]);
   const { busy: restarting, run: runRestart } = useRequest(), { busy: resetting, run: runReset } = useRequest();
-  const handleRestartSession = () => runRestart(async () => { await stopSession(); await startSession(); toast.success(t("会话已重启")); }, { prefix: "重启会话失败" });
+  const handleRestartSession = () => runRestart(async () => {
+    const config = pipelineState.effective;
+    await stop();
+    await start(false, config?.saveHistory === false ? { saveHistory: false } : undefined);
+    toast.success(t("会话已重启"));
+    setConfirmRestart(false);
+  }, { prefix: "重启会话失败" });
   const handleConfirmResetSection = () => {
-    const target: SettingsResetSection | null = resetTarget === "about" ? null : resetTarget; if (!target) return;
-    void runReset(async () => { if (await resetSection(target)) { toast.success(t("已恢复「{section}」默认设置", { section: t(SETTINGS_SECTION_LABELS[target]) })); setResetTarget(null); } });
+    if (resetTarget === null) return;
+    void runReset(async () => { if (await resetSection(resetTarget)) { toast.success(t("已恢复「{section}」默认设置", { section: t(SETTINGS_SECTION_LABELS[resetTarget]) })); setResetTarget(null); } });
   };
-  const resetDescription = resetTarget && resetTarget !== "about" ? (() => {
+  const resetDescription = resetTarget ? (() => {
     const detail = resetTarget === "asr" || resetTarget === "translation" ? t("该分区的自定义配置与已保存的 API 密钥都会重置") : resetTarget === "privacy" ? t("该分区的自定义配置都会重置，历史数据库加密状态保持不变") : t("该分区的自定义配置都会重置");
     return t("确定恢复「{section}」的默认设置吗？{detail}，且无法撤销。", { section: t(SETTINGS_SECTION_LABELS[resetTarget]), detail });
   })() : "";
@@ -68,10 +78,11 @@ export function SettingsPage({ section }: SettingsPageProps) {
     <div className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-5 pt-4"><div className="flex w-full max-w-[960px] min-w-0 flex-col gap-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          {running && RUNNING_NOTICE_SECTIONS.includes(section) ? <div role="status" className="flex min-w-0 flex-1 items-start gap-2.5 rounded-xl border border-warning/25 bg-warning/[0.08] px-3.5 py-2.5 text-xs leading-relaxed text-warning-text"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /><p className="min-w-0 flex-1">{t(RUNNING_NOTICE)}</p><BusyButton variant="outline" size="sm" className="h-6 shrink-0 px-2 text-[11px]" icon={RefreshCw} busy={restarting} onClick={() => void handleRestartSession()}>{t("重启会话应用")}</BusyButton></div> : <span />}
-          {saveStatus.pending > 0 ? <span role="status" className="flex shrink-0 items-center gap-1.5 self-center text-[11.5px] text-ink-faint"><LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />{t("保存中…")}</span> : saveStatus.lastSavedAt !== null ? <span role="status" className="flex shrink-0 items-center gap-1.5 self-center text-[11.5px] text-ink-faint"><Check className="h-3 w-3" aria-hidden="true" />{t("已保存")}</span> : null}
+          {restartPending ? <div role="status" className="flex min-w-0 flex-1 items-start gap-2.5 rounded-xl border border-warning/25 bg-warning/[0.08] px-3.5 py-2.5 text-xs leading-relaxed text-warning-text"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /><p className="min-w-0 flex-1">{t("更改已保存，将在下次会话生效。")}</p><BusyButton variant="outline" size="sm" className="h-6 shrink-0 px-2 text-[11px]" icon={RefreshCw} busy={restarting} onClick={() => setConfirmRestart(true)}>{t("重启会话应用")}</BusyButton></div> : <span />}
+          {saveStatus.pending > 0 ? <span role="status" className="flex shrink-0 items-center gap-1.5 self-center text-[11.5px] text-ink-faint"><LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />{t("保存中…")}</span> : null}
         </div>
-        <SettingsSection id={section} title={t(SETTINGS_SECTION_LABELS[section])} description={t(SECTION_DESCRIPTIONS[section])} action={section !== "about" ? <BusyButton variant="ghost" size="sm" className="h-7 px-2 text-xs text-ink-muted" icon={RotateCcw} onClick={() => setResetTarget(section)}>{t("恢复本节默认")}</BusyButton> : undefined}>{SECTIONS[section](settings, running)}</SettingsSection>
+        <SettingsSection id={section} title={t(SETTINGS_SECTION_LABELS[section])} description={t(SECTION_DESCRIPTIONS[section])} action={isResettableSection(section) ? <BusyButton variant="ghost" size="sm" className="h-7 px-2 text-xs text-ink-muted" icon={RotateCcw} onClick={() => setResetTarget(section)}>{t("恢复本节默认")}</BusyButton> : undefined}>{SECTIONS[section](settings, running)}</SettingsSection>
       </div></div>
+      <ConfirmDialog open={confirmRestart} title={t("结束当前会话并开始新会话？")} description={t("新会话会应用已保存的设置；当前会话会先结束。")} confirmLabel={t("重启会话应用")} icon={RefreshCw} busy={restarting} onCancel={() => setConfirmRestart(false)} onConfirm={handleRestartSession} />
       <ConfirmDialog open={resetTarget !== null} title={t("恢复本节默认")} description={resetDescription} confirmLabel={t("确认恢复")} icon={RotateCcw} busy={resetting} onCancel={() => setResetTarget(null)} onConfirm={handleConfirmResetSection} /></div>);
 }

@@ -5,7 +5,7 @@ import { makeSettings } from "@/test/fixtures";
 import { handleInvoke } from "@/test/tauri";
 import { renderWithProviders } from "@/test/render";
 import type { TranslationProviderKind, TranslationSettings } from "@/types";
-import { TranslationProviderFields } from "./TranslationProviderFields";
+import { LlmAdvancedFields, TranslationProviderFields } from "./TranslationProviderFields";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 const bus = await vi.hoisted(async () => (await import("@/test/tauri")).createEventMocks());
@@ -14,11 +14,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 vi.mock("@/lib/api/events", () => bus.api);
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }));
 
-const SECRET_STATUS = {
-  asrOpenai: false, translationDeepl: false, translationMicrosoft: false, translationLlm: false, translationLibretranslate: false,
-  translationBaidu: false, translationYoudao: false, translationTencent: false, translationAzure: false, translationVolcengine: false,
-  translationCustom: false, keyringAvailable: true,
-};
+const SECRET_STATUS = { asrOpenai: false, translationDeepl: false, translationLlm: false, translationCustom: false, keyringAvailable: true };
 const BASE_TRANSLATION = makeSettings().translation;
 
 function setupInvoke() {
@@ -28,12 +24,21 @@ function setupInvoke() {
 function renderFields(
   provider: TranslationProviderKind,
   patch: Partial<TranslationSettings> = {},
-  props: Partial<{ labelPrefix: string; disabled: boolean; hideLibreBaseUrl: boolean; idPrefix: string }> = {},
+  props: Partial<{ labelPrefix: string; disabled: boolean; idPrefix: string }> = {},
 ) {
   const onCommit = vi.fn();
   const value: TranslationSettings = { ...BASE_TRANSLATION, ...patch, provider };
   const result = renderWithProviders(
     <TranslationProviderFields idPrefix="tp" value={value} onCommit={onCommit} {...props} />,
+  );
+  return { onCommit, value, ...result };
+}
+
+function renderLlmAdvanced(patch: Partial<TranslationSettings> = {}, props: Partial<{ disabled: boolean; idPrefix: string }> = {}) {
+  const onCommit = vi.fn();
+  const value: TranslationSettings = { ...BASE_TRANSLATION, ...patch, provider: "llm" };
+  const result = renderWithProviders(
+    <LlmAdvancedFields idPrefix="tp" value={value} onCommit={onCommit} {...props} />,
   );
   return { onCommit, value, ...result };
 }
@@ -75,60 +80,6 @@ describe("TranslationProviderFields", () => {
     expect(onCommit).toHaveBeenLastCalledWith({ deepl: { pro: true } });
   });
 
-  it("commits microsoft fields with a label prefix", async () => {
-    const { onCommit } = renderFields("microsoft", {}, { labelPrefix: "翻译" });
-    typeAndEnter(screen.getByLabelText("翻译 API Key"), "ms-key");
-    await waitFor(() => expect(onCommit).toHaveBeenCalledWith({ microsoft: { apiKey: "ms-key" } }));
-    typeAndEnter(screen.getByLabelText("翻译区域"), "eastasia2");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ microsoft: { region: "eastasia2" } }));
-  });
-
-  it("commits baidu fields", async () => {
-    const { onCommit } = renderFields("baidu");
-    typeAndEnter(screen.getByLabelText("App ID"), "app-1");
-    await waitFor(() => expect(onCommit).toHaveBeenCalledWith({ baidu: { appId: "app-1" } }));
-    typeAndEnter(screen.getByLabelText("密钥"), "secret-1");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ baidu: { secretKey: "secret-1" } }));
-  });
-
-  it("commits youdao fields", async () => {
-    const { onCommit } = renderFields("youdao");
-    typeAndEnter(screen.getByLabelText("应用 ID"), "yd-app");
-    await waitFor(() => expect(onCommit).toHaveBeenCalledWith({ youdao: { appKey: "yd-app" } }));
-    typeAndEnter(screen.getByLabelText("应用密钥"), "yd-secret");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ youdao: { appSecret: "yd-secret" } }));
-  });
-
-  it("commits tencent fields", async () => {
-    const { onCommit } = renderFields("tencent");
-    typeAndEnter(screen.getByLabelText("SecretId"), "sid");
-    await waitFor(() => expect(onCommit).toHaveBeenCalledWith({ tencent: { secretId: "sid" } }));
-    typeAndEnter(screen.getByLabelText("SecretKey"), "skey");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ tencent: { secretKey: "skey" } }));
-    typeAndEnter(screen.getByLabelText("地域"), "ap-shanghai");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ tencent: { region: "ap-shanghai" } }));
-    typeAndEnter(screen.getByLabelText("项目 ID"), "42");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ tencent: { projectId: "42" } }));
-  });
-
-  it("commits azure fields", async () => {
-    const { onCommit } = renderFields("azure");
-    typeAndEnter(screen.getByLabelText("API Key"), "az-key");
-    await waitFor(() => expect(onCommit).toHaveBeenCalledWith({ azure: { apiKey: "az-key" } }));
-    typeAndEnter(screen.getByLabelText("区域"), "westus");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ azure: { region: "westus" } }));
-  });
-
-  it("commits volcengine fields", async () => {
-    const { onCommit } = renderFields("volcengine");
-    typeAndEnter(screen.getByLabelText("Access Key"), "ak");
-    await waitFor(() => expect(onCommit).toHaveBeenCalledWith({ volcengine: { accessKey: "ak" } }));
-    typeAndEnter(screen.getByLabelText("Secret Key"), "sk");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ volcengine: { secretKey: "sk" } }));
-    typeAndEnter(screen.getByLabelText("App ID（可选）"), "app-9");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ volcengine: { appId: "app-9" } }));
-  });
-
   it("renders the custom endpoint, info text, and header editor", async () => {
     const user = userEvent.setup();
     const { onCommit } = renderFields("custom", { custom: { url: "", apiKey: "", headers: [] } });
@@ -163,20 +114,7 @@ describe("TranslationProviderFields", () => {
     expect(onCommit).toHaveBeenLastCalledWith({ custom: { headers: [{ name: "X-Two", value: "2" }] } });
   });
 
-  it("commits libretranslate base url and api key and honors hideLibreBaseUrl", async () => {
-    const first = renderFields("libretranslate");
-    typeAndEnter(screen.getByLabelText("服务地址"), "http://localhost:5000");
-    await waitFor(() => expect(first.onCommit).toHaveBeenCalledWith({ libretranslate: { baseUrl: "http://localhost:5000" } }));
-    typeAndEnter(screen.getByLabelText("API Key"), "lt-key");
-    await waitFor(() => expect(first.onCommit).toHaveBeenLastCalledWith({ libretranslate: { apiKey: "lt-key" } }));
-    first.unmount();
-
-    renderFields("libretranslate", {}, { hideLibreBaseUrl: true, labelPrefix: "备用" });
-    expect(screen.queryByLabelText("备用 服务地址")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("备用 API Key")).toBeInTheDocument();
-  });
-
-  it("commits all LLM fields including presets, sliders, numbers and prompt template", async () => {
+  it("commits LLM preset, base URL, API key and model without advanced params", async () => {
     const user = userEvent.setup();
     const { onCommit } = renderFields(
       "llm",
@@ -199,35 +137,14 @@ describe("TranslationProviderFields", () => {
 
     await chooseOption(user, "服务预设", "OpenAI");
     expect(onCommit).toHaveBeenLastCalledWith({ llm: { baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" } });
-
-    fireEvent.click(screen.getByText("高级选项"));
-    await chooseOption(user, "领域预设", "游戏");
-    expect(onCommit).toHaveBeenLastCalledWith({ llm: { domainPreset: "game" } });
-
-    typeAndBlur(screen.getByRole("spinbutton", { name: "温度" }), "0.5");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ llm: { temperature: 0.5 } }));
-    typeAndBlur(screen.getByRole("spinbutton", { name: "最大输出 Token" }), "1024");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ llm: { maxTokens: 1024 } }));
-    typeAndBlur(screen.getByRole("spinbutton", { name: "上下文条数" }), "8");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ llm: { contextSize: 8 } }));
-    typeAndBlur(screen.getByRole("spinbutton", { name: "输入价格（每百万 Token）" }), "1.5");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ llm: { priceInputPerMillion: 1.5 } }));
-    typeAndBlur(screen.getByRole("spinbutton", { name: "输出价格（每百万 Token）" }), "2.5");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ llm: { priceOutputPerMillion: 2.5 } }));
-    typeAndBlur(screen.getByLabelText("自定义提示词模板"), "translate {text} to {target}");
-    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ llm: { promptTemplate: "translate {text} to {target}" } }));
+    expect(screen.queryByRole("spinbutton", { name: "温度" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("自定义提示词模板")).not.toBeInTheDocument();
+    expect(screen.queryByText("高级选项")).not.toBeInTheDocument();
   });
 
-  it("shows the matched LLM preset and falls back to the general domain hint for unknown values", () => {
-    const first = renderFields("llm");
+  it("shows the matched LLM preset", () => {
+    renderFields("llm");
     expect(screen.getByRole("combobox", { name: "服务预设" })).toHaveTextContent("Ollama（本地）");
-    expect(screen.getByText("默认翻译风格，适用于日常对话与字幕。")).toBeInTheDocument();
-    first.unmount();
-
-    renderFields("llm", {
-      llm: { ...BASE_TRANSLATION.llm, domainPreset: "unknown" as typeof BASE_TRANSLATION.llm.domainPreset },
-    });
-    expect(screen.getByText("默认翻译风格，适用于日常对话与字幕。")).toBeInTheDocument();
   });
 
   it("disables controls when disabled is set", () => {
@@ -248,7 +165,46 @@ describe("TranslationProviderFields", () => {
     renderFields("llm", {}, { disabled: true });
     expect(screen.getByRole("combobox", { name: "服务预设" })).toBeDisabled();
     expect(screen.getByLabelText("服务地址")).toBeDisabled();
+    expect(screen.getByLabelText("模型")).toBeDisabled();
+  });
+});
+
+describe("LlmAdvancedFields", () => {
+  it("commits domain preset, sliders, numbers and prompt template", async () => {
+    const user = userEvent.setup();
+    const { onCommit } = renderLlmAdvanced({
+      llm: { ...BASE_TRANSLATION.llm, domainPreset: "general" },
+    });
+    await chooseOption(user, "领域预设", "游戏");
+    expect(onCommit).toHaveBeenLastCalledWith({ llm: { domainPreset: "game" } });
+
+    typeAndBlur(screen.getByRole("spinbutton", { name: "温度" }), "0.5");
+    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ llm: { temperature: 0.5 } }));
+    typeAndBlur(screen.getByRole("spinbutton", { name: "最大输出 Token" }), "1024");
+    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ llm: { maxTokens: 1024 } }));
+    typeAndBlur(screen.getByRole("spinbutton", { name: "上下文条数" }), "8");
+    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ llm: { contextSize: 8 } }));
+    typeAndBlur(screen.getByLabelText("自定义提示词模板"), "translate {text} to {target}");
+    await waitFor(() => expect(onCommit).toHaveBeenLastCalledWith({ llm: { promptTemplate: "translate {text} to {target}" } }));
+  });
+
+  it("falls back to the general domain hint for unknown values", () => {
+    const first = renderLlmAdvanced();
+    expect(screen.getByText("默认翻译风格，适用于日常对话与字幕。")).toBeInTheDocument();
+    first.unmount();
+
+    renderLlmAdvanced({
+      llm: { ...BASE_TRANSLATION.llm, domainPreset: "unknown" as typeof BASE_TRANSLATION.llm.domainPreset },
+    });
+    expect(screen.getByText("默认翻译风格，适用于日常对话与字幕。")).toBeInTheDocument();
+  });
+
+  it("disables all advanced controls when disabled is set", () => {
+    renderLlmAdvanced({}, { disabled: true });
+    expect(screen.getByRole("combobox", { name: "领域预设" })).toBeDisabled();
     expect(screen.getByRole("spinbutton", { name: "温度" })).toBeDisabled();
+    expect(screen.getByRole("spinbutton", { name: "最大输出 Token" })).toBeDisabled();
+    expect(screen.getByRole("spinbutton", { name: "上下文条数" })).toBeDisabled();
     expect(screen.getByLabelText("自定义提示词模板")).toBeDisabled();
   });
 });

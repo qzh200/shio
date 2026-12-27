@@ -19,7 +19,7 @@ const subscribeSaveStatus = (listener: () => void) => { saveStatusListeners.add(
 const beginSave = () => setSaveStatus({ ...saveStatus, pending: saveStatus.pending + 1 }), endSave = (saved: boolean) => setSaveStatus({ pending: Math.max(0, saveStatus.pending - 1), lastSavedAt: saved ? Date.now() : saveStatus.lastSavedAt });
 /** 订阅设置自动保存状态：在途补丁数与最近一次成功保存时间。 */
 export const useSettingsSaveStatus = (): SettingsSaveStatus => useSyncExternalStore(subscribeSaveStatus, getSaveStatus, getSaveStatus);
-const invalidateDerived = (client: QueryClient) => { for (const queryKey of [["engine-readiness"], SECRET_STATUS_QUERY_KEY, ["shortcut-status"], SPEECH_MODELS_QUERY_KEY, ["runtime-stats"], ["usage-stats"], ["sessions"], ["data-stats"]]) void client.invalidateQueries({ queryKey }); };
+const invalidateDerived = (client: QueryClient) => { for (const queryKey of [["engine-readiness"], SECRET_STATUS_QUERY_KEY, ["shortcut-status"], SPEECH_MODELS_QUERY_KEY, ["usage-stats"], ["sessions"], ["data-stats"]]) void client.invalidateQueries({ queryKey }); };
 function useSettingsMutation<TArg>(task: (arg: TArg) => Promise<Settings>, errorPrefix: string) {
   const queryClient = useQueryClient(), { t } = useI18n();
   return useCallback(async (arg: TArg): Promise<Settings | null> => {

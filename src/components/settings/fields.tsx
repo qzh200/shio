@@ -85,7 +85,16 @@ export function TextRow({ id, label, value, placeholder, disabled, className, on
 export function SecretRow({ id, field, label, placeholder, disabled, onCommit }: { id: string; field: ApiKeyField; label: string; placeholder?: string; disabled?: boolean; onCommit: (apiKey: string) => Promise<unknown | null> | void }) { return <Field id={id} label={label}><SecretField id={id} field={field} inputLabel={label} placeholder={placeholder} disabled={disabled} onCommit={onCommit} /></Field>; }
 export function ActionCard({ title, description, danger, action }: { title: string; description: string; danger?: boolean; action: ReactNode }) { return <div className={cn("flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-3", danger ? "border-destructive/25 bg-destructive/[0.05]" : "border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)]")}><div className="min-w-0 space-y-1"><p className="text-[12.5px] font-medium text-ink">{title}</p><p className="text-[11px] leading-relaxed text-ink-faint">{description}</p></div>{action}</div>; }
 export function SubHeading({ children }: { children: ReactNode }) { return <span className="text-xs font-medium text-ink-muted">{children}</span>; }
-export function Disclosure({ title, children, className, defaultOpen = false }: { title: string; children: ReactNode; className?: string; defaultOpen?: boolean }) { return <details open={defaultOpen} className={cn("group rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-3.5 py-3", className)}><summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-ink-muted outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden"><ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90" aria-hidden="true" />{title}</summary><div className="mt-4 grid gap-4 sm:grid-cols-2">{children}</div></details>; }
+/** 可折叠的高级选项区：默认收起，展开时才渲染二级参数。 */
+export function AdvancedSection({ children, className }: { children: ReactNode; className?: string }) {
+  const { t } = useI18n(), [open, setOpen] = useState(false), contentId = useId();
+  return <div className={cn("rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)]", className)}>
+      <button type="button" aria-expanded={open} aria-controls={open ? contentId : undefined} onClick={() => setOpen((current) => !current)} className="flex w-full items-center gap-1.5 rounded-xl px-3.5 py-3 text-left text-xs font-medium text-ink-muted outline-none transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-ring/60">
+        <ChevronRight className={cn("h-3.5 w-3.5 shrink-0 transition-transform", open && "rotate-90")} aria-hidden="true" />{t("高级选项")}
+      </button>
+      {open ? <div id={contentId} className="grid gap-4 border-t border-line px-3.5 pb-4 pt-4 sm:grid-cols-2">{children}</div> : null}
+    </div>;
+}
 export function ConfirmDialog({ open, title, description, confirmLabel, icon: Icon, busy, disabled, error, onCancel, onConfirm, children }: { open: boolean; title: string; description: ReactNode; confirmLabel: string; icon: LucideIcon; busy: boolean; disabled?: boolean; error?: string | null; onCancel: () => void; onConfirm: () => Promise<void> | void; children?: ReactNode }) {
   const { t } = useI18n();
   return <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onCancel(); }}>
