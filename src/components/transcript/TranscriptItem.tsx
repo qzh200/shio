@@ -1,19 +1,41 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { Copy, LoaderCircle, RotateCcw, TriangleAlert } from "lucide-react";
 import { formatClock } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { speakerPalette } from "@/lib/speakers";
 import { cn } from "@/lib/utils";
 import type { SubtitleSegment } from "@/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 export interface TranscriptItemProps {
   segment: SubtitleSegment; highlight?: boolean; onCopy?: () => void; showLang?: boolean; onRetry?: () => void; retrying?: boolean;
+  /** 字幕流内搜索关键词：在原文、译文与额外译文里高亮命中片段。 */
+  highlightQuery?: string;
   /** 虚拟列表接入：行元素挂载测量回调、序号与绝对定位样式。 */
   measureRef?: (element: HTMLLIElement | null) => void; virtualIndex?: number; style?: CSSProperties; virtualized?: boolean;
 }
-export function TranscriptItem({ segment, highlight = false, onCopy, onRetry, retrying = false, showLang = true, measureRef, virtualIndex, style, virtualized = false }: TranscriptItemProps) {
+function Highlighted({ text, query }: { text: string; query?: string }) {
+  const needle = query?.trim();
+  if (!needle) return <>{text}</>;
+  const lower = text.toLowerCase();
+  const lowerNeedle = needle.toLowerCase();
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  let match = lower.indexOf(lowerNeedle, cursor);
+  if (match < 0) return <>{text}</>;
+  while (match >= 0) {
+    if (match > cursor) parts.push(text.slice(cursor, match));
+    parts.push(<mark key={match} className="rounded bg-warning/25 px-0.5 text-ink">{text.slice(match, match + needle.length)}</mark>);
+    cursor = match + needle.length;
+    match = lower.indexOf(lowerNeedle, cursor);
+  }
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return <>{parts}</>;
+}
+export function TranscriptItem({ segment, highlight = false, onCopy, onRetry, retrying = false, showLang = true, highlightQuery, measureRef, virtualIndex, style, virtualized = false }: TranscriptItemProps) {
   const { t } = useI18n();
+  const speakerStyle = segment.speaker ? speakerPalette(segment.speaker) : null;
   const reducedMotion = useReducedMotion() ?? false;
   const skipped = segment.translated === null && segment.translationSkipped;
   const failed = segment.translated === null && !skipped;
@@ -39,7 +61,7 @@ export function TranscriptItem({ segment, highlight = false, onCopy, onRetry, re
       <div className="min-w-0 space-y-1.5">
         {hasMeta ? (
           <div className="flex flex-wrap items-center gap-2">
-            {segment.speaker ? <span data-testid="transcript-speaker" className="rounded-full border border-line-strong bg-[var(--surface-2)] px-2 py-0.5 text-[10.5px] leading-4 text-ink-muted">{segment.speaker}</span> : null}
+            {segment.speaker && speakerStyle ? <span data-testid="transcript-speaker" style={{ color: speakerStyle.color, backgroundColor: speakerStyle.background, borderColor: speakerStyle.border }} className="rounded-full border px-2 py-0.5 text-[10.5px] leading-4 font-medium">{segment.speaker}</span> : null}
             {showLang && segment.detectedLang ? <span className="rounded-md border border-line-strong bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] leading-4 text-ink-muted">{segment.detectedLang.toUpperCase()}</span> : null}
             {showDirection ? <span data-testid="transcript-direction" className="rounded-md border border-line-strong bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] leading-4 text-ink-muted">{segment.detectedLang!.toUpperCase()} → {segment.targetLang!.toUpperCase()}</span> : null}
             {segment.edited ? <span data-testid="transcript-edited" className="rounded-md border border-primary/30 bg-accent-soft px-1.5 py-0.5 text-[10px] leading-4 text-primary-text">{t("已人工编辑")}</span> : null}
@@ -52,10 +74,10 @@ export function TranscriptItem({ segment, highlight = false, onCopy, onRetry, re
             ) : null}
           </div>
         ) : null}
-        {failed ? <p className="text-[13px] leading-relaxed text-destructive-text">{t("翻译未完成，已保留识别原文。")}</p> : skipped ? null : <p className="text-[15px] font-medium leading-relaxed tracking-[-0.01em] text-ink">{segment.translated}</p>}
-        {!failed && segment.translatedSecondary ? <p data-testid="transcript-translated-secondary" className="text-[13px] leading-relaxed text-ink-muted">{segment.translatedSecondary}</p> : null}
-        {!failed ? extraTranslations.map((text, index) => <p key={index} data-testid="transcript-translated-extra" className="text-[13px] leading-relaxed text-ink-muted">{text}</p>) : null}
-        <p className={cn("text-[12.5px] leading-relaxed", failed ? "text-ink/80" : "text-ink-muted")}>{segment.original}</p>
+        {failed ? <p className="text-[13px] leading-relaxed text-destructive-text">{t("翻译未完成，已保留识别原文。")}</p> : skipped ? null : <p className="text-[15px] font-medium leading-relaxed tracking-[-0.01em] text-ink"><Highlighted text={segment.translated ?? ""} query={highlightQuery} /></p>}
+        {!failed && segment.translatedSecondary ? <p data-testid="transcript-translated-secondary" className="text-[13px] leading-relaxed text-ink-muted"><Highlighted text={segment.translatedSecondary} query={highlightQuery} /></p> : null}
+        {!failed ? extraTranslations.map((text, index) => <p key={index} data-testid="transcript-translated-extra" className="text-[13px] leading-relaxed text-ink-muted"><Highlighted text={text} query={highlightQuery} /></p>) : null}
+        <p className={cn("text-[12.5px] leading-relaxed", failed ? "text-ink/80" : "text-ink-muted")}><Highlighted text={segment.original} query={highlightQuery} /></p>
       </div>
   </motion.li>;
 }

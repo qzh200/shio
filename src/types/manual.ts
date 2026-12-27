@@ -44,7 +44,7 @@ export interface SettingsPatch {
     fallbackProviders?: TranslationProviderKind[]; retryMaxAttempts?: number; retryBaseDelayMs?: number;
     cacheEnabled?: boolean; glossaryCheck?: boolean; glossaryProfiles?: GlossaryProfile[];
     bidirectional?: boolean; secondaryTargetLanguage?: string;
-    enabled?: boolean; extraTargetLanguages?: string[]; speculativeTranslation?: boolean; speakerLanguages?: Record<string, string>;
+    enabled?: boolean; extraTargetLanguages?: string[]; speculativeTranslation?: boolean; memoryEnabled?: boolean; speakerLanguages?: Record<string, string>;
   };
   proxy?: Partial<ProxySettings>;
   overlay?: Partial<OverlaySettings>;

@@ -1,0 +1,46 @@
+/** history-extras 模块的英文文案（键为中文原文）。 */
+export const EN_MESSAGES: Record<string, string> = {
+  // 录音导出
+  "导出录音": "Export recording",
+  "导出录音失败": "Failed to export recording",
+  // 字幕多选
+  "选择字幕": "Select subtitles",
+  "选择字幕 {time}": "Select subtitle {time}",
+  "已选 {count} 段": "{count} segments selected",
+  "全选已加载": "Select all loaded",
+  "重译所选": "Retranslate selected",
+  "删除所选": "Delete selected",
+  "已删除 {count} 段字幕": "Deleted {count} subtitles",
+  "删除所选字幕": "Delete selected subtitles",
+  "将删除所选的 {count} 段字幕，此操作不可撤销。": "This will delete the {count} selected subtitles. This cannot be undone.",
+  // 会话批量管理
+  "导出所选": "Export selected",
+  "导出所选会话": "Export selected sessions",
+  "选择导出格式与内容变体，确认后会打开系统保存对话框，将所选会话导出为压缩包。": "Choose format and content variant; confirming opens the system save dialog and exports the selected sessions as an archive.",
+  "导出所选失败": "Failed to export selected sessions",
+  "设置标签": "Set tags",
+  "设置标签失败": "Failed to set tags",
+  "为所选 {count} 个会话设置标签（用逗号分隔），将覆盖原有标签。": "Set tags for the {count} selected sessions (comma-separated). Existing tags will be replaced.",
+  "标签（逗号分隔）": "Tags (comma-separated)",
+  "例如：会议, 重要": "e.g. Meeting, Important",
+  "保存标签": "Save tags",
+  "已为 {count} 个会话设置标签": "Tags set on {count} sessions",
+  "删除所选会话": "Delete selected sessions",
+  "将删除所选的 {count} 个会话及其全部字幕记录，此操作不可撤销。": "This will delete the {count} selected sessions and all their subtitles. This cannot be undone.",
+  "已删除 {count} 个会话": "Deleted {count} sessions",
+  "删除所选会话失败": "Failed to delete selected sessions",
+  // 查找替换
+  "更多": "More",
+  "查找替换": "Find & Replace",
+  "在当前会话的字幕中查找文本并批量替换，此操作不可撤销。": "Find text in the current session's subtitles and replace it in bulk. This cannot be undone.",
+  "查找": "Find",
+  "替换为": "Replace with",
+  "范围": "Scope",
+  "两者": "Both",
+  "替换": "Replace",
+  "替换失败": "Replace failed",
+  "已替换 {count} 段字幕": "Replaced {count} subtitles",
+  // 字幕说话人编辑
+  "说话人（可选）": "Speaker (optional)",
+  "保存译文后会自动记住该译法，后续相同原文优先复用（可在翻译服务设置中管理译文偏好记忆）。": "Saving a translation remembers it automatically so identical source text reuses it first (manage translation memory in Translation settings).",
+};

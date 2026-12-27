@@ -1,10 +1,16 @@
 import { useCallback, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Settings } from "@/types";
+import { EN_MESSAGES as HISTORY_EXTRAS_MESSAGES } from "./i18n-parts/history-extras";
 import { EN_MESSAGES as HISTORY_MESSAGES } from "./i18n-parts/history";
+import { EN_MESSAGES as LIVE_EXTRAS_MESSAGES } from "./i18n-parts/live-extras";
 import { EN_MESSAGES as LIVE_MESSAGES } from "./i18n-parts/live";
+import { EN_MESSAGES as OVERLAY_EXTRAS_MESSAGES } from "./i18n-parts/overlay-extras";
 import { EN_MESSAGES as OVERLAY_MESSAGES } from "./i18n-parts/overlay";
+import { EN_MESSAGES as SETTINGS_EXTRAS_A_MESSAGES } from "./i18n-parts/settings-extras-a";
+import { EN_MESSAGES as SETTINGS_EXTRAS_B_MESSAGES } from "./i18n-parts/settings-extras-b";
 import { EN_MESSAGES as SETTINGS_MESSAGES } from "./i18n-parts/settings";
+import { EN_MESSAGES as STATS_EXTRAS_MESSAGES } from "./i18n-parts/stats-extras";
 import { EN_MESSAGES as STATS_MESSAGES } from "./i18n-parts/stats";
 import { EN_MESSAGES as TRANSLATION_MESSAGES } from "./i18n-parts/translation";
 
@@ -886,10 +892,16 @@ const BASE_MESSAGES: Record<string, string> = {
 export const EN_MESSAGES: Record<string, string> = {
   ...BASE_MESSAGES,
   ...HISTORY_MESSAGES,
+  ...HISTORY_EXTRAS_MESSAGES,
   ...LIVE_MESSAGES,
+  ...LIVE_EXTRAS_MESSAGES,
   ...OVERLAY_MESSAGES,
+  ...OVERLAY_EXTRAS_MESSAGES,
   ...SETTINGS_MESSAGES,
+  ...SETTINGS_EXTRAS_A_MESSAGES,
+  ...SETTINGS_EXTRAS_B_MESSAGES,
   ...STATS_MESSAGES,
+  ...STATS_EXTRAS_MESSAGES,
   ...TRANSLATION_MESSAGES,
 };
 

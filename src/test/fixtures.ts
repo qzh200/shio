@@ -68,6 +68,7 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
       enabled: true,
       extraTargetLanguages: [],
       speculativeTranslation: true,
+      memoryEnabled: true,
       speakerLanguages: {},
     },
     proxy: { mode: "auto", url: "" },
@@ -131,9 +132,9 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
       language: "zh",
       notifyOnError: true,
       presets: [
-        { id: "video", name: "看视频", audioSource: "loopback", asrProvider: "whisper_local", translationProvider: "google", targetLanguage: "zh-CN", overlayStyle: "classic", builtin: true, glossaryProfileId: "", fallbackProviders: [], diarizationEnabled: false, llmDomainPreset: "general", showOverlay: true, snapPosition: "none" },
-        { id: "meeting", name: "会议", audioSource: "mix", asrProvider: "whisper_local", translationProvider: "google", targetLanguage: "zh-CN", overlayStyle: "classic", builtin: true, glossaryProfileId: "", fallbackProviders: [], diarizationEnabled: true, llmDomainPreset: "general", showOverlay: true, snapPosition: "none" },
-        { id: "gaming", name: "游戏", audioSource: "loopback", asrProvider: "whisper_local", translationProvider: "google", targetLanguage: "zh-CN", overlayStyle: "minimal", builtin: true, glossaryProfileId: "", fallbackProviders: [], diarizationEnabled: false, llmDomainPreset: "general", showOverlay: true, snapPosition: "none" },
+        { id: "video", name: "看视频", audioSource: "loopback", asrProvider: "whisper_local", translationProvider: "google", targetLanguage: "zh-CN", overlayStyle: "classic", builtin: true, glossaryProfileId: "", fallbackProviders: [], diarizationEnabled: false, llmDomainPreset: "general", showOverlay: true, snapPosition: "none", audioDeviceId: null, audioMicDeviceId: null, audioProcessNames: [], noiseSuppression: null, autoGain: null, echoCancel: null, silenceMs: null, maxSegmentMs: null, sourceLanguage: null, asrModelPath: null, asrUseGpu: null, sherpaModelDir: null, overlayFontSize: null, overlayOpacity: null, overlayShowOriginal: null, overlayShowTranslation: null, overlayFontFamily: null },
+        { id: "meeting", name: "会议", audioSource: "mix", asrProvider: "whisper_local", translationProvider: "google", targetLanguage: "zh-CN", overlayStyle: "classic", builtin: true, glossaryProfileId: "", fallbackProviders: [], diarizationEnabled: true, llmDomainPreset: "general", showOverlay: true, snapPosition: "none", audioDeviceId: null, audioMicDeviceId: null, audioProcessNames: [], noiseSuppression: null, autoGain: null, echoCancel: null, silenceMs: null, maxSegmentMs: null, sourceLanguage: null, asrModelPath: null, asrUseGpu: null, sherpaModelDir: null, overlayFontSize: null, overlayOpacity: null, overlayShowOriginal: null, overlayShowTranslation: null, overlayFontFamily: null },
+        { id: "gaming", name: "游戏", audioSource: "loopback", asrProvider: "whisper_local", translationProvider: "google", targetLanguage: "zh-CN", overlayStyle: "minimal", builtin: true, glossaryProfileId: "", fallbackProviders: [], diarizationEnabled: false, llmDomainPreset: "general", showOverlay: true, snapPosition: "none", audioDeviceId: null, audioMicDeviceId: null, audioProcessNames: [], noiseSuppression: null, autoGain: null, echoCancel: null, silenceMs: null, maxSegmentMs: null, sourceLanguage: null, asrModelPath: null, asrUseGpu: null, sherpaModelDir: null, overlayFontSize: null, overlayOpacity: null, overlayShowOriginal: null, overlayShowTranslation: null, overlayFontFamily: null },
       ],
       autoSwitchPresets: false,
       appRules: [],
@@ -141,7 +142,7 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
       diagnosticsIncludeContent: false,
     },
     history: { enabled: true, retentionDays: 0, retentionMaxSessions: 0, encrypt: false, keepAudio: false },
-    sync: { enabled: false, dir: "" },
+    sync: { enabled: false, dir: "", autoSyncIntervalMin: 0 },
   };
   return { ...base, ...overrides };
 }
