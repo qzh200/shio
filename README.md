@@ -34,10 +34,12 @@ Tauri 2（Windows Mica、透明悬浮窗、托盘、单实例、updater、autost
 ```
 src/                      前端（App、components/layout、components/settings、components/ui、
                           features/{live,history,settings,overlay,onboarding,stats}、lib/api、lib/i18n、types）
+src/types/generated/      ts-rs 从 Rust 类型自动生成的 TypeScript 绑定（勿手改；`pnpm types:gen` 重新生成）
 src-tauri/src/            Rust 后端（commands、pipeline、providers、audio、storage、domain、automation、
-                          web_overlay、media_import、tray）
+                          web_overlay、media_import、tray、type_export）
 scripts/check-versions.mjs        校验三处版本号一致
 scripts/check-release-config.mjs  发布前检查 updater 端点 / 公钥 / 签名密钥配置
+scripts/gen-types.mjs             运行 ts-rs 导出测试并生成 src/types/generated/index.ts（--check 校验同步）
 scripts/fetch-sherpa.mjs          下载 sherpa-onnx win-x64 静态 MD 运行库到 src-tauri/vendor/sherpa/lib
 docs/RELEASE.md                   发布与签名指南
 .github/workflows/ci.yml          CI：类型检查、lint、前端单测、Rust 测试、clippy、构建
@@ -67,6 +69,7 @@ pnpm fetch:sherpa     # 首次：下载 sherpa-onnx win-x64 静态 MD 运行库�
 pnpm tauri dev        # 完整桌面应用（tauri 脚本会自动执行 fetch:sherpa）
 pnpm typecheck && pnpm lint && pnpm test:unit && pnpm build
 pnpm check:versions && pnpm check:release
+pnpm types:gen        # Rust 类型改动后重新生成 src/types/generated（CI 用 pnpm types:check 校验）
 cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test && cargo build
 ```
 
@@ -76,6 +79,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test && cargo
 - 本地 Whisper 默认 CPU 构建；如需 GPU 后端：`cargo build --features gpu-vulkan` 或 `--features gpu-cuda`（并在设置中开启「使用 GPU」，需要对应驱动 / SDK）。
 - `src-tauri/.cargo/config.toml` 固定了 whisper.cpp 的 `/O2` 发布优化与 SQLCipher 的自定义提供方编译开关，不要删除。
 - 本地数据目录可通过 `SHIO_DATA_DIR` 覆盖。
+- 前端 IPC 类型由 Rust 侧 `#[derive(TS)]` 通过 ts-rs 生成到 `src/types/generated/`（`src/types/index.ts` 统一重导出，`src/types/manual.ts` 仅保留前端专用的 `SettingsPatch` 与 `AppErrorPayload`）。修改 `domain/`、`frontend_events.rs`、命令输出结构等可序列化类型后运行 `pnpm types:gen` 并提交生成文件；`cargo test` 会运行 `export_bindings` 导出测试，CI 在 Rust 测试后用 `pnpm types:check` 校验生成结果与仓库一致。输出目录与大整数映射（`number`）由 `src-tauri/.cargo/config.toml` 的 `TS_RS_EXPORT_DIR` / `TS_RS_LARGE_INT` 控制；脚本从 `src-tauri/` 目录调用 cargo 以读取该配置。
 
 ## 数据与配置
 

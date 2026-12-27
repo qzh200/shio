@@ -10,7 +10,7 @@ import { useI18n } from "@/lib/i18n";
 import { languageLabel, AUTO_LANGUAGE, LANGUAGES } from "@/lib/languages";
 import { TRANSLATION_LABELS, TRANSLATION_PROVIDER_OPTIONS } from "@/lib/providers";
 import { cn } from "@/lib/utils";
-import type { GlossaryProfile, Settings, TranslateOutput, TranslationProviderKind } from "@/types";
+import type { GlossaryProfile, Settings, TranslationProviderKind, TranslationTestOutput } from "@/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -38,7 +38,7 @@ export interface TranslationSectionProps { settings: Settings }
 export function TranslationSection({ settings }: TranslationSectionProps) {
   const { t } = useI18n();
   const value = settings.translation;
-  const { apply, reset, test, testing, result, failure } = useProviderTest<TranslateOutput>(settings, (latest) => testTranslation(TEST_SENTENCE, latest), () => toast.success(t("测试翻译成功")), "测试翻译失败");
+  const { apply, reset, test, testing, result, failure } = useProviderTest<TranslationTestOutput>(settings, (latest) => testTranslation(TEST_SENTENCE, latest), () => toast.success(t("测试翻译成功")), "测试翻译失败");
   const [clearingCache, setClearingCache] = useState(false);
   const [importing, setImporting] = useState(false), [exportingGlossary, setExportingGlossary] = useState(false);
   const [profileDialogOpen, setProfileDialogOpen] = useState(false), [profileName, setProfileName] = useState(""), [savingProfile, setSavingProfile] = useState(false);

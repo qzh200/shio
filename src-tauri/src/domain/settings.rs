@@ -2,6 +2,7 @@
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::language::{is_valid_source_language, is_valid_target_language};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 macro_rules! ensure_range {
     ($value:expr, $min:literal..=$max:literal, $label:expr, $unit:expr) => {
         if !($min..=$max).contains(&$value) {
@@ -13,7 +14,7 @@ macro_rules! ensure_range {
     };
 }
 pub const MAX_GLOSSARY_CHARS: usize = 4000;
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub audio: AudioSettings,
@@ -128,7 +129,7 @@ impl Settings {
         self.general.shortcuts.validate()
     }
 }
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SyncSettings {
     pub enabled: bool,
@@ -165,7 +166,7 @@ fn ensure_hex_color(value: &str, label: &str) -> AppResult<()> {
     }
     Ok(())
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AudioSettings {
     pub source: AudioSourceKind,
@@ -209,16 +210,16 @@ impl Default for AudioSettings {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum AudioSourceKind { #[default] Loopback, Microphone, Mix, Process }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AsrSettings { pub provider: AsrProviderKind, pub openai: OpenAiAsrConfig, pub local: LocalWhisperConfig, pub sherpa: SherpaConfig, pub diarization: DiarizationSettings }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AsrProviderKind { #[default] WhisperLocal, #[serde(rename = "openai")] OpenAi, Sherpa }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SherpaConfig { pub model_dir: String, pub download_source: ModelDownloadSource, pub num_threads: u32 }
 impl Default for SherpaConfig {
@@ -226,7 +227,7 @@ impl Default for SherpaConfig {
         Self { model_dir: "~/.shio/models/sherpa/streaming-zipformer-bilingual-zh-en".into(), download_source: ModelDownloadSource::Official, num_threads: 4 }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DiarizationSettings { pub enabled: bool, pub embedding_model_id: String, pub max_speakers: u32, pub threshold: f32, pub voiceprint_enabled: bool }
 impl Default for DiarizationSettings {
@@ -234,7 +235,7 @@ impl Default for DiarizationSettings {
         Self { enabled: false, embedding_model_id: "3dspeaker-embedding".into(), max_speakers: 4, threshold: 0.55, voiceprint_enabled: false }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OpenAiAsrConfig { pub base_url: String, pub api_key: String, pub model: String }
 impl Default for OpenAiAsrConfig {
@@ -242,10 +243,10 @@ impl Default for OpenAiAsrConfig {
         Self { base_url: "https://api.openai.com/v1".into(), api_key: String::new(), model: "whisper-1".into() }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum ModelDownloadSource { #[default] Official, Mirror }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LocalWhisperConfig { pub model_path: String, pub download_source: ModelDownloadSource, pub use_gpu: bool }
 impl Default for LocalWhisperConfig {
@@ -253,7 +254,7 @@ impl Default for LocalWhisperConfig {
         Self { model_path: "~/.shio/models/ggml-base.bin".into(), download_source: ModelDownloadSource::Official, use_gpu: false }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TranslationSettings {
     pub provider: TranslationProviderKind,
@@ -315,25 +316,25 @@ impl Default for TranslationSettings {
         }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GlossaryProfile { pub id: String, pub name: String, pub content: String }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum TranslationProviderKind { #[default] Google, DeepL, Microsoft, Llm, LibreTranslate, Baidu, Youdao, Tencent, Azure, Volcengine, Custom }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DeepLConfig { pub api_key: String, pub pro: bool }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MicrosoftConfig { pub api_key: String, pub region: String }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BaiduConfig { pub app_id: String, pub secret_key: String }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct YoudaoConfig { pub app_key: String, pub app_secret: String }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TencentConfig { pub secret_id: String, pub secret_key: String, pub region: String, pub project_id: String }
 impl Default for TencentConfig {
@@ -341,7 +342,7 @@ impl Default for TencentConfig {
         Self { secret_id: String::new(), secret_key: String::new(), region: "ap-guangzhou".into(), project_id: "0".into() }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AzureConfig { pub api_key: String, pub region: String }
 impl Default for AzureConfig {
@@ -349,19 +350,19 @@ impl Default for AzureConfig {
         Self { api_key: String::new(), region: "eastasia".into() }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct VolcengineConfig { pub access_key: String, pub secret_key: String, pub app_id: String }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CustomHeader { pub name: String, pub value: String }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CustomConfig { pub url: String, pub api_key: String, pub headers: Vec<CustomHeader> }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum LlmDomainPreset { #[default] General, Game, Anime, Tech, Meeting }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LlmConfig {
     pub base_url: String,
@@ -391,7 +392,7 @@ impl Default for LlmConfig {
         }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LibreTranslateConfig { pub base_url: String, pub api_key: String }
 impl Default for LibreTranslateConfig {
@@ -399,7 +400,7 @@ impl Default for LibreTranslateConfig {
         Self { base_url: "https://libretranslate.com".into(), api_key: String::new() }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProxySettings {
     pub mode: ProxyMode,
@@ -457,10 +458,10 @@ impl ProxySettings {
         Ok(())
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum ProxyMode { #[default] Auto, Custom, Off }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OverlaySettings {
     pub opacity: f32,
@@ -542,25 +543,25 @@ impl Default for OverlaySettings {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum OverlayContrast { #[default] Normal, High }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum OverlayStylePreset { #[default] Classic, Cinema, Minimal, #[serde(rename = "high-contrast")] HighContrast, Custom }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayPosition { pub x: i32, pub y: i32 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum OverlayWindowMode { #[default] Single, Split }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum OverlayLayout { #[default] Stacked, SideBySide }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum OverlaySnap { #[default] None, TopCenter, BottomCenter, TopLeft, TopRight, BottomLeft, BottomRight }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneralSettings {
     pub theme: ThemeMode,
@@ -584,19 +585,19 @@ impl Default for GeneralSettings {
         Self { theme: ThemeMode::System, shortcuts: ShortcutSettings::default(), close_behavior: CloseBehavior::Tray, launch_at_login: false, onboarded: false, tray_hint_shown: false, main_window_width: 980, main_window_height: 680, language: UiLanguage::Zh, notify_on_error: true, presets: default_presets(), auto_switch_presets: false, app_rules: Vec::new(), auto_summary: false, diagnostics_include_content: false }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppRule { pub process_name: String, pub preset_id: String }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum CloseBehavior { #[default] Tray, Quit }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode { #[default] System, Light, Dark }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum UiLanguage { #[default] Zh, En }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ScenePreset {
     pub id: String,
@@ -626,7 +627,7 @@ pub fn default_presets() -> Vec<ScenePreset> {
         ScenePreset { id: "gaming".into(), name: "游戏".into(), audio_source: AudioSourceKind::Loopback, asr_provider: AsrProviderKind::WhisperLocal, translation_provider: TranslationProviderKind::Google, target_language: "zh-CN".into(), overlay_style: OverlayStylePreset::Minimal, builtin: true, ..ScenePreset::default() },
     ]
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HistorySettings { pub enabled: bool, pub retention_days: u32, pub retention_max_sessions: u32, pub encrypt: bool, pub keep_audio: bool }
 impl Default for HistorySettings {
@@ -634,7 +635,7 @@ impl Default for HistorySettings {
         Self { enabled: true, retention_days: 0, retention_max_sessions: 0, encrypt: false, keep_audio: false }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ShortcutSettings {
     pub toggle_session: String,

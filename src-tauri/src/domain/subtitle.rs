@@ -1,6 +1,7 @@
 //! 字幕、会话摘要与管线状态的数据模型（与前端 camelCase 对齐）。
 use serde::{Deserialize, Serialize};
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+use ts_rs::TS;
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleSegment {
     pub id: i64,
@@ -37,7 +38,7 @@ pub struct NewSegment<'a> {
     pub asr_ms: u32,
     pub translate_ms: u32,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummary {
     pub id: i64,
@@ -52,7 +53,7 @@ pub struct SessionSummary {
     pub tags: Vec<String>,
     pub summary: Option<String>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InterimSubtitle {
     pub session_id: i64,
@@ -64,7 +65,7 @@ pub struct InterimSubtitle {
     pub translated: Option<String>,
     pub target_lang: Option<String>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Bookmark {
     pub id: i64,
@@ -73,14 +74,14 @@ pub struct Bookmark {
     pub label: String,
     pub created_at: String,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSearchResult {
     pub session: SessionSummary,
     pub matches: Vec<SubtitleSegment>,
     pub match_count: u32,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PipelineState {
     pub running: bool,
@@ -93,7 +94,7 @@ impl PipelineState {
         Self::default()
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum PipelinePhase {
     #[default]

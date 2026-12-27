@@ -8,6 +8,7 @@ use crate::paths;
 use crate::state::AppState;
 use crate::storage::history_store::HistoryStore;
 use serde::Serialize;
+use ts_rs::TS;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,23 +20,26 @@ type Res<T> = AppResult<T>;
 type Str = String;
 type OptSet = Option<Settings>;
 type TransOut = TranslationTestOutput;
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AppInfo {
     pub version: String,
     pub data_dir: String,
 }
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AsrTestOutput {
     pub text: String,
     pub detected_language: Option<String>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TranslationTestOutput {
     pub text: String,
     pub detected_source: Option<String>,
+    pub provider: Option<String>,
+    pub tokens_in: Option<u32>,
+    pub tokens_out: Option<u32>,
 }
 pub async fn start_pipeline(app: &AppHandle, state: &AppState, resume: bool) -> AppResult<PipelineState> {
     let settings = state.settings.read().unwrap().clone();
@@ -114,7 +118,13 @@ pub async fn test_asr(state: St<'_>, settings: OptSet) -> Res<AsrTestOutput> {
 pub async fn test_translation(state: St<'_>, text: Str, settings: OptSet) -> Res<TransOut> {
     let resolved = resolve_test_settings(&state, settings);
     let output = state.pipeline.test_translation(&resolved, &text).await?;
-    Ok(TranslationTestOutput { text: output.text, detected_source: output.detected_source })
+    Ok(TranslationTestOutput {
+        text: output.text,
+        detected_source: output.detected_source,
+        provider: output.provider,
+        tokens_in: output.tokens_in,
+        tokens_out: output.tokens_out,
+    })
 }
 #[tauri::command]
 pub fn app_info() -> Res<AppInfo> {

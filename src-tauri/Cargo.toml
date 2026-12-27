@@ -58,6 +58,7 @@ hmac = "0.12"
 uuid = { version = "1", features = ["v4"] }
 sysinfo = "0.33"
 symphonia = { version = "0.5", features = ["mp3", "wav", "flac", "ogg", "aac", "isomp4"] }
+ts-rs = { version = "12", features = ["serde-compat", "no-serde-warnings"] }
 
 [features]
 default = []

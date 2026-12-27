@@ -74,6 +74,9 @@ jobs:
         working-directory: src-tauri
         run: cargo test
 
+      - name: Check generated TypeScript types
+        run: pnpm types:check
+
       - name: Rust build
         working-directory: src-tauri
         run: cargo build

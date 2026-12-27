@@ -8,7 +8,7 @@ import { testAsr } from "@/lib/api/session";
 import { useI18n } from "@/lib/i18n";
 import { languageLabel } from "@/lib/languages";
 import { ASR_PROVIDER_OPTIONS } from "@/lib/providers";
-import type { AsrOutput, AsrProviderKind, BenchmarkResult, Settings } from "@/types";
+import type { AsrProviderKind, AsrTestOutput, BenchmarkResult, Settings } from "@/types";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { BusyButton, Field, NumberSliderField, SwitchRow } from "@/components/settings/fields";
 import { AsrProviderFields } from "@/components/settings/AsrProviderFields";
@@ -21,7 +21,7 @@ export interface AsrSectionProps { settings: Settings }
 export function AsrSection({ settings }: AsrSectionProps) {
   const { t } = useI18n();
   const value = settings.asr;
-  const { apply, reset, test, testing, result, failure } = useProviderTest<AsrOutput>(settings, testAsr, (output) => toast.success(output.text.trim() ? t("识别成功：{text}", { text: output.text }) : t("识别完成，但未识别到文本")), "测试识别失败");
+  const { apply, reset, test, testing, result, failure } = useProviderTest<AsrTestOutput>(settings, testAsr, (output) => toast.success(output.text.trim() ? t("识别成功：{text}", { text: output.text }) : t("识别完成，但未识别到文本")), "测试识别失败");
   const [benchmarking, setBenchmarking] = useState(false), [benchmark, setBenchmark] = useState<BenchmarkResult | null>(null), [benchmarkFailure, setBenchmarkFailure] = useState<string | null>(null);
   const modelsQuery = useQuery({ queryKey: SPEECH_MODELS_QUERY_KEY, queryFn: listSpeechModels });
   const speakerModels = (modelsQuery.data ?? []).filter((model) => model.kind === "speaker_embedding");

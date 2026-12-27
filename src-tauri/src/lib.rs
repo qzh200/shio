@@ -14,6 +14,8 @@ pub mod shortcuts;
 pub mod state;
 pub mod storage;
 pub mod tray;
+#[cfg(test)]
+mod type_export;
 pub mod web_overlay;
 use crate::commands::{
     adopt_main_window_size, apply_overlay_settings, handle_overlay_moved_labeled,

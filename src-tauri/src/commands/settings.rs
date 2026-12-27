@@ -13,6 +13,7 @@ use crate::storage::history_store::HistoryStore;
 use crate::storage::secrets;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_autostart::ManagerExt;
@@ -22,7 +23,7 @@ type St<'a> = State<'a, AppState>;
 type Res<T> = AppResult<T>;
 type Str = String;
 const DIAGNOSTICS_LOG_LINES: usize = 150;
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretStatus {
     pub asr_openai: bool,
@@ -38,7 +39,8 @@ pub struct SecretStatus {
     pub translation_custom: bool,
     pub keyring_available: bool,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, TS)]
+#[ts(rename_all = "camelCase")]
 pub enum ApiKeyField {
     AsrOpenai,
     TranslationDeepl,
@@ -71,7 +73,8 @@ impl ApiKeyField {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, TS)]
+#[ts(rename_all = "lowercase")]
 pub enum SettingsResetSection {
     Audio,
     Asr,

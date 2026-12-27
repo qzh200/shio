@@ -3,9 +3,10 @@ use crate::domain::error::AppResult;
 use crate::domain::settings::ShortcutSettings;
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ShortcutRegistration {
     pub action: String,

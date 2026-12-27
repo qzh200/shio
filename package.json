@@ -14,10 +14,12 @@
     "typecheck": "tsc --noEmit",
     "check:versions": "node scripts/check-versions.mjs",
     "check:release": "node scripts/check-release-config.mjs",
+    "types:gen": "node scripts/gen-types.mjs",
+    "types:check": "node scripts/gen-types.mjs --check",
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
     "lint": "eslint .",
-    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml"
+    "test:rust": "cd src-tauri && cargo test"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.15",

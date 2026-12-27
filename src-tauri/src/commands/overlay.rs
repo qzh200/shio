@@ -5,6 +5,7 @@ use crate::domain::stats::WebOverlayInfo;
 use crate::domain::subtitle::SubtitleSegment;
 use crate::frontend_events::{OverlayPinPayload, EVENT_OVERLAY_PIN};
 use crate::state::AppState;
+use ts_rs::TS;
 use crate::storage::history_store::HistoryStore;
 use crate::storage::secrets;
 use std::sync::atomic::Ordering;
@@ -34,7 +35,8 @@ const SECONDARY_GAP: f64 = 12.0;
 const SNAP_TOLERANCE: i32 = 2;
 pub(crate) const PRIMARY_OVERLAY_LABEL: &str = "overlay";
 pub(crate) const SECONDARY_OVERLAY_LABEL: &str = "overlay-secondary";
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, TS)]
+#[ts(rename_all = "kebab-case")]
 pub(crate) enum OverlayPreset {
     TopCenter,
     BottomCenter,

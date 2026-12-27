@@ -6,7 +6,7 @@ import tseslint from "typescript-eslint";
 
 export default tseslint.config(
   {
-    ignores: ["dist/**", "node_modules/**", "src-tauri/**", "scripts/.shots/**", "public/**"],
+    ignores: ["dist/**", "node_modules/**", "src-tauri/**", "scripts/.shots/**", "public/**", "src/types/generated/**"],
   },
   {
     files: ["**/*.{js,mjs,cjs}"],

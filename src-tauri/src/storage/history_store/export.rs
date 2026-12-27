@@ -1,8 +1,11 @@
 //! 会话多格式导出：Markdown / SRT / VTT / ASS / TXT / JSON，支持双语/原文/译文/并排变体与时间范围过滤。
 use super::*;
+use ts_rs::TS;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, TS)]
+#[ts(rename_all = "lowercase")]
 pub enum ExportFormat {
+    #[ts(rename = "md")]
     Markdown,
     Srt,
     Vtt,

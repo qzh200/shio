@@ -9,3 +9,6 @@ LIBSQLITE3_FLAGS = "-DSQLCIPHER_CRYPTO_CUSTOM=aws_lc_sqlcipher_setup -DSQLITE_EX
 # sherpa-onnx 的 crates.io 默认静态库是 /MT（静态 CRT），与 Rust / whisper.cpp 的 /MD 冲突；
 # 改用官方 win-x64-static-MD 静态库（scripts/fetch-sherpa.mjs 下载到 vendor/sherpa/lib）。
 SHERPA_ONNX_LIB_DIR = { value = "vendor/sherpa/lib", relative = true }
+# ts-rs 生成前端类型：输出到 src/types/generated，大整数（i64/u64）映射为 number。
+TS_RS_EXPORT_DIR = { value = "../src/types/generated", relative = true }
+TS_RS_LARGE_INT = "number"

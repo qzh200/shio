@@ -3,9 +3,10 @@ use crate::domain::settings::ProxyMode;
 use crate::frontend_events::{UpdateProgressPayload, EVENT_UPDATE_PROGRESS};
 use crate::state::AppState;
 use serde::Serialize;
+use ts_rs::TS;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_updater::{Updater, UpdaterExt};
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub version: String,

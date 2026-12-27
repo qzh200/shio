@@ -1,13 +1,14 @@
 //! 语音模型目录（Whisper / Sherpa 流式识别 / 说话人分离）的类型定义。
 use serde::{Deserialize, Serialize};
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+use ts_rs::TS;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeechModelKind {
     Whisper,
     SherpaStreaming,
     SpeakerEmbedding,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelFileSpec {
     pub file_name: String,
@@ -15,7 +16,7 @@ pub struct ModelFileSpec {
     pub size_mb: u32,
     pub sha256: Option<String>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechModelSpec {
     pub id: String,
@@ -24,7 +25,7 @@ pub struct SpeechModelSpec {
     pub size_mb: u32,
     pub files: Vec<ModelFileSpec>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechModelStatus {
     pub id: String,
@@ -35,7 +36,7 @@ pub struct SpeechModelStatus {
     pub size_bytes: u64,
     pub active: bool,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchmarkResult {
     pub model_id: String,
@@ -43,7 +44,7 @@ pub struct BenchmarkResult {
     pub text: String,
     pub detected_language: Option<String>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRecommendation {
     pub recommended_id: String,

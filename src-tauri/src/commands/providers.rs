@@ -11,6 +11,7 @@ use crate::state::AppState;
 use crate::storage::history_store::HistoryStore;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -30,20 +31,20 @@ type Hist = dyn HistoryStore;
 const DOWNLOAD_PROVIDER: &str = "model_download";
 const CUSTOM_MODEL_PREFIX: &str = "ggml-";
 const WHISPER_RECOMMEND_ORDER: [&str; 5] = ["large-v3-turbo", "medium", "small", "base", "tiny"];
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadinessItem {
     pub ready: bool,
     pub detail: String,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineReadiness {
     pub asr: ReadinessItem,
     pub translation: ReadinessItem,
     pub issues: Vec<String>,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DataStats {
     pub db_size_bytes: u64,

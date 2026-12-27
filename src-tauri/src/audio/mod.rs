@@ -9,9 +9,10 @@ use crate::domain::error::AppResult;
 use crate::domain::settings::{AudioSettings, AudioSourceKind};
 use crate::runtime_stats::RuntimeStats;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioDeviceInfo {
     pub id: String,
@@ -19,7 +20,7 @@ pub struct AudioDeviceInfo {
     pub is_default: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioProcessInfo {
     pub pid: u32,
