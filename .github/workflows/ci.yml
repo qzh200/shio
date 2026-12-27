@@ -1,7 +1,8 @@
 name: CI
 
-# 每次推送与 PR 在 Windows 上校验版本一致性、前端类型/代码风格/单测/构建，
-# 以及 Rust clippy、单测与构建。windows-latest 预装 CMake，Vulkan SDK 由下方步骤安装后编译 whisper.cpp Vulkan 后端。
+# 每次推送与 PR 在 Windows 上做一次快速校验：版本一致、前端类型/风格/单测/打包、Rust clippy/单测与生成类型。
+# CI 以 `--no-default-features`（CPU 后端）编译 whisper.cpp，不安装 Vulkan SDK、不构建发布包；
+# Vulkan 构建与 NSIS 安装包由 release.yml 负责。
 on:
   push:
     branches: ["**"]
@@ -19,7 +20,7 @@ env:
 
 jobs:
   check:
-    name: Frontend + Rust checks (Windows)
+    name: Checks (Windows)
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -46,45 +47,16 @@ jobs:
           workspaces: src-tauri -> target
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Fetch sherpa-onnx runtime libs
-        run: node scripts/fetch-sherpa.mjs
-
-      - name: Setup Vulkan SDK
-        shell: pwsh
         run: |
-          choco install vulkan-sdk -y --no-progress
-          $sdk = Get-ChildItem "C:\VulkanSDK" -Directory | Sort-Object Name | Select-Object -Last 1
-          if (-not $sdk) { throw "Vulkan SDK not found" }
-          "VULKAN_SDK=$($sdk.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          pnpm install --frozen-lockfile
+          node scripts/fetch-sherpa.mjs
 
-      - name: Check version sync
-        run: pnpm check:versions
+      - name: Frontend checks
+        run: pnpm check:versions && pnpm typecheck && pnpm lint && pnpm test:unit && pnpm build:renderer
 
-      - name: Typecheck
-        run: pnpm typecheck
-
-      - name: Lint
-        run: pnpm lint
-
-      - name: Unit tests (frontend)
-        run: pnpm test:unit
-
-      - name: Build renderer
-        run: pnpm build
-
-      - name: Rust clippy (tests included)
+      - name: Rust checks
         working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
-
-      - name: Rust unit tests
-        working-directory: src-tauri
-        run: cargo test
+        run: cargo clippy --all-targets --no-default-features -- -D warnings && cargo test --no-default-features
 
       - name: Check generated TypeScript types
-        run: pnpm types:check
-
-      - name: Rust build
-        working-directory: src-tauri
-        run: cargo build
+        run: pnpm types:check --no-default-features

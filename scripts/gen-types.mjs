@@ -7,7 +7,11 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = resolve(root, "src/types/generated");
 // cwd 必须是 src-tauri，才能读取 src-tauri/.cargo/config.toml（TS_RS_*、SQLCipher 与 sherpa 环境）。
-execFileSync("cargo", ["test", "--lib", "export_bindings"], { cwd: join(root, "src-tauri"), stdio: "inherit" });
+// `--no-default-features` 供 CI 使用：不依赖 Vulkan SDK 也能运行导出测试。
+const cargoArgs = ["test", "--lib"];
+if (process.argv.includes("--no-default-features")) cargoArgs.push("--no-default-features");
+cargoArgs.push("export_bindings");
+execFileSync("cargo", cargoArgs, { cwd: join(root, "src-tauri"), stdio: "inherit" });
 if (!existsSync(outDir)) {
   console.error(`类型生成目录不存在：${outDir}`);
   process.exit(1);
