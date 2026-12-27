@@ -2,15 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { onAudioLevel, onOverlayPin, onPipelineState, onSettingsChanged, onSubtitle, onSubtitleInterim, type UnlistenFn } from "@/lib/api/events";
 import { toErrorMessage } from "@/lib/api/errors";
-import { cycleTargetLanguage as cycleTargetLanguageApi, getOverlayPin, hideOverlay, setOverlayPin, showMainWindow, snapOverlay, toggleOverlayShowOriginal, toggleOverlayShowTranslation } from "@/lib/api/overlay";
+import { cycleTargetLanguage as cycleTargetLanguageApi, getOverlayPin, hideOverlay, resetOverlayPosition, setOverlayPin, showMainWindow, toggleOverlayShowOriginal, toggleOverlayShowTranslation } from "@/lib/api/overlay";
 import { getPipelineState, pauseSession as pauseSessionApi, resumeSession as resumeSessionApi, startSession, stopSession } from "@/lib/api/session";
 import { getSettings, patchSettings } from "@/lib/api/settings";
-import type { InterimSubtitle, OverlaySettings, OverlaySnap, PipelineState, Settings, SubtitleSegment } from "@/types";
+import type { InterimSubtitle, OverlaySettings, PipelineState, Settings, SubtitleSegment } from "@/types";
 const MAX_LINES = 50;
 const IDLE_STATE: PipelineState = { running: false, sessionId: null, phase: "idle", error: null };
 export function useOverlay() {
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   const settingsRef = useRef<Settings | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const updateSettings = useCallback((next: Settings | null) => {
     settingsRef.current = next;
     setSettings(next);
@@ -24,6 +30,12 @@ export function useOverlay() {
   const receivedStateRef = useRef(false);
   const runningRef = useRef(false);
   const patchQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const loadSettings = useCallback(() => {
+    setSettingsError(null);
+    getSettings()
+      .then((current) => { if (mountedRef.current) updateSettings(current); })
+      .catch((err: unknown) => { if (mountedRef.current) setSettingsError(toErrorMessage(err)); });
+  }, [updateSettings]);
   useEffect(() => {
     let disposed = false;
     const unlisteners: UnlistenFn[] = [];
@@ -50,7 +62,7 @@ export function useOverlay() {
     register(onAudioLevel((payload) => {
       if (runningRef.current) setLevel(Number.isFinite(payload.rms) ? Math.min(1, Math.max(0, payload.rms)) : 0);
     }));
-    getSettings().then((current) => { if (!disposed) updateSettings(current); }).catch((err: unknown) => { if (!disposed) toast.error(toErrorMessage(err)); });
+    loadSettings();
     getOverlayPin()
       .then((segment) => { if (!disposed) setPinned(segment); })
       .catch((err: unknown) => console.error("读取固定字幕失败", err));
@@ -66,7 +78,7 @@ export function useOverlay() {
       disposed = true;
       unlisteners.forEach((unlisten) => unlisten());
     };
-  }, [updateSettings]);
+  }, [updateSettings, loadSettings]);
   const run = useCallback(async (action: () => Promise<void>) => {
     try {
       await action();
@@ -106,6 +118,6 @@ export function useOverlay() {
     }));
   }, [run, updateSettings]);
   const pin = useCallback((segmentId: number | null) => run(async () => setPinned(await setOverlayPin(segmentId))), [run]);
-  const snap = useCallback((slot: OverlaySnap) => run(async () => { await snapOverlay(slot); }), [run]);
-  return { settings, lines, interim, state, level, pinned, secondary, start, stop, pause, resume, hide, openMain, cycleTargetLanguage, toggleShowOriginal, toggleShowTranslation, patchOverlay, adjustFontSize, pin, snap };
+  const resetPosition = useCallback(() => run(async () => updateSettings(await resetOverlayPosition())), [run, updateSettings]);
+  return { settings, settingsError, retrySettings: loadSettings, lines, interim, state, level, pinned, secondary, start, stop, pause, resume, hide, openMain, cycleTargetLanguage, toggleShowOriginal, toggleShowTranslation, patchOverlay, adjustFontSize, pin, resetPosition };
 }

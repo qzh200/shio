@@ -3,7 +3,6 @@ import * as SelectPrimitive from "@radix-ui/react-select";
 import { Check, ChevronDown, ChevronUp } from "lucide-react";
 import { cn } from "@/lib/utils";
 export const Select = SelectPrimitive.Root;
-export const SelectGroup = SelectPrimitive.Group;
 export const SelectValue = SelectPrimitive.Value;
 export const SelectTrigger = React.forwardRef<React.ElementRef<typeof SelectPrimitive.Trigger>, React.ComponentPropsWithoutRef<typeof SelectPrimitive.Trigger>>(({ className, children, ...props }, ref) => (
   <SelectPrimitive.Trigger ref={ref} className={cn("flex h-9 w-full items-center justify-between gap-2 rounded-md border border-line-strong bg-[var(--surface-2)] px-3 py-1.5 text-[13px] text-ink transition-[border-color,box-shadow] duration-150 placeholder:text-ink-faint focus:border-primary focus:outline-none focus:ring-[3px] focus:ring-primary/15 disabled:cursor-not-allowed disabled:opacity-45 data-[placeholder]:text-ink-faint [&>span]:line-clamp-1", className)} {...props}>
@@ -32,9 +31,6 @@ export const SelectContent = React.forwardRef<React.ElementRef<typeof SelectPrim
     </SelectPrimitive.Content>
   </SelectPrimitive.Portal>
 ));
-export const SelectLabel = React.forwardRef<React.ElementRef<typeof SelectPrimitive.Label>, React.ComponentPropsWithoutRef<typeof SelectPrimitive.Label>>(({ className, ...props }, ref) => (
-  <SelectPrimitive.Label ref={ref} className={cn("px-2.5 py-1.5 text-[11px] font-semibold text-ink-faint", className)} {...props} />
-));
 export const SelectItem = React.forwardRef<React.ElementRef<typeof SelectPrimitive.Item>, React.ComponentPropsWithoutRef<typeof SelectPrimitive.Item>>(({ className, children, ...props }, ref) => (
   <SelectPrimitive.Item ref={ref} className={cn("relative flex w-full cursor-default select-none items-center rounded-lg py-2 pl-8 pr-2.5 text-[13px] outline-none transition-colors focus:bg-[var(--surface-3)] focus:text-ink data-[disabled]:pointer-events-none data-[disabled]:opacity-45", className)} {...props}>
     <span className="absolute left-2.5 flex h-3.5 w-3.5 items-center justify-center">
@@ -44,7 +40,4 @@ export const SelectItem = React.forwardRef<React.ElementRef<typeof SelectPrimiti
     </span>
     <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
   </SelectPrimitive.Item>
-));
-export const SelectSeparator = React.forwardRef<React.ElementRef<typeof SelectPrimitive.Separator>, React.ComponentPropsWithoutRef<typeof SelectPrimitive.Separator>>(({ className, ...props }, ref) => (
-  <SelectPrimitive.Separator ref={ref} className={cn("-mx-1 my-1 h-px bg-line", className)} {...props} />
 ));

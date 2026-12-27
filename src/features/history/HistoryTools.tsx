@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookPlus, Check, Download, LoaderCircle, Mic2, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -8,27 +8,46 @@ import type { SegmentEditPatch } from "@/lib/api/history";
 import { useI18n } from "@/lib/i18n";
 import { LANGUAGES, languageLabel } from "@/lib/languages";
 import { cn } from "@/lib/utils";
-import type { Bookmark, GlossaryCandidate, SessionSummary, SubtitleSegment, SummaryResult, VoiceprintInfo } from "@/types";
+import type { Bookmark, GlossaryCandidate, SessionSummary, SubtitleSegment, VoiceprintInfo } from "@/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { EXPORT_FORMAT_OPTIONS, EXPORT_VARIANT_OPTIONS, useAppendGlossary, type ExportConfig } from "./historyToolOptions";
+import { ConfirmDialog, Field } from "@/components/settings/fields";
+import { SegmentedField } from "@/components/settings/SegmentedField";
+import { EMPTY_FILTER, EXPORT_FORMAT_OPTIONS, EXPORT_VARIANT_OPTIONS, isFilterActive, useAppendGlossary, type ExportConfig, type HistoryFilterValue } from "./historyToolOptions";
 const TEXTAREA = "min-h-[72px] w-full resize-y rounded-lg border border-line bg-[var(--surface-2)] px-3 py-2 text-xs leading-relaxed text-ink outline-none transition-[border-color,box-shadow] placeholder:text-ink-faint focus:border-primary/60 focus:ring-[3px] focus:ring-primary/15 disabled:opacity-50";
+const SPEAKER_SEGMENT_PAGE = 500;
 
-export function ExportDialogEx({ open, onClose, config, onChange, pending, onConfirm, title, description, allowRange }: {
-  open: boolean; onClose: () => void; config: ExportConfig; onChange: (config: ExportConfig) => void; pending: boolean; onConfirm: () => void;
-  title?: string; description?: string; allowRange: boolean;
+
+export type ExportScope = "session" | "selected" | "library";
+
+export function ExportDialogEx({ open, onClose, scope, onScopeChange, canExportSelected, selectedCount, config, onChange, pending, onConfirm }: {
+  open: boolean; onClose: () => void; scope: ExportScope; onScopeChange: (scope: ExportScope) => void;
+  canExportSelected: boolean; selectedCount: number; config: ExportConfig; onChange: (config: ExportConfig) => void; pending: boolean; onConfirm: () => void;
 }) {
   const { t } = useI18n();
+  const allowRange = scope === "session";
   const invalidRange = allowRange && config.startSec.trim() !== "" && config.endSec.trim() !== "" && Number(config.endSec) <= Number(config.startSec);
+  const title = scope === "session" ? t("导出会话") : scope === "selected" ? t("导出所选会话") : t("导出整库");
+  const description = scope === "session"
+    ? t("选择导出格式、内容变体与可选的时间范围，确认后会打开系统保存对话框。")
+    : scope === "selected"
+      ? t("选择导出格式与内容变体，确认后会打开系统保存对话框，将所选会话导出为压缩包。")
+      : t("选择导出格式与内容变体，确认后会打开系统保存对话框，将全部会话导出为单个压缩包。");
+  const scopeOptions = [
+    { value: "session" as const, label: t("当前会话") },
+    ...(canExportSelected ? [{ value: "selected" as const, label: t("所选会话") }] : []),
+    { value: "library" as const, label: t("整个库") },
+  ];
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next && !pending) onClose(); }}>
       <DialogContent className="max-h-[85vh] overflow-y-auto">
-        <DialogHeader><DialogTitle>{title ?? t("导出会话")}</DialogTitle><DialogDescription>{description ?? t("选择导出格式、内容变体与可选的时间范围，确认后会打开系统保存对话框。")}</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>{description}</DialogDescription></DialogHeader>
         <div className="flex flex-col gap-3">
+          <SegmentedField label={t("导出范围")} value={scope} options={scopeOptions} onChange={onScopeChange} disabled={pending} hint={scope === "selected" && selectedCount > 0 ? t("将导出所选的 {count} 个会话。", { count: selectedCount }) : undefined} />
           <div role="group" aria-label={t("导出格式")} className="grid gap-1.5 sm:grid-cols-2">
             {EXPORT_FORMAT_OPTIONS.map((option) => (
               <button key={option.value} type="button" aria-label={t(option.label)} aria-pressed={option.value === config.format} disabled={pending} onClick={() => onChange({ ...config, format: option.value })} className={cn("flex flex-col items-start gap-0.5 rounded-xl border px-3 py-2 text-left outline-none transition-[background-color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-50", option.value === config.format ? "border-primary/35 bg-accent-soft" : "border-line hover:bg-[var(--surface-2)]")}>
@@ -36,10 +55,7 @@ export function ExportDialogEx({ open, onClose, config, onChange, pending, onCon
               </button>
             ))}
           </div>
-          <div className="flex flex-col gap-1.5">
-            <Label>{t("内容变体")}</Label>
-            <div role="group" aria-label={t("内容变体")} className="segmented w-fit">{EXPORT_VARIANT_OPTIONS.map((option) => <button key={option.value} type="button" aria-pressed={config.variant === option.value} disabled={pending} onClick={() => onChange({ ...config, variant: option.value })} className="segmented-item">{t(option.label)}</button>)}</div>
-          </div>
+          <SegmentedField label={t("内容变体")} value={config.variant} options={EXPORT_VARIANT_OPTIONS.map((option) => ({ value: option.value, label: t(option.label) }))} onChange={(variant) => onChange({ ...config, variant })} disabled={pending} />
           {allowRange ? (
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5"><Label htmlFor="export-start">{t("开始时间（秒，可选）")}</Label><Input id="export-start" type="number" min={0} step={0.1} value={config.startSec} disabled={pending} placeholder={t("从会话开始")} onChange={(event) => onChange({ ...config, startSec: event.target.value })} /></div>
@@ -50,7 +66,7 @@ export function ExportDialogEx({ open, onClose, config, onChange, pending, onCon
         </div>
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={onClose} disabled={pending}>{t("取消")}</Button>
-          <Button size="sm" onClick={onConfirm} disabled={pending || invalidRange} aria-busy={pending}>{pending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{t("导出")}</Button>
+          <Button size="sm" onClick={onConfirm} disabled={pending || invalidRange || (scope === "selected" && selectedCount === 0)} aria-busy={pending}>{pending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{t("导出")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -102,7 +118,6 @@ export function EditSegmentDialog({ segment, pending, onClose, onSave }: { segme
   );
 }
 
-
 export function GlossaryCandidatesDialog({ sessionId, onClose }: { sessionId: number; onClose: () => void }) {
   const { t } = useI18n();
   const append = useAppendGlossary();
@@ -121,6 +136,7 @@ export function GlossaryCandidatesDialog({ sessionId, onClose }: { sessionId: nu
     });
   };
   const handleApply = async () => {
+    if (applying) return;
     const lines = candidates.filter((candidate) => selected.has(keyOf(candidate))).map((candidate) => `${candidate.source} => ${candidate.target}`);
     setApplying(true);
     const ok = await append(lines);
@@ -166,13 +182,15 @@ export function VoiceprintsDialog({ segments, onClose }: { segments: SubtitleSeg
   const [name, setName] = useState("");
   const [segmentId, setSegmentId] = useState<string>(segments[0] ? String(segments[0].id) : "");
   const [pending, setPending] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<VoiceprintInfo | null>(null);
+  const [deletePending, setDeletePending] = useState(false);
   const listQuery = useQuery({ queryKey: ["voiceprints"], queryFn: api.listVoiceprints });
   const voiceprints = listQuery.data ?? [];
   const candidates = segments.slice(-100).reverse();
   const handleRegister = async () => {
     const trimmed = name.trim();
     const id = Number(segmentId);
-    if (!trimmed || !Number.isFinite(id)) return;
+    if (pending || !trimmed || !Number.isFinite(id)) return;
     setPending(true);
     try {
       await api.registerVoiceprint(trimmed, id);
@@ -183,64 +201,89 @@ export function VoiceprintsDialog({ segments, onClose }: { segments: SubtitleSeg
       toast.error(t("{prefix}：{error}", { prefix: t("注册声纹失败"), error: toErrorMessage(error) }));
     } finally { setPending(false); }
   };
-  const handleDelete = async (voiceprint: VoiceprintInfo) => {
+  const handleDelete = async () => {
+    if (!deleteTarget || deletePending) return;
+    setDeletePending(true);
     try {
-      await api.deleteVoiceprint(voiceprint.id);
-      toast.success(t("已删除声纹：{name}", { name: voiceprint.name }));
+      await api.deleteVoiceprint(deleteTarget.id);
+      toast.success(t("已删除声纹：{name}", { name: deleteTarget.name }));
       void queryClient.invalidateQueries({ queryKey: ["voiceprints"] });
+      setDeleteTarget(null);
     } catch (error) {
       toast.error(t("{prefix}：{error}", { prefix: t("删除声纹失败"), error: toErrorMessage(error) }));
-    }
+    } finally { setDeletePending(false); }
   };
   return (
-    <Dialog open onOpenChange={(next) => { if (!next && !pending) onClose(); }}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto">
-        <DialogHeader><DialogTitle>{t("声纹库")}</DialogTitle><DialogDescription>{t("从带说话人嵌入的字幕段注册声纹；开启说话人分离与声纹匹配后，后续会话会优先使用声纹名称。")}</DialogDescription></DialogHeader>
-        <div className="flex flex-col gap-2 rounded-xl border border-line p-3">
-          <p className="text-xs font-medium text-ink">{t("从字幕段注册")}</p>
-          <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
-            <div className="flex flex-col gap-1.5"><Label htmlFor="voiceprint-segment">{t("字幕段")}</Label>
-              <Select value={segmentId} disabled={pending || candidates.length === 0} onValueChange={setSegmentId}>
-                <SelectTrigger id="voiceprint-segment" aria-label={t("字幕段")} className="h-8 text-xs"><SelectValue placeholder={t("选择字幕段")} /></SelectTrigger>
-                <SelectContent>{candidates.map((segment) => <SelectItem key={segment.id} value={String(segment.id)}>{(segment.speaker ? `${segment.speaker} · ` : "") + segment.original.slice(0, 24)}</SelectItem>)}</SelectContent>
-              </Select>
+    <>
+      <Dialog open onOpenChange={(next) => { if (!next && !pending && !deletePending) onClose(); }}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto">
+          <DialogHeader><DialogTitle>{t("声纹库")}</DialogTitle><DialogDescription>{t("从带说话人嵌入的字幕段注册声纹；开启说话人分离与声纹匹配后，后续会话会优先使用声纹名称。")}</DialogDescription></DialogHeader>
+          <div className="flex flex-col gap-2 rounded-xl border border-line p-3">
+            <p className="text-xs font-medium text-ink">{t("从字幕段注册")}</p>
+            <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
+              <div className="flex flex-col gap-1.5"><Label htmlFor="voiceprint-segment">{t("字幕段")}</Label>
+                <Select value={segmentId} disabled={pending || candidates.length === 0} onValueChange={setSegmentId}>
+                  <SelectTrigger id="voiceprint-segment" aria-label={t("字幕段")} className="h-8 text-xs"><SelectValue placeholder={t("选择字幕段")} /></SelectTrigger>
+                  <SelectContent>{candidates.map((segment) => <SelectItem key={segment.id} value={String(segment.id)}>{(segment.speaker ? `${segment.speaker} · ` : "") + segment.original.slice(0, 24)}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              <div className="flex flex-col gap-1.5"><Label htmlFor="voiceprint-name">{t("说话人名称")}</Label><Input id="voiceprint-name" value={name} maxLength={60} disabled={pending} placeholder={t("例如：Alice")} onChange={(event) => setName(event.target.value)} className="h-8 text-xs" /></div>
+              <Button size="sm" onClick={() => void handleRegister()} disabled={pending || name.trim().length === 0 || candidates.length === 0} aria-busy={pending}>{pending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Mic2 aria-hidden="true" />}{t("注册")}</Button>
             </div>
-            <div className="flex flex-col gap-1.5"><Label htmlFor="voiceprint-name">{t("说话人名称")}</Label><Input id="voiceprint-name" value={name} maxLength={60} disabled={pending} placeholder={t("例如：Alice")} onChange={(event) => setName(event.target.value)} className="h-8 text-xs" /></div>
-            <Button size="sm" onClick={() => void handleRegister()} disabled={pending || name.trim().length === 0 || candidates.length === 0} aria-busy={pending}>{pending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Mic2 aria-hidden="true" />}{t("注册")}</Button>
+            {candidates.length === 0 ? <p className="text-[11.5px] text-ink-faint">{t("当前会话没有可用字幕段。")}</p> : null}
           </div>
-          {candidates.length === 0 ? <p className="text-[11.5px] text-ink-faint">{t("当前会话没有可用字幕段。")}</p> : null}
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <p className="text-xs font-medium text-ink">{t("已注册声纹")}</p>
-          {listQuery.isLoading ? <p role="status" className="flex items-center gap-2 py-3 text-xs text-ink-muted"><LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />{t("正在加载声纹…")}</p>
-            : listQuery.isError ? <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/25 bg-destructive/[0.07] px-3 py-2 text-xs text-destructive-text"><span>{t("{prefix}：{error}", { prefix: t("加载声纹失败"), error: toErrorMessage(listQuery.error) })}</span><Button variant="outline" size="sm" onClick={() => void listQuery.refetch()}><RefreshCw aria-hidden="true" />{t("重试")}</Button></div>
-              : voiceprints.length === 0 ? <p className="py-3 text-xs text-ink-faint">{t("还没有注册声纹。")}</p> : (
-                <ul className="flex flex-col gap-1">
-                  {voiceprints.map((voiceprint) => (
-                    <li key={voiceprint.id} className="flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-xs">
-                      <span className="min-w-0 flex-1 truncate text-ink">{voiceprint.name}</span>
-                      <span className="text-[11px] text-ink-faint">{t("样本 {count}", { count: voiceprint.samples })}</span>
-                      <Button variant="ghost" size="icon-sm" aria-label={t("删除声纹 {name}", { name: voiceprint.name })} onClick={() => void handleDelete(voiceprint)} className="text-ink-faint hover:bg-destructive/10 hover:text-destructive-text"><Trash2 aria-hidden="true" /></Button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-        </div>
-        <DialogFooter><Button variant="outline" size="sm" onClick={onClose} disabled={pending}>{t("关闭")}</Button></DialogFooter>
-      </DialogContent>
-    </Dialog>
+          <div className="flex flex-col gap-1.5">
+            <p className="text-xs font-medium text-ink">{t("已注册声纹")}</p>
+            {listQuery.isLoading ? <p role="status" className="flex items-center gap-2 py-3 text-xs text-ink-muted"><LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />{t("正在加载声纹…")}</p>
+              : listQuery.isError ? <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/25 bg-destructive/[0.07] px-3 py-2 text-xs text-destructive-text"><span>{t("{prefix}：{error}", { prefix: t("加载声纹失败"), error: toErrorMessage(listQuery.error) })}</span><Button variant="outline" size="sm" onClick={() => void listQuery.refetch()}><RefreshCw aria-hidden="true" />{t("重试")}</Button></div>
+                : voiceprints.length === 0 ? <p className="py-3 text-xs text-ink-faint">{t("还没有注册声纹。")}</p> : (
+                  <ul className="flex flex-col gap-1">
+                    {voiceprints.map((voiceprint) => (
+                      <li key={voiceprint.id} className="flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-xs">
+                        <span className="min-w-0 flex-1 truncate text-ink">{voiceprint.name}</span>
+                        <span className="text-[11px] text-ink-faint">{t("样本 {count}", { count: voiceprint.samples })}</span>
+                        <Button variant="ghost" size="icon-sm" aria-label={t("删除声纹 {name}", { name: voiceprint.name })} disabled={deletePending} onClick={() => setDeleteTarget(voiceprint)} className="text-ink-faint hover:bg-destructive/10 hover:text-destructive-text"><Trash2 aria-hidden="true" /></Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+          </div>
+          <DialogFooter><Button variant="outline" size="sm" onClick={onClose} disabled={pending || deletePending}>{t("关闭")}</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <ConfirmDialog open={deleteTarget !== null} title={t("删除声纹")} description={deleteTarget ? t("将删除声纹“{name}”及其全部样本，此操作不可撤销。", { name: deleteTarget.name }) : ""} confirmLabel={t("确认删除")} icon={Trash2} busy={deletePending} onCancel={() => { if (!deletePending) setDeleteTarget(null); }} onConfirm={handleDelete} />
+    </>
   );
 }
 
-export function SpeakerRenameDialog({ sessionId, speakers, onClose }: { sessionId: number; speakers: string[]; onClose: () => void }) {
+async function fetchSessionSpeakers(sessionId: number): Promise<string[]> {
+  const speakers = new Set<string>();
+  let offset = 0;
+  for (;;) {
+    const rows = await api.sessionSegments(sessionId, SPEAKER_SEGMENT_PAGE, offset);
+    for (const row of rows) {
+      if (row.speaker) speakers.add(row.speaker);
+    }
+    if (rows.length < SPEAKER_SEGMENT_PAGE) break;
+    offset += rows.length;
+  }
+  return [...speakers];
+}
+
+export function SpeakerRenameDialog({ sessionId, onClose }: { sessionId: number; onClose: () => void }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const [from, setFrom] = useState(speakers[0] ?? "");
+  const speakersQuery = useQuery({ queryKey: ["session-speakers", sessionId], queryFn: () => fetchSessionSpeakers(sessionId) });
+  const speakers = useMemo(() => speakersQuery.data ?? [], [speakersQuery.data]);
+  const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [pending, setPending] = useState(false);
+  useEffect(() => {
+    if (from === "" && speakers.length > 0) setFrom(speakers[0]);
+  }, [from, speakers]);
   const handleRename = async () => {
     const next = to.trim();
-    if (!from || !next) return;
+    if (pending || !from || !next) return;
     setPending(true);
     try {
       const count = await api.renameSpeaker(sessionId, from, next);
@@ -256,20 +299,23 @@ export function SpeakerRenameDialog({ sessionId, speakers, onClose }: { sessionI
     <Dialog open onOpenChange={(next) => { if (!next && !pending) onClose(); }}>
       <DialogContent>
         <DialogHeader><DialogTitle>{t("重命名说话人")}</DialogTitle><DialogDescription>{t("把该会话中的某个说话人标签统一改为新名称，可用于对应已注册的声纹名称。")}</DialogDescription></DialogHeader>
-        {speakers.length === 0 ? <p className="text-xs text-ink-muted">{t("该会话没有说话人标签。")}</p> : (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5"><Label htmlFor="speaker-from">{t("原说话人")}</Label>
-              <Select value={from} disabled={pending} onValueChange={setFrom}>
-                <SelectTrigger id="speaker-from" aria-label={t("原说话人")} className="h-8 text-xs"><SelectValue placeholder={t("选择说话人")} /></SelectTrigger>
-                <SelectContent>{speakers.map((speaker) => <SelectItem key={speaker} value={speaker}>{speaker}</SelectItem>)}</SelectContent>
-              </Select>
+        {speakersQuery.isLoading ? <p role="status" className="flex items-center gap-2 py-3 text-xs text-ink-muted"><LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />{t("正在加载说话人…")}</p>
+          : speakersQuery.isError ? (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/25 bg-destructive/[0.07] px-3 py-2 text-xs text-destructive-text"><span>{t("{prefix}：{error}", { prefix: t("加载说话人失败"), error: toErrorMessage(speakersQuery.error) })}</span><Button variant="outline" size="sm" onClick={() => void speakersQuery.refetch()}><RefreshCw aria-hidden="true" />{t("重试")}</Button></div>
+          ) : speakers.length === 0 ? <p className="text-xs text-ink-muted">{t("该会话没有说话人标签。")}</p> : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5"><Label htmlFor="speaker-from">{t("原说话人")}</Label>
+                <Select value={from} disabled={pending} onValueChange={setFrom}>
+                  <SelectTrigger id="speaker-from" aria-label={t("原说话人")} className="h-8 text-xs"><SelectValue placeholder={t("选择说话人")} /></SelectTrigger>
+                  <SelectContent>{speakers.map((speaker) => <SelectItem key={speaker} value={speaker}>{speaker}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              <div className="flex flex-col gap-1.5"><Label htmlFor="speaker-to">{t("新名称")}</Label><Input id="speaker-to" value={to} maxLength={60} disabled={pending} placeholder={t("输入新名称")} onChange={(event) => setTo(event.target.value)} className="h-8 text-xs" /></div>
             </div>
-            <div className="flex flex-col gap-1.5"><Label htmlFor="speaker-to">{t("新名称")}</Label><Input id="speaker-to" value={to} maxLength={60} disabled={pending} placeholder={t("输入新名称")} onChange={(event) => setTo(event.target.value)} className="h-8 text-xs" /></div>
-          </div>
-        )}
+          )}
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={onClose} disabled={pending}>{t("取消")}</Button>
-          <Button size="sm" onClick={() => void handleRename()} disabled={pending || speakers.length === 0 || !from || to.trim().length === 0} aria-busy={pending}>{pending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}{t("确认重命名")}</Button>
+          <Button size="sm" onClick={() => void handleRename()} disabled={pending || speakersQuery.isLoading || speakers.length === 0 || !from || to.trim().length === 0} aria-busy={pending}>{pending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}{t("确认重命名")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -298,7 +344,6 @@ export function FindReplaceDialog({ sessionId, onClose }: { sessionId: number; o
       onClose();
     } catch (err) {
       setError(toErrorMessage(err));
-      toast.error(t("{prefix}：{error}", { prefix: t("替换失败"), error: toErrorMessage(err) }));
     } finally { setPending(false); }
   };
   return (
@@ -308,13 +353,7 @@ export function FindReplaceDialog({ sessionId, onClose }: { sessionId: number; o
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-1.5"><Label htmlFor="replace-query">{t("查找")}</Label><Input id="replace-query" autoFocus value={query} disabled={pending} onChange={(event) => setQuery(event.target.value)} className="h-8 text-xs" /></div>
           <div className="flex flex-col gap-1.5"><Label htmlFor="replace-value">{t("替换为")}</Label><Input id="replace-value" value={replacement} disabled={pending} onChange={(event) => setReplacement(event.target.value)} className="h-8 text-xs" /></div>
-          <div className="flex flex-col gap-1.5"><Label>{t("范围")}</Label>
-            <div role="group" aria-label={t("范围")} className="segmented w-fit">
-              {(["original", "translated", "both"] as const).map((option) => (
-                <button key={option} type="button" aria-pressed={fields === option} disabled={pending} onClick={() => setFields(option)} className="segmented-item">{t(option === "original" ? "原文" : option === "translated" ? "译文" : "两者")}</button>
-              ))}
-            </div>
-          </div>
+          <SegmentedField label={t("范围")} value={fields} options={[{ value: "original", label: t("原文") }, { value: "translated", label: t("译文") }, { value: "both", label: t("两者") }]} onChange={setFields} disabled={pending} />
           {error ? <div role="alert" className="rounded-lg border border-destructive/25 bg-destructive/[0.07] px-3 py-2 text-xs leading-relaxed text-destructive-text">{error}</div> : null}
         </div>
         <DialogFooter>
@@ -367,46 +406,60 @@ export function MergeDialog({ count, pending, onClose, onConfirm }: { count: num
 export function SessionBookmarks({ sessionId, onJump }: { sessionId: number; onJump: (tsMs: number) => void }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
+  const [deletingId, setDeletingId] = useState<number | null>(null);
   const query = useQuery({ queryKey: ["bookmarks", sessionId], queryFn: () => api.listBookmarks(sessionId) });
   const bookmarks = query.data ?? [];
   const handleDelete = async (bookmark: Bookmark) => {
+    if (deletingId !== null) return;
+    setDeletingId(bookmark.id);
     try {
       await api.deleteBookmark(bookmark.id);
       void queryClient.invalidateQueries({ queryKey: ["bookmarks", sessionId] });
     } catch (error) {
       toast.error(t("{prefix}：{error}", { prefix: t("删除书签失败"), error: toErrorMessage(error) }));
-    }
+    } finally { setDeletingId(null); }
   };
-  if (query.isLoading || bookmarks.length === 0) return null;
+  if (query.isLoading) {
+    return <p role="status" data-testid="session-bookmarks" className="flex items-center gap-2 text-[11px] text-ink-faint"><LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />{t("正在加载书签…")}</p>;
+  }
+  if (query.isError) {
+    return (
+      <div role="alert" className="flex flex-wrap items-center gap-2 text-[11px] text-destructive-text">
+        <span>{t("{prefix}：{error}", { prefix: t("加载书签失败"), error: toErrorMessage(query.error) })}</span>
+        <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => void query.refetch()}>{t("重试")}</Button>
+      </div>
+    );
+  }
+  if (bookmarks.length === 0) return null;
   return (
     <div data-testid="session-bookmarks" className="flex flex-wrap items-center gap-1.5">
       <span className="text-[11px] font-medium text-ink-faint">{t("书签")}</span>
       {bookmarks.map((bookmark) => (
         <span key={bookmark.id} className="inline-flex items-center gap-1 rounded-md border border-line-strong bg-[var(--surface-2)] px-2 py-0.5 text-[11.5px] text-ink">
           <button type="button" className="max-w-[180px] truncate hover:text-primary" title={bookmark.label} onClick={() => onJump(bookmark.tsMs)}>{bookmark.label}</button>
-          <button type="button" aria-label={t("删除书签 {label}", { label: bookmark.label })} className="rounded p-0.5 text-ink-faint hover:text-destructive-text" onClick={() => void handleDelete(bookmark)}><X className="h-3 w-3" aria-hidden="true" /></button>
+          <button type="button" aria-label={t("删除书签 {label}", { label: bookmark.label })} disabled={deletingId !== null} aria-busy={deletingId === bookmark.id} className="rounded p-0.5 text-ink-faint hover:text-destructive-text disabled:opacity-40" onClick={() => void handleDelete(bookmark)}>{deletingId === bookmark.id ? <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" /> : <X className="h-3 w-3" aria-hidden="true" />}</button>
         </span>
       ))}
     </div>
   );
 }
 
-export function SummaryPanel({ session }: { session: SessionSummary }) {
+export function SummaryPanel({ session, onClose }: { session: SessionSummary; onClose: () => void }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const [result, setResult] = useState<SummaryResult | null>(null);
+  const [generated, setGenerated] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const stored = session.summary?.trim() || null;
-  const summaryText = result?.summary ?? stored;
-  useEffect(() => { setResult(null); setError(null); }, [session.id]);
+  const summaryText = generated ?? stored;
+  useEffect(() => { setGenerated(null); setError(null); }, [session.id]);
   const handleGenerate = async () => {
     if (pending) return;
     setPending(true);
     setError(null);
     try {
       const next = await api.summarizeSession(session.id);
-      setResult(next);
+      setGenerated(next.summary);
       void queryClient.invalidateQueries({ queryKey: ["sessions"] });
       void queryClient.invalidateQueries({ queryKey: ["history-search"] });
       toast.success(t("已生成会话摘要"));
@@ -418,38 +471,57 @@ export function SummaryPanel({ session }: { session: SessionSummary }) {
     <div data-testid="session-summary-panel" className="flex flex-col gap-2 rounded-xl border border-line bg-[var(--surface-2)] px-3.5 py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-xs font-medium text-ink"><Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden="true" />{t("会话摘要")}</span>
-        <Button variant="outline" size="sm" onClick={() => void handleGenerate()} disabled={pending} aria-busy={pending}>{pending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Sparkles aria-hidden="true" />}{summaryText ? t("重新生成摘要") : t("生成摘要")}</Button>
+        <div className="flex items-center gap-1.5">
+          <Button variant="outline" size="sm" onClick={() => void handleGenerate()} disabled={pending} aria-busy={pending}>{pending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Sparkles aria-hidden="true" />}{summaryText ? t("重新生成摘要") : t("生成摘要")}</Button>
+          <Button variant="ghost" size="icon-sm" aria-label={t("关闭摘要")} onClick={onClose} className="text-ink-faint hover:text-ink"><X aria-hidden="true" /></Button>
+        </div>
       </div>
       {error ? <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/25 bg-destructive/[0.07] px-3 py-2 text-xs text-destructive-text"><span>{t("{prefix}：{error}", { prefix: t("生成摘要失败"), error })}</span><Button variant="outline" size="sm" onClick={() => void handleGenerate()}><RefreshCw aria-hidden="true" />{t("重试")}</Button></div> : null}
-      {summaryText ? <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-ink">{summaryText}</p> : <p className="text-[11.5px] text-ink-faint">{t("使用当前 LLM 翻译配置生成摘要、待办与关键词。")}</p>}
-      {result && result.actionItems.length > 0 ? <div className="flex flex-col gap-1"><span className="text-[11px] font-medium text-ink-muted">{t("待办")}</span><ul className="list-disc space-y-0.5 pl-4 text-xs leading-relaxed text-ink">{result.actionItems.map((item, index) => <li key={index}>{item}</li>)}</ul></div> : null}
-      {result && result.keywords.length > 0 ? <div className="flex flex-wrap gap-1.5">{result.keywords.map((keyword, index) => <Badge key={index} variant="outline">{keyword}</Badge>)}</div> : null}
+      {summaryText ? <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-ink">{summaryText}</p> : <p className="text-[11.5px] text-ink-faint">{t("使用当前 LLM 翻译配置生成会话摘要。")}</p>}
     </div>
   );
 }
 
-export function HistoryFilterBar({ value, onChange, tags }: { value: { tag: string; from: string; to: string; language: string; speaker: string }; onChange: (value: { tag: string; from: string; to: string; language: string; speaker: string }) => void; tags: string[] }) {
+export function HistoryFilterPanel({ value, onChange, tags, tagsLoading, tagsError, onRetryTags }: {
+  value: HistoryFilterValue; onChange: (value: HistoryFilterValue) => void; tags: string[];
+  tagsLoading: boolean; tagsError: unknown; onRetryTags: () => void;
+}) {
   const { t } = useI18n();
-  const active = value.tag !== "" || value.from !== "" || value.to !== "" || value.language !== "" || value.speaker.trim() !== "";
   return (
-    <div className="flex flex-col gap-2 border-t border-line px-3 pb-3 pt-2.5">
+    <div id="history-filter-panel" className="flex flex-col gap-2.5 border-t border-line px-3 pb-3 pt-2.5">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] font-medium text-ink-faint">{t("筛选")}</span>
-        {active ? <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px] text-ink-muted" onClick={() => onChange({ tag: "", from: "", to: "", language: "", speaker: "" })}>{t("清除筛选")}</Button> : null}
+        {isFilterActive(value) ? <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px] text-ink-muted" onClick={() => onChange(EMPTY_FILTER)}>{t("清除筛选")}</Button> : null}
       </div>
-      <div className="grid gap-2 sm:grid-cols-2">
-        <Select value={value.tag || "all"} onValueChange={(next) => onChange({ ...value, tag: next === "all" ? "" : next })}>
-          <SelectTrigger aria-label={t("按标签筛选")} className="h-8 text-xs"><SelectValue placeholder={t("全部标签")} /></SelectTrigger>
-          <SelectContent><SelectItem value="all">{t("全部标签")}</SelectItem>{tags.map((tag) => <SelectItem key={tag} value={tag}>{tag}</SelectItem>)}</SelectContent>
-        </Select>
-        <Select value={value.language || "all"} onValueChange={(next) => onChange({ ...value, language: next === "all" ? "" : next })}>
-          <SelectTrigger aria-label={t("按语言筛选")} className="h-8 text-xs"><SelectValue placeholder={t("全部语言")} /></SelectTrigger>
-          <SelectContent><SelectItem value="all">{t("全部语言")}</SelectItem>{LANGUAGES.map((language) => <SelectItem key={language.code} value={language.code}>{languageLabel(language.code)}</SelectItem>)}</SelectContent>
-        </Select>
-        <Input type="date" aria-label={t("开始日期")} value={value.from} onChange={(event) => onChange({ ...value, from: event.target.value })} className="h-8 text-xs" />
-        <Input type="date" aria-label={t("结束日期")} value={value.to} onChange={(event) => onChange({ ...value, to: event.target.value })} className="h-8 text-xs" />
-        <Input value={value.speaker} aria-label={t("按说话人筛选")} placeholder={t("按说话人筛选")} onChange={(event) => onChange({ ...value, speaker: event.target.value })} className="h-8 text-xs sm:col-span-2" />
+      <div className="grid grid-cols-2 gap-2">
+        <Field id="history-filter-tag" label={t("标签")}>
+          <Select value={value.tag || "all"} disabled={tagsLoading} onValueChange={(next) => onChange({ ...value, tag: next === "all" ? "" : next })}>
+            <SelectTrigger id="history-filter-tag" aria-label={t("按标签筛选")} className="h-8 text-xs"><SelectValue placeholder={tagsLoading ? t("正在加载标签…") : t("全部标签")} /></SelectTrigger>
+            <SelectContent><SelectItem value="all">{t("全部标签")}</SelectItem>{tags.map((tag) => <SelectItem key={tag} value={tag}>{tag}</SelectItem>)}</SelectContent>
+          </Select>
+        </Field>
+        <Field id="history-filter-language" label={t("语言")}>
+          <Select value={value.language || "all"} onValueChange={(next) => onChange({ ...value, language: next === "all" ? "" : next })}>
+            <SelectTrigger id="history-filter-language" aria-label={t("按语言筛选")} className="h-8 text-xs"><SelectValue placeholder={t("全部语言")} /></SelectTrigger>
+            <SelectContent><SelectItem value="all">{t("全部语言")}</SelectItem>{LANGUAGES.map((language) => <SelectItem key={language.code} value={language.code}>{languageLabel(language.code)}</SelectItem>)}</SelectContent>
+          </Select>
+        </Field>
+        <Field id="history-filter-from" label={t("开始日期")}>
+          <Input id="history-filter-from" type="date" value={value.from} onChange={(event) => onChange({ ...value, from: event.target.value })} className="h-8 text-xs" />
+        </Field>
+        <Field id="history-filter-to" label={t("结束日期")}>
+          <Input id="history-filter-to" type="date" value={value.to} onChange={(event) => onChange({ ...value, to: event.target.value })} className="h-8 text-xs" />
+        </Field>
+        <Field id="history-filter-speaker" label={t("说话人")} className="col-span-2">
+          <Input id="history-filter-speaker" value={value.speaker} placeholder={t("按说话人筛选")} onChange={(event) => onChange({ ...value, speaker: event.target.value })} className="h-8 text-xs" />
+        </Field>
       </div>
+      {tagsError ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-destructive-text">
+          <span>{t("{prefix}：{error}", { prefix: t("加载标签失败"), error: toErrorMessage(tagsError) })}</span>
+          <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={onRetryTags}>{t("重试")}</Button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -481,7 +553,7 @@ export function TagEditor({ sessionId, tags }: { sessionId: number; tags: string
       {tags.map((tag) => (
         <span key={tag} className="inline-flex items-center gap-1 rounded-md border border-line-strong bg-[var(--surface-2)] px-1.5 py-0.5 text-[11px] text-ink-muted">{tag}<button type="button" disabled={pending} aria-label={t("移除标签 {tag}", { tag })} className="rounded p-0.5 text-ink-faint hover:text-ink disabled:opacity-50" onClick={() => void save(tags.filter((item) => item !== tag))}><X className="h-3 w-3" aria-hidden="true" /></button></span>
       ))}
-      <input value={draft} disabled={pending} maxLength={32} aria-label={t("添加标签")} placeholder={t("添加标签…")} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addTag(); } }} onBlur={addTag} className="h-6 w-24 rounded-md border border-dashed border-line-strong bg-transparent px-1.5 text-[11px] text-ink outline-none placeholder:text-ink-faint focus:border-primary/60" />
+      <Input value={draft} disabled={pending} maxLength={32} aria-label={t("添加标签")} placeholder={t("添加标签…")} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addTag(); } }} onBlur={addTag} className="h-6 w-24 rounded-md border-dashed bg-transparent px-1.5 text-[11px]" />
     </div>
   );
 }

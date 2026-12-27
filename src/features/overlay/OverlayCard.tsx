@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type UIEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref, type UIEvent } from "react";
 import { AnimatePresence, motion, useReducedMotion, type Transition } from "framer-motion";
-import { ArrowDown, AudioLines, Eye, EyeOff, GripHorizontal, Languages, Lock, Minus, PanelTopClose, PanelTopOpen, Pause, Pin, PinOff, Play, Plus, PointerOff, Settings as SettingsIcon, ShieldOff, Square, TriangleAlert, Unlock, X } from "lucide-react";
+import { ArrowDown, AudioLines, Eye, EyeOff, GripHorizontal, Languages, Lock, Minus, PanelTopClose, PanelTopOpen, Pause, Pin, PinOff, Play, Plus, PointerOff, RotateCcw, Settings as SettingsIcon, ShieldOff, Square, TriangleAlert, Unlock, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ContextMenu, useContextMenu, type ContextMenuItem } from "@/components/layout/ContextMenu";
@@ -8,20 +8,18 @@ import { useI18n } from "@/lib/i18n";
 import { PHASE_META } from "@/lib/pipeline-status";
 import { cn } from "@/lib/utils";
 import type { ResolvedTheme } from "@/lib/theme";
-import type { InterimSubtitle, OverlaySettings, OverlaySnap, PipelineState, SubtitleSegment } from "@/types";
+import type { InterimSubtitle, OverlaySettings, PipelineState, SubtitleSegment } from "@/types";
 import { OverlaySettingsPanel } from "./OverlaySettingsPanel";
 import { parseGlossary, splitByTerms } from "./glossary";
 import { backdropBlurFilter, resolveOverlayStyle, resolveOverlayTextEffects, textDirection } from "./overlayStyle";
 const CLICK_THROUGH_HINT = "点击穿透已开启，可在主窗口或托盘关闭";
 const IDLE_FADE_MS = 15_000;
 const iconBtnCls =
-  "relative inline-flex h-6 w-6 items-center justify-center rounded-full bg-foreground/[0.06] text-ink-muted transition-[background-color,color,transform] duration-150 after:absolute after:-inset-1 after:content-[''] hover:bg-foreground/[0.12] hover:text-ink active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent disabled:pointer-events-none disabled:opacity-35";
+  "relative inline-flex h-8 w-8 items-center justify-center rounded-full bg-foreground/[0.06] text-ink-muted transition-[background-color,color,transform] duration-150 hover:bg-foreground/[0.12] hover:text-ink active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent disabled:pointer-events-none disabled:opacity-35";
 const toggleBtnCls =
-  "relative inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium transition-[background-color,color,transform] duration-150 after:absolute after:-inset-1 after:content-[''] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent";
+  "relative inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium transition-[background-color,color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent";
 const topBarCls =
-  "absolute inset-x-0 top-0 z-20 flex h-10 select-none items-center gap-2 px-3.5 text-[11px] text-ink-muted";
-const startPillCls =
-  "mt-1 inline-flex h-8 items-center gap-1.5 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "absolute inset-x-0 top-0 z-20 flex h-11 select-none items-center gap-2 px-3 text-[11px] text-ink-muted";
 const originalCls = "overlay-text m-0 whitespace-pre-wrap break-words font-normal text-ink-muted";
 const interimCls = "overlay-text m-0 font-medium tracking-[-0.01em] text-ink-muted motion-safe:animate-pulse";
 function LevelBars({ level }: { level: number }) {
@@ -34,11 +32,11 @@ function LevelBars({ level }: { level: number }) {
     </span>
   );
 }
-function OverlayIconButton({ label, tooltip, onClick, pressed, disabled, children }: { label: string; tooltip: string; onClick: () => void; pressed?: boolean; disabled?: boolean; children: ReactNode }) {
+function OverlayIconButton({ label, tooltip, onClick, pressed, disabled, buttonRef, children }: { label: string; tooltip: string; onClick: () => void; pressed?: boolean; disabled?: boolean; buttonRef?: Ref<HTMLButtonElement>; children: ReactNode }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <button type="button" aria-label={label} aria-pressed={pressed} disabled={disabled} onClick={onClick} className={cn(iconBtnCls, pressed && "bg-primary/20 text-primary hover:bg-primary/25 hover:text-primary")}>{children}</button>
+        <button ref={buttonRef} type="button" aria-label={label} aria-pressed={pressed} disabled={disabled} onClick={onClick} className={cn(iconBtnCls, pressed && "bg-primary/20 text-primary hover:bg-primary/25 hover:text-primary")}>{children}</button>
       </TooltipTrigger>
       <TooltipContent side="bottom">{tooltip}</TooltipContent>
     </Tooltip>
@@ -49,17 +47,17 @@ interface OverlayCardProps {
   privacyMode?: boolean; pinned?: SubtitleSegment | null; secondary?: boolean;
   onStart: () => void; onStop: () => void; onHide: () => void; onOpenMain: () => void; onToggleShowOriginal: () => void; onToggleShowTranslation: () => void;
   onPatchSettings: (patch: Partial<OverlaySettings>) => void;
-  onPin?: (segmentId: number | null) => void;
-  onSnap?: (slot: OverlaySnap) => void;
-  onCycleTargetLanguage?: () => void;
-  onPause?: () => void;
-  onResume?: () => void;
-  onAdjustFontSize?: (delta: number) => void;
+  onPin: (segmentId: number | null) => void;
+  onCycleTargetLanguage: () => void;
+  onPause: () => void;
+  onResume: () => void;
+  onAdjustFontSize: (delta: number) => void;
+  onResetPosition: () => void;
 }
 export function OverlayCard({
   settings, glossary = "", lines, interim, state, level, theme, privacyMode = false, pinned = null, secondary = false,
-  onStart, onStop, onHide, onOpenMain, onToggleShowOriginal, onToggleShowTranslation, onPatchSettings, onPin, onSnap,
-  onCycleTargetLanguage, onPause, onResume, onAdjustFontSize,
+  onStart, onStop, onHide, onOpenMain, onToggleShowOriginal, onToggleShowTranslation, onPatchSettings, onPin,
+  onCycleTargetLanguage, onPause, onResume, onAdjustFontSize, onResetPosition,
 }: OverlayCardProps) {
   const { t } = useI18n();
   const reducedMotion = useReducedMotion() ?? false;
@@ -79,6 +77,7 @@ export function OverlayCard({
   const [panelOpen, setPanelOpen] = useState(false);
   const [stickToBottom, setStickToBottom] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const { menu: contextMenuState, open: openContextMenu, close: closeContextMenu } = useContextMenu();
   const glossaryPairs = useMemo(() => parseGlossary(glossary), [glossary]);
   const sourceTerms = useMemo(() => glossaryPairs.map((pair) => pair.source), [glossaryPairs]);
@@ -136,14 +135,15 @@ export function OverlayCard({
       : <span key={index}>{part.text}</span>);
   };
   const privacyBadge = privacyMode ? (
-    <span
+    <Badge
+      variant="warning"
       data-testid="overlay-privacy-badge"
       title={t("隐私模式：不保存历史与音频")}
-      className="pointer-events-none inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-warning-text"
+      className="pointer-events-none shrink-0 gap-1 border border-warning/40 px-1.5 py-0.5 text-[10px] leading-4"
     >
       <ShieldOff className="h-2.5 w-2.5" aria-hidden="true" />
       {t("隐私模式")}
-    </span>
+    </Badge>
   ) : null;
   if (secondary) {
     return (
@@ -158,7 +158,7 @@ export function OverlayCard({
           <div
             data-testid="overlay-top-bar"
             {...dragAttr}
-            className={cn("flex h-6 shrink-0 select-none items-center justify-center gap-2 px-3", settings.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing")}
+            className={cn("flex h-8 shrink-0 select-none items-center justify-center gap-2 px-3", settings.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing")}
           >
             <GripHorizontal className="h-3 w-3 opacity-40" aria-hidden="true" />
             {privacyBadge}
@@ -210,35 +210,29 @@ export function OverlayCard({
       </div>
     );
   }
-  const showTranslationLabel = settings.showTranslation ? t("隐藏译文") : t("显示译文");
-  const showOriginalLabel = settings.showOriginal ? t("隐藏原文") : t("显示原文");
   const latestLine = lines.length > 0 ? lines[lines.length - 1] : null;
   const pinLabel = pinned ? t("取消固定") : t("固定当前字幕");
   const canPin = pinned !== null || latestLine !== null;
   const togglePin = () => {
-    if (pinned) onPin?.(null);
-    else if (latestLine) onPin?.(latestLine.id);
+    if (pinned) onPin(null);
+    else if (latestLine) onPin(latestLine.id);
   };
   const paused = state.phase === "paused";
   const handleContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement | null)?.closest("[data-overlay-panel]")) return;
     const items: ContextMenuItem[] = [
-      { label: panelOpen ? t("关闭悬浮窗设置") : t("悬浮窗设置"), icon: SettingsIcon, onSelect: () => setPanelOpen((open) => !open) },
-      { label: pinLabel, icon: pinned ? PinOff : Pin, onSelect: togglePin },
-      { label: settings.showTranslation ? t("隐藏译文") : t("显示译文"), icon: Languages, onSelect: onToggleShowTranslation },
-      { label: settings.showOriginal ? t("隐藏原文") : t("显示原文"), icon: settings.showOriginal ? EyeOff : Eye, onSelect: onToggleShowOriginal },
       { label: t("切换目标语言"), icon: Languages, onSelect: onCycleTargetLanguage },
-      { label: t("字号增大"), icon: Plus, disabled: settings.autoFont, onSelect: () => onAdjustFontSize?.(1) },
-      { label: t("字号减小"), icon: Minus, disabled: settings.autoFont, onSelect: () => onAdjustFontSize?.(-1) },
+      { label: t("字号增大"), icon: Plus, disabled: settings.autoFont, onSelect: () => onAdjustFontSize(1) },
+      { label: t("字号减小"), icon: Minus, disabled: settings.autoFont, onSelect: () => onAdjustFontSize(-1) },
       { label: settings.locked ? t("解锁位置") : t("锁定位置"), icon: settings.locked ? Unlock : Lock, onSelect: () => onPatchSettings({ locked: !settings.locked }) },
-      { separator: true, label: "" },
-      ...(state.running ? [{ label: paused ? t("继续") : t("暂停"), icon: paused ? Play : Pause, onSelect: paused ? onResume : onPause }] : []),
-      { label: state.running ? t("停止翻译") : t("开始翻译"), icon: state.running ? Square : Play, onSelect: state.running ? onStop : onStart },
-      { label: t("打开主窗口"), icon: PanelTopOpen, onSelect: onOpenMain },
-      { label: t("隐藏悬浮窗"), icon: PanelTopClose, onSelect: onHide },
+      { separator: true },
+      { label: t("重置悬浮窗位置"), icon: RotateCcw, onSelect: onResetPosition },
     ];
     openContextMenu(event, items);
   };
   const visibleLineCount = Math.max(1, maxLines);
+  const emptyState = lines.length === 0 && interim === null && !pinned;
+  const controlsVisible = panelOpen || emptyState || Boolean(state.error);
   return (
     <div
       data-testid="overlay-frame"
@@ -260,7 +254,7 @@ export function OverlayCard({
         <div
           data-testid="overlay-top-bar"
           {...dragAttr}
-          className={cn(topBarCls, !reducedMotion && "transition-opacity duration-200", panelOpen ? "opacity-100" : "opacity-0 group-hover/frame:opacity-100 group-focus-within/frame:opacity-100", settings.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing")}
+          className={cn(topBarCls, settings.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing")}
         >
           <div {...dragAttr} className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch">
             {settings.locked ? (
@@ -275,65 +269,61 @@ export function OverlayCard({
             />
             <span role="status" aria-live="polite" className="pointer-events-none shrink-0 font-medium text-ink/85">{t(meta.label)}</span>
             {state.running ? <LevelBars level={level} /> : null}
-            {state.phase === "error" && state.error ? (
-              <span title={state.error} className="pointer-events-none truncate text-destructive-text">{state.error}</span>
+            {state.error ? (
+              <span role="alert" data-testid="overlay-error" title={state.error} className="pointer-events-none min-w-0 truncate text-destructive-text">{state.error}</span>
             ) : null}
             {privacyBadge}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div
+            className={cn(
+              "flex shrink-0 items-center gap-1",
+              !reducedMotion && "transition-opacity duration-200",
+              controlsVisible ? "opacity-100" : "opacity-0 group-hover/frame:opacity-100 group-focus-within/frame:opacity-100",
+            )}
+          >
             <OverlayIconButton label={pinLabel} tooltip={pinLabel} pressed={pinned !== null} disabled={!canPin} onClick={togglePin}>
               {pinned ? <PinOff className="h-3.5 w-3.5" aria-hidden="true" /> : <Pin className="h-3.5 w-3.5" aria-hidden="true" />}
             </OverlayIconButton>
-            <OverlayIconButton label={t("悬浮窗设置")} tooltip={panelOpen ? t("关闭设置") : t("调整颜色与外观")} pressed={panelOpen} onClick={() => setPanelOpen((open) => !open)}>
+            <OverlayIconButton buttonRef={settingsButtonRef} label={t("悬浮窗设置")} tooltip={panelOpen ? t("关闭设置") : t("调整颜色与外观")} pressed={panelOpen} onClick={() => setPanelOpen((open) => !open)}>
               <SettingsIcon className="h-3.5 w-3.5" aria-hidden="true" />
             </OverlayIconButton>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={showTranslationLabel}
-                  aria-pressed={settings.showTranslation}
-                  onClick={onToggleShowTranslation}
-                  className={cn(
-                    toggleBtnCls,
-                    settings.showTranslation
-                      ? "bg-primary/20 text-primary"
-                      : "bg-foreground/[0.06] text-ink-muted hover:bg-foreground/[0.12] hover:text-ink",
-                  )}
-                >
-                  <Languages className="h-3 w-3" aria-hidden="true" />
-                  {t("译文")}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">{showTranslationLabel}</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={showOriginalLabel}
-                  aria-pressed={settings.showOriginal}
-                  onClick={onToggleShowOriginal}
-                  className={cn(
-                    toggleBtnCls,
-                    settings.showOriginal
-                      ? "bg-primary/20 text-primary"
-                      : "bg-foreground/[0.06] text-ink-muted hover:bg-foreground/[0.12] hover:text-ink",
-                  )}
-                >
-                  {settings.showOriginal ? <EyeOff className="h-3 w-3" aria-hidden="true" /> : <Eye className="h-3 w-3" aria-hidden="true" />}
-                  {t("原文")}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">{showOriginalLabel}</TooltipContent>
-            </Tooltip>
+            <button
+              type="button"
+              aria-label={t("显示译文")}
+              aria-pressed={settings.showTranslation}
+              onClick={onToggleShowTranslation}
+              className={cn(
+                toggleBtnCls,
+                settings.showTranslation
+                  ? "bg-primary/20 text-primary"
+                  : "bg-foreground/[0.06] text-ink-muted hover:bg-foreground/[0.12] hover:text-ink",
+              )}
+            >
+              <Languages className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("译文")}
+            </button>
+            <button
+              type="button"
+              aria-label={t("显示原文")}
+              aria-pressed={settings.showOriginal}
+              onClick={onToggleShowOriginal}
+              className={cn(
+                toggleBtnCls,
+                settings.showOriginal
+                  ? "bg-primary/20 text-primary"
+                  : "bg-foreground/[0.06] text-ink-muted hover:bg-foreground/[0.12] hover:text-ink",
+              )}
+            >
+              {settings.showOriginal ? <EyeOff className="h-3.5 w-3.5" aria-hidden="true" /> : <Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+              {t("原文")}
+            </button>
             {state.running ? (
               paused ? (
-                <OverlayIconButton label={t("继续")} tooltip={t("继续会话")} onClick={() => onResume?.()} disabled={!onResume}>
+                <OverlayIconButton label={t("继续")} tooltip={t("继续会话")} onClick={onResume}>
                   <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                 </OverlayIconButton>
               ) : (
-                <OverlayIconButton label={t("暂停")} tooltip={t("暂停会话")} onClick={() => onPause?.()} disabled={!onPause}>
+                <OverlayIconButton label={t("暂停")} tooltip={t("暂停会话")} onClick={onPause}>
                   <Pause className="h-3 w-3 fill-current" aria-hidden="true" />
                 </OverlayIconButton>
               )
@@ -355,7 +345,7 @@ export function OverlayCard({
             </OverlayIconButton>
           </div>
         </div>
-        {lines.length === 0 && interim === null && !pinned ? (
+        {emptyState ? (
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
             <div className="flex items-center gap-2 text-ink-muted">
               <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-foreground/[0.05]">
@@ -364,15 +354,9 @@ export function OverlayCard({
               <span className="overlay-text text-sm font-medium text-ink">{t("等待音频…")}</span>
             </div>
             <p className="overlay-text m-0 text-xs text-ink-muted">{t("开始监听后，识别与翻译结果会实时显示在这里")}</p>
-            {!state.running ? (
-              <button type="button" aria-label={t("开始监听")} onClick={onStart} className={startPillCls}>
-                <Play className="h-3 w-3 fill-current" aria-hidden="true" />
-                {t("开始监听")}
-              </button>
-            ) : null}
           </div>
         ) : (
-          <div className="relative flex min-h-0 flex-1 flex-col justify-end pt-10">
+          <div className="relative flex min-h-0 flex-1 flex-col justify-end pt-11">
             {pinned ? (
               <div
                 data-testid="overlay-pin-bar"
@@ -400,7 +384,7 @@ export function OverlayCard({
                 <button
                   type="button"
                   aria-label={t("取消固定")}
-                  onClick={() => onPin?.(null)}
+                  onClick={() => onPin(null)}
                   className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-[var(--surface-3)] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
                 >
                   <X className="h-3 w-3" aria-hidden="true" />
@@ -557,7 +541,19 @@ export function OverlayCard({
           </div>
         ) : null}
       </div>
-      {panelOpen ? <OverlaySettingsPanel settings={settings} theme={theme} onPatch={onPatchSettings} onSnap={onSnap} onClose={() => setPanelOpen(false)} /> : null}
+      {panelOpen ? (
+        <OverlaySettingsPanel
+          settings={settings}
+          running={state.running}
+          paused={paused}
+          onPatch={onPatchSettings}
+          onPause={onPause}
+          onResume={onResume}
+          onOpenMain={onOpenMain}
+          onClose={() => setPanelOpen(false)}
+          returnFocusRef={settingsButtonRef}
+        />
+      ) : null}
       <ContextMenu state={contextMenuState} onClose={closeContextMenu} />
     </div>
   );

@@ -54,6 +54,7 @@ function setupInvoke(current: Settings, overrides: Record<string, unknown> = {})
       pause_session: { ...RUNNING_STATE, phase: "paused" },
       resume_session: RUNNING_STATE,
       cycle_target_language: { ...current, translation: { ...current.translation, targetLanguage: "en" } },
+      reset_overlay_position: current,
       ...overrides,
     }),
   );
@@ -89,14 +90,14 @@ afterEach(() => {
 });
 
 describe("OverlayApp", () => {
-  it("shows the empty state and starts a session from the start pill", async () => {
+  it("shows the empty state and starts a session from the top bar", async () => {
     const user = userEvent.setup();
     renderWithProviders(<OverlayApp />);
 
     expect(await screen.findByText("等待音频…")).toBeInTheDocument();
     expect(screen.getByText("开始监听后，识别与翻译结果会实时显示在这里")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "开始监听" }));
+    await user.click(screen.getByRole("button", { name: "开始" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_session", { resume: false }));
     expect(await screen.findByText("监听中")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
@@ -140,7 +141,8 @@ describe("OverlayApp", () => {
     });
 
     expect(screen.getByText("hello")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "隐藏原文" }));
+    expect(screen.getByRole("button", { name: "显示原文" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "显示原文" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("toggle_overlay_show_original"));
     await waitFor(() => expect(screen.queryByText("hello")).not.toBeInTheDocument());
     expect(screen.getByText("你好")).toBeInTheDocument();
@@ -321,6 +323,69 @@ describe("OverlayApp", () => {
     await user.click(screen.getByRole("button", { name: "继续" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("resume_session"));
     expect(await screen.findByRole("button", { name: "暂停" })).toBeInTheDocument();
+  });
+
+  it("opens the minimal quick settings panel, guards right-click, and closes with Escape restoring focus", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<OverlayApp />);
+    await screen.findByText("等待音频…");
+    const trigger = screen.getByRole("button", { name: "悬浮窗设置" });
+    await user.click(trigger);
+
+    const panel = await screen.findByTestId("overlay-settings-panel");
+    expect(panel).toHaveAttribute("data-overlay-panel");
+    expect(within(panel).getByRole("switch", { name: "显示原文" })).toBeInTheDocument();
+    expect(within(panel).getByRole("switch", { name: "显示译文" })).toBeInTheDocument();
+    expect(within(panel).getByRole("switch", { name: "锁定位置" })).toBeInTheDocument();
+    expect(within(panel).getByRole("spinbutton", { name: "字号" })).toBeInTheDocument();
+    expect(within(panel).getByRole("spinbutton", { name: "不透明度" })).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "恢复默认外观与显示" })).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "打开主窗口" })).toBeInTheDocument();
+    expect(within(panel).queryByRole("combobox")).not.toBeInTheDocument();
+    expect(within(panel).queryByText("Web 悬浮窗")).not.toBeInTheDocument();
+    expect(within(panel).queryByText("样式预设")).not.toBeInTheDocument();
+    expect(panel).toHaveFocus();
+
+    fireEvent.contextMenu(panel);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("overlay-settings-panel")).not.toBeInTheDocument());
+    expect(trigger).toHaveFocus();
+  });
+
+  it("limits the context menu to overlay-specific quick actions", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<OverlayApp />);
+    await screen.findByText("等待音频…");
+
+    fireEvent.contextMenu(screen.getByTestId("overlay-frame"));
+    const menu = await screen.findByRole("menu");
+    const names = within(menu).getAllByRole("menuitem").map((item) => item.textContent);
+    expect(names).toEqual(["切换目标语言", "字号增大", "字号减小", "锁定位置", "重置悬浮窗位置"]);
+    expect(within(menu).queryByRole("menuitem", { name: "悬浮窗设置" })).not.toBeInTheDocument();
+    expect(within(menu).queryByRole("menuitem", { name: "隐藏悬浮窗" })).not.toBeInTheDocument();
+
+    await user.click(within(menu).getByRole("menuitem", { name: "重置悬浮窗位置" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("reset_overlay_position"));
+  });
+
+  it("shows a readable error with retry when settings fail to load", async () => {
+    const user = userEvent.setup();
+    let attempts = 0;
+    setupInvoke(makeSettings(), {
+      get_settings: () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("boom");
+        return makeSettings();
+      },
+    });
+    renderWithProviders(<OverlayApp />);
+
+    expect(await screen.findByText("无法加载悬浮窗设置")).toBeInTheDocument();
+    expect(screen.getByTestId("overlay-settings-error")).toHaveTextContent("boom");
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("等待音频…")).toBeInTheDocument();
   });
 
   it("shows a privacy badge when history is disabled", async () => {

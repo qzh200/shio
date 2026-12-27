@@ -43,4 +43,64 @@ export const EN_MESSAGES: Record<string, string> = {
   // 字幕说话人编辑
   "说话人（可选）": "Speaker (optional)",
   "保存译文后会自动记住该译法，后续相同原文优先复用（可在翻译服务设置中管理译文偏好记忆）。": "Saving a translation remembers it automatically so identical source text reuses it first (manage translation memory in Translation settings).",
+  // 多选与筛选
+  "多选": "Multi-select",
+  "多选会话": "Select multiple sessions",
+  "退出多选": "Exit multi-select",
+  "选择会话 {title}": "Select session {title}",
+  "没有符合条件的会话": "No matching sessions",
+  "清除搜索": "Clear search",
+  "请调整搜索关键词或筛选条件。": "Try adjusting your search or filters.",
+  "标签": "Tag",
+  "语言": "Language",
+  "说话人": "Speaker",
+  "正在加载标签…": "Loading tags…",
+  "加载标签失败": "Failed to load tags",
+  // 字幕操作菜单
+  "字幕操作": "Subtitle actions",
+  "更多字幕操作": "More subtitle actions",
+  "会话操作": "Session actions",
+  "播放该字幕 {time}": "Play from this subtitle {time}",
+  // 重新翻译
+  "重新翻译": "Retranslate",
+  "仅重试失败段": "Retry failed only",
+  "确认重新翻译": "Retranslate",
+  "将重新翻译该会话中所有失败的字幕段，可能需要一些时间。": "All failed subtitles in this session will be retranslated; this may take a while.",
+  "将重新翻译该会话的全部字幕段，可能需要一些时间。": "All subtitles in this session will be retranslated; this may take a while.",
+  // 拆分会话
+  "拆分会话": "Split session",
+  "确认拆分": "Split",
+  "将从所选字幕段开始，把该字幕段及其后的字幕移动到新会话；原会话保留前面的字幕，录音不会拆分。": "Creates a new session starting at the selected subtitle; earlier subtitles stay in the original session and audio is not split.",
+  // 录音与书签
+  "正在加载录音…": "Loading recording…",
+  "加载录音失败": "Failed to load recording",
+  "正在加载书签…": "Loading bookmarks…",
+  "加载书签失败": "Failed to load bookmarks",
+  // 摘要
+  "关闭摘要": "Close summary",
+  "使用当前 LLM 翻译配置生成会话摘要。": "Uses the current LLM translation config to generate a session summary.",
+  // 导出范围
+  "导出范围": "Export scope",
+  "当前会话": "Current session",
+  "所选会话": "Selected sessions",
+  "整个库": "Entire library",
+  "将导出所选的 {count} 个会话。": "Exports the {count} selected sessions.",
+  "双语": "Bilingual",
+  "仅原文": "Original only",
+  "仅译文": "Translation only",
+  "并排": "Side by side",
+  "导出整库失败": "Failed to export library",
+  // 声纹库删除确认
+  "删除声纹": "Delete voiceprint",
+  "将删除声纹“{name}”及其全部样本，此操作不可撤销。": "Deletes voiceprint “{name}” and all its samples. This cannot be undone.",
+  // 说话人加载
+  "正在加载说话人…": "Loading speakers…",
+  "加载说话人失败": "Failed to load speakers",
+  // 导出格式
+  "ASS 字幕 (.ass)": "ASS subtitles (.ass)",
+  "纯文本 (.txt)": "Plain text (.txt)",
+  "保留标题、语言与逐行字幕": "Keeps title, languages and line-by-line subtitles",
+  "带基础样式的播放器 / 剪辑软件字幕": "Basic-styled subtitles for players and editors",
+  "按段输出的纯文本字幕": "Plain-text subtitles, one per segment",
+  "完整字幕段字段，可再次导入": "Full segment fields; can be imported again",
 };

@@ -7,6 +7,7 @@ import { EN_MESSAGES as LIVE_EXTRAS_MESSAGES } from "./i18n-parts/live-extras";
 import { EN_MESSAGES as LIVE_MESSAGES } from "./i18n-parts/live";
 import { EN_MESSAGES as OVERLAY_EXTRAS_MESSAGES } from "./i18n-parts/overlay-extras";
 import { EN_MESSAGES as OVERLAY_MESSAGES } from "./i18n-parts/overlay";
+import { EN_MESSAGES as ONBOARDING_EXTRAS_MESSAGES } from "./i18n-parts/onboarding-extras";
 import { EN_MESSAGES as SETTINGS_EXTRAS_A_MESSAGES } from "./i18n-parts/settings-extras-a";
 import { EN_MESSAGES as SETTINGS_EXTRAS_B_MESSAGES } from "./i18n-parts/settings-extras-b";
 import { EN_MESSAGES as SETTINGS_MESSAGES } from "./i18n-parts/settings";
@@ -897,6 +898,7 @@ export const EN_MESSAGES: Record<string, string> = {
   ...LIVE_EXTRAS_MESSAGES,
   ...OVERLAY_MESSAGES,
   ...OVERLAY_EXTRAS_MESSAGES,
+  ...ONBOARDING_EXTRAS_MESSAGES,
   ...SETTINGS_MESSAGES,
   ...SETTINGS_EXTRAS_A_MESSAGES,
   ...SETTINGS_EXTRAS_B_MESSAGES,

@@ -89,7 +89,7 @@ function readLayoutSize(key: string, fallback: number, min: number, max: number)
 }
 const REVEAL = "pointer-events-none opacity-0 outline-none transition-[opacity,background-color,color] duration-150 hover:bg-[var(--surface-2)] hover:text-ink focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/70 motion-reduce:transition-none";
 /** 左侧导航栏：品牌、主导航（设置分区可展开）与页脚状态；可收起为图标栏。 */
-function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version, update, updating, onInstallUpdate, width, resizing, onWidthChange, onBeginResize, onResetWidth, privacyMode, providerHealth, className }: { route: Route; onNavigate: (page: PageKey, section?: SettingsSectionId) => void; collapsed: boolean; onToggleCollapsed: () => void; version?: string; update: UpdateInfo | null; updating: boolean; onInstallUpdate?: () => void; width: number; resizing: boolean; onWidthChange: (width: number) => void; onBeginResize: (event: ReactPointerEvent<HTMLElement>) => void; onResetWidth: () => void; privacyMode: boolean; providerHealth?: { fallbacks: number; failures: number }; className?: string }) {
+function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version, update, updating, onInstallUpdate, width, resizing, onWidthChange, onBeginResize, onResetWidth, privacyMode, providerHealth }: { route: Route; onNavigate: (page: PageKey, section?: SettingsSectionId) => void; collapsed: boolean; onToggleCollapsed: () => void; version?: string; update: UpdateInfo | null; updating: boolean; onInstallUpdate?: () => void; width: number; resizing: boolean; onWidthChange: (width: number) => void; onBeginResize: (event: ReactPointerEvent<HTMLElement>) => void; onResetWidth: () => void; privacyMode: boolean; providerHealth?: { fallbacks: number; failures: number } }) {
   const { t } = useI18n();
   const { state } = usePipeline();
   const [settingsExpanded, setSettingsExpanded] = useState(() => { try { return localStorage.getItem(SETTINGS_EXPANDED_STORAGE_KEY) === "1"; } catch { return false; } });
@@ -112,7 +112,7 @@ function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version,
   const updateIcon = (size: string) => (updating ? <LoaderCircle className={cn("animate-spin", size)} aria-hidden="true" /> : <Download className={size} aria-hidden="true" />);
   const status = state.phase === "error" ? { label: t("错误"), dot: "bg-destructive", pulse: false } : !state.running ? { label: t("待机"), dot: "bg-muted-foreground/60", pulse: false } : state.phase === "paused" ? { label: t("已暂停"), dot: "bg-warning", pulse: false } : { label: t("翻译中"), dot: "bg-primary", pulse: true };
   return (
-    <aside id="app-sidebar" data-collapsed={collapsed ? "true" : "false"} style={{ width: collapsed ? SIDEBAR_COLLAPSED_WIDTH : width }} className={cn("group/sidebar relative z-20 flex shrink-0 flex-col border-r border-[var(--rail-border)] bg-rail py-3", !resizing && "transition-[width] duration-200 ease-out motion-reduce:transition-none", collapsed && "items-center", className)}>
+    <aside id="app-sidebar" data-collapsed={collapsed ? "true" : "false"} style={{ width: collapsed ? SIDEBAR_COLLAPSED_WIDTH : width }} className={cn("group/sidebar relative z-20 flex shrink-0 flex-col border-r border-[var(--rail-border)] bg-rail py-3", !resizing && "transition-[width] duration-200 ease-out motion-reduce:transition-none", collapsed && "items-center")}>
       {collapsed ? (
         <div className="group/rail-toggle relative mb-3 flex h-10 w-10 items-center justify-center" title={brandTitle}>
           <BrandMark className="h-8 w-8 transition-opacity duration-150 group-hover/rail-toggle:opacity-0 group-focus-within/rail-toggle:opacity-0 motion-reduce:transition-none" />
@@ -293,17 +293,17 @@ export function AppShell() {
         { label: t("复制"), icon: Copy, disabled: !hasSelection, onSelect: () => { document.execCommand("copy"); } },
         { label: t("粘贴"), icon: ClipboardPaste, disabled: readOnly, onSelect: paste },
         { label: t("全选"), icon: TextSelect, onSelect: () => { if (editable instanceof HTMLInputElement || editable instanceof HTMLTextAreaElement) editable.select(); else document.execCommand("selectAll"); } },
-        { separator: true, label: "" },
+        { separator: true },
       );
     } else if (selection) {
-      items.push({ label: t("复制"), icon: Copy, onSelect: () => { if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(selection).catch(() => { document.execCommand("copy"); }); else document.execCommand("copy"); } }, { separator: true, label: "" });
+      items.push({ label: t("复制"), icon: Copy, onSelect: () => { if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(selection).catch(() => { document.execCommand("copy"); }); else document.execCommand("copy"); } }, { separator: true });
     }
     items.push(
       { label: sidebarCollapsed ? t("展开侧边栏") : t("收起侧边栏"), icon: sidebarCollapsed ? PanelLeftOpen : PanelLeftClose, onSelect: toggleSidebar },
       { label: t("重置侧边栏宽度"), disabled: sidebarWidth === SIDEBAR_DEFAULT_WIDTH, onSelect: resetSidebarWidth },
       { label: t("重置顶栏高度"), disabled: topBarHeight === TOPBAR_DEFAULT_HEIGHT, onSelect: resetTopBarHeight },
       { label: t("恢复默认布局"), icon: RotateCcw, disabled: sidebarWidth === SIDEBAR_DEFAULT_WIDTH && topBarHeight === TOPBAR_DEFAULT_HEIGHT, onSelect: () => { setSidebarWidth(SIDEBAR_DEFAULT_WIDTH); setTopBarHeight(TOPBAR_DEFAULT_HEIGHT); } },
-      { separator: true, label: "" },
+      { separator: true },
       { label: t("打开设置"), icon: SettingsIcon, onSelect: () => navigate("settings") },
     );
     openContextMenu(event, items);
@@ -337,6 +337,7 @@ export function AppShell() {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing) return;
+      if (document.querySelector('[role="dialog"]')) return;
       if (event.key === "?" && !event.ctrlKey && !event.metaKey && !event.altKey) {
         if (!isEditableTarget(event.target)) {
           event.preventDefault();
@@ -376,13 +377,13 @@ export function AppShell() {
           <main className="relative min-h-0 flex-1 overflow-hidden">
             <AnimatePresence mode="wait" initial={false}>
               <motion.div key={route.page} initial={reducedMotion ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={reducedMotion ? { opacity: 1 } : { opacity: 0, y: -6 }} transition={reducedMotion ? { duration: 0 } : { duration: 0.18, ease: [0.22, 1, 0.36, 1] }} className="h-full min-h-0">
-                {route.page === "live" ? <LivePage onOpenSettings={(section) => navigate("settings", section)} onOpenHistory={() => navigate("history")} /> : route.page === "settings" ? <SettingsPage section={route.section} /> : route.page === "stats" ? <StatsPage /> : <HistoryPage />}
+                {route.page === "live" ? <LivePage onOpenSettings={(section) => navigate("settings", section)} onOpenHistory={() => navigate("history")} /> : route.page === "settings" ? <SettingsPage section={route.section} /> : route.page === "stats" ? <StatsPage /> : <HistoryPage onOpenLive={() => navigate("live")} />}
               </motion.div>
             </AnimatePresence>
           </main>
         </div>
       </div>
-      {settings && settings.general.onboarded === false ? <OnboardingDialog settings={settings} onNavigate={navigate} /> : null}
+      {settings && settings.general.onboarded === false ? <OnboardingDialog settings={settings} /> : null}
       <ShortcutHelpDialog open={shortcutHelpOpen} onOpenChange={setShortcutHelpOpen} settings={settings} onNavigate={navigate} />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} page={route.page} onNavigate={navigate} onOpenOnboarding={reopenOnboarding} onOpenShortcutHelp={() => setShortcutHelpOpen(true)} />
       <ContextMenu state={contextMenuState} onClose={closeContextMenu} />

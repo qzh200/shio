@@ -1,4 +1,4 @@
-import type { OverlayContrast, OverlayLayout, OverlaySettings, OverlaySnap, OverlayStylePreset, OverlayWindowMode } from "@/types";
+import type { OverlayLayout, OverlaySettings, OverlaySnap, OverlayStylePreset, OverlayWindowMode } from "@/types";
 
 export interface OverlayOption<T extends string> {
   value: T;
@@ -52,10 +52,10 @@ export const OVERLAY_SNAP_OPTIONS: ReadonlyArray<OverlayOption<OverlaySnap>> = [
   { value: "bottom-right", label: "右下角" },
 ];
 
-export const OVERLAY_CONTRAST_OPTIONS: ReadonlyArray<OverlayOption<OverlayContrast>> = [
-  { value: "normal", label: "标准" },
-  { value: "high", label: "高对比" },
-];
+/** 当前样式预设是否锁定颜色与透明度（与后端预设解析保持一致）。 */
+export function isOverlayStyleLocked(stylePreset: OverlayStylePreset): boolean {
+  return stylePreset !== "classic" && stylePreset !== "custom";
+}
 
 /** 与 Rust `OverlaySettings::default()` 的外观字段保持一致。 */
 export const OVERLAY_APPEARANCE_DEFAULTS: Partial<OverlaySettings> = {

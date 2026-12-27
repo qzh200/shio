@@ -1,26 +1,34 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { onAudioLevel, onPipelineDropped, onPipelineError, onPipelineState, onSubtitle, onSubtitleInterim, type UnlistenFn } from "@/lib/api/events";
-import { endOpenSession, lastOpenSession, retranslateSegment } from "@/lib/api/history";
+import { toast } from "sonner";
+import { toErrorMessage } from "@/lib/api/errors";
+import { onAudioLevel, onMediaProgress, onPipelineDropped, onPipelineError, onPipelineState, onSubtitle, onSubtitleInterim, type UnlistenFn } from "@/lib/api/events";
+import { deleteSession, endOpenSession, exportSession, lastOpenSession, retranslateSegment } from "@/lib/api/history";
 import { notifyUser } from "@/lib/api/overlay";
-import { getPipelineState, pauseSession, resumeSession, startSession, stopSession } from "@/lib/api/session";
+import { cancelMediaImport, getPipelineState, importMediaFile, pauseSession, resumeSession, startSession, stopSession } from "@/lib/api/session";
 import { useI18n } from "@/lib/i18n";
-import type { InterimSubtitle, PipelineErrorPayload, PipelineState, SessionSummary, Settings, SubtitleSegment } from "@/types";
+import type { InterimSubtitle, MediaImportTask, MediaProgressPayload, PipelineErrorPayload, PipelineState, SessionSummary, Settings, SubtitleSegment } from "@/types";
 /** 字幕流最多保留的条目数；超出时丢弃最早的条目。会话统计不受此上限影响。 */
 // 字幕流已虚拟化，保留 1000 条不会增加 DOM 成本，长会话滚动回看时也不会过早丢失内容。
 export const MAX_SUBTITLES = 1000;
 const ERROR_NOTIFY_THROTTLE_MS = 30_000;
 const IDLE_STATE: PipelineState = { running: false, sessionId: null, phase: "idle", error: null };
 const EMPTY_TOTALS = { segmentCount: 0, totalLatencyMs: 0, failedCount: 0 };
+/** 媒体导入任务行：任务信息、最近进度、失败信息与是否临时会话。 */
+export interface MediaImportTaskState { task: MediaImportTask; progress: MediaProgressPayload | null; error: string | null; ephemeral: boolean }
 /** 刚结束会话的汇总数据：运行 → 空闲且至少有 1 段字幕时生成。 */
-export interface PipelineSessionSummary { segmentCount: number; averageLatency: number | null; elapsedSec: number; failedCount: number; droppedCount: number }
-export interface UsePipelineResult {
+interface PipelineSessionSummary { segmentCount: number; averageLatency: number | null; elapsedSec: number; failedCount: number; droppedCount: number }
+interface UsePipelineResult {
   state: PipelineState; subtitles: SubtitleSegment[]; interims: InterimSubtitle[]; level: number; error: PipelineErrorPayload | null;
-  segmentCount: number; averageLatency: number | null; failedCount: number; sessionStartedAt: number | null; elapsedSec: number; summary: PipelineSessionSummary | null;
+  segmentCount: number; averageLatency: number | null; elapsedSec: number; summary: PipelineSessionSummary | null;
   droppedSegments: number; openSession: SessionSummary | null;
+  mediaTasks: MediaImportTaskState[]; importingMedia: boolean;
   start: (resume?: boolean) => Promise<void>; resumeLastSession: () => Promise<void>; dismissOpenSession: () => Promise<void>;
   stop: () => Promise<void>; pause: () => Promise<void>; resume: () => Promise<void>;
   retrySegment: (segmentId: number) => Promise<SubtitleSegment>; clearError: () => void; dismissSummary: () => void;
+  importMedia: () => Promise<void>; cancelImport: (taskId: string) => Promise<void>;
+  exportMediaTask: (sessionId: number) => Promise<void>; deleteMediaTask: (taskId: string, sessionId: number) => Promise<void>;
+  dismissMediaTask: (taskId: string) => void;
 }
 /** 实时翻译管线的前端状态：订阅管线事件，并提供开始/停止动作。 */
 function usePipelineState(): UsePipelineResult {
@@ -38,6 +46,10 @@ function usePipelineState(): UsePipelineResult {
   const [summary, setSummary] = useState<PipelineSessionSummary | null>(null);
   const [droppedSegments, setDroppedSegments] = useState(0);
   const [openSession, setOpenSession] = useState<SessionSummary | null>(null);
+  const [mediaTasks, setMediaTasks] = useState<MediaImportTaskState[]>([]);
+  const [importingMedia, setImportingMedia] = useState(false);
+  const importingMediaRef = useRef(false);
+  const mediaTimeoutsRef = useRef<number[]>([]);
   const receivedStateRef = useRef(false);
   const runningRef = useRef(false);
   const wasRunningRef = useRef(false);
@@ -70,6 +82,42 @@ function usePipelineState(): UsePipelineResult {
     const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
   }, [sessionStartedAt]);
+  const scheduleMediaRemoval = useCallback((taskId: string, delay: number) => {
+    const timeout = window.setTimeout(() => {
+      mediaTimeoutsRef.current = mediaTimeoutsRef.current.filter((item) => item !== timeout);
+      setMediaTasks((prev) => prev.filter((item) => item.task.taskId !== taskId));
+    }, delay);
+    mediaTimeoutsRef.current.push(timeout);
+  }, []);
+  useEffect(() => () => {
+    for (const timeout of mediaTimeoutsRef.current) window.clearTimeout(timeout);
+    mediaTimeoutsRef.current = [];
+  }, []);
+  // 媒体导入任务与进度事件提升到 Provider：切换页面后任务行与监听仍保留。
+  useEffect(() => {
+    let disposed = false;
+    const unlisteners: UnlistenFn[] = [];
+    const add = (subscription: Promise<UnlistenFn>) => subscription.then((unlisten) => (disposed ? unlisten() : unlisteners.push(unlisten))).catch((error: unknown) => console.error("订阅媒体导入事件失败", error));
+    add(onMediaProgress((payload) => {
+      setMediaTasks((prev) => prev.map((item) => (item.task.taskId === payload.taskId ? { ...item, progress: payload } : item)));
+      if (payload.finished && payload.stage === "done") {
+        const historyEnabled = queryClient.getQueryData<Settings>(["settings"])?.history.enabled ?? true;
+        if (historyEnabled) {
+          toast.success(tRef.current("媒体导入完成，可在历史记录中查看"));
+          void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+          void queryClient.invalidateQueries({ queryKey: ["history-search"] });
+          scheduleMediaRemoval(payload.taskId, 2500);
+        } else {
+          toast.success(tRef.current("媒体导入完成（临时会话，可导出后删除）"));
+        }
+      }
+      if (payload.finished && payload.stage === "error") {
+        setMediaTasks((prev) => prev.map((item) => (item.task.taskId === payload.taskId ? { ...item, error: tRef.current("导入失败") } : item)));
+        toast.error(tRef.current("导入失败"));
+      }
+    }));
+    return () => { disposed = true; for (const unlisten of unlisteners) unlisten(); };
+  }, [queryClient, scheduleMediaRemoval]);
   useEffect(() => {
     let disposed = false;
     const unlisteners: UnlistenFn[] = [];
@@ -102,7 +150,12 @@ function usePipelineState(): UsePipelineResult {
     })));
     add(onPipelineState((next) => { receivedStateRef.current = true; applyState(next); }));
     add(onPipelineDropped((payload) => setDroppedSegments(payload.dropped)));
-    add(onPipelineError((payload) => { setError(payload); notifyError(payload); }));
+    // 媒体导入失败已由任务行与 toast 展示，不再重复进入全局错误横幅。
+    add(onPipelineError((payload) => {
+      if (payload.phase === "media") return;
+      setError(payload);
+      notifyError(payload);
+    }));
     add(onAudioLevel((payload) => { if (runningRef.current) setLevel(Number.isFinite(payload.rms) ? Math.min(1, Math.max(0, payload.rms)) : 0); }));
     // 页面切换到实时页时后端可能已在运行，先同步一次真实状态；空闲时检查是否有上次未结束的会话。
     getPipelineState()
@@ -177,18 +230,68 @@ function usePipelineState(): UsePipelineResult {
     if (previous?.translated === null && updated.translated !== null) setTotals((prev) => ({ ...prev, failedCount: Math.max(0, prev.failedCount - 1) }));
     return updated;
   }, []);
-  const clearError = useCallback(() => setError(null), []);
+  const clearError = useCallback(() => {
+    setError(null);
+    setState((prev) => (prev.error === null ? prev : { ...prev, error: null }));
+  }, []);
   const dismissSummary = useCallback(() => setSummary(null), []);
+  const importMedia = useCallback(async () => {
+    if (importingMediaRef.current) return;
+    importingMediaRef.current = true;
+    setImportingMedia(true);
+    try {
+      const task = await importMediaFile();
+      if (task) {
+        const historyEnabled = queryClient.getQueryData<Settings>(["settings"])?.history.enabled ?? true;
+        setMediaTasks((prev) => [...prev.filter((item) => item.task.taskId !== task.taskId), { task, progress: null, error: null, ephemeral: !historyEnabled }]);
+      }
+    } catch (err) {
+      toast.error(tRef.current("{prefix}：{error}", { prefix: tRef.current("导入媒体失败"), error: toErrorMessage(err) }));
+    } finally {
+      importingMediaRef.current = false;
+      setImportingMedia(false);
+    }
+  }, [queryClient]);
+  const cancelImport = useCallback(async (taskId: string) => {
+    try {
+      const cancelled = await cancelMediaImport(taskId);
+      if (!cancelled) toast.message(tRef.current("任务已结束"));
+    } catch (err) {
+      toast.error(tRef.current("{prefix}：{error}", { prefix: tRef.current("取消导入失败"), error: toErrorMessage(err) }));
+    }
+  }, []);
+  const exportMediaTask = useCallback(async (sessionId: number) => {
+    try {
+      const savedPath = await exportSession(sessionId, "srt");
+      if (savedPath === null) toast.message(tRef.current("已取消"));
+      else toast.success(tRef.current("已导出到 {path}", { path: savedPath }));
+    } catch (err) {
+      toast.error(tRef.current("{prefix}：{error}", { prefix: tRef.current("导出字幕失败"), error: toErrorMessage(err) }));
+    }
+  }, []);
+  const deleteMediaTask = useCallback(async (taskId: string, sessionId: number) => {
+    try {
+      await deleteSession(sessionId);
+      setMediaTasks((prev) => prev.filter((item) => item.task.taskId !== taskId));
+      toast.success(tRef.current("已删除临时会话"));
+    } catch (err) {
+      toast.error(tRef.current("{prefix}：{error}", { prefix: tRef.current("删除临时会话失败"), error: toErrorMessage(err) }));
+    }
+  }, []);
+  const dismissMediaTask = useCallback((taskId: string) => {
+    setMediaTasks((prev) => prev.filter((item) => item.task.taskId !== taskId));
+  }, []);
   return {
     state, subtitles, interims, level, error,
     segmentCount: totals.segmentCount, averageLatency: totals.segmentCount === 0 ? null : Math.round(totals.totalLatencyMs / totals.segmentCount),
-    failedCount: totals.failedCount, sessionStartedAt, elapsedSec, summary,
-    droppedSegments, openSession,
+    elapsedSec, summary, droppedSegments, openSession,
+    mediaTasks, importingMedia,
     start, resumeLastSession, dismissOpenSession, stop, pause, resume, retrySegment, clearError, dismissSummary,
+    importMedia, cancelImport, exportMediaTask, deleteMediaTask, dismissMediaTask,
   };
 }
 const PipelineContext = createContext<UsePipelineResult | null>(null);
-export interface PipelineProviderProps { children: ReactNode }
+interface PipelineProviderProps { children: ReactNode }
 /** 把管线状态提升到页面之上：切换侧栏页面时字幕、错误与统计不丢失。 */
 export function PipelineProvider({ children }: PipelineProviderProps) {
   const pipeline = usePipelineState();

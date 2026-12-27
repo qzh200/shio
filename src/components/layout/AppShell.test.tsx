@@ -71,10 +71,10 @@ describe("AppShell", () => {
 
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     const dialog = await screen.findByRole("dialog");
-    const search = within(dialog).getByRole("textbox", { name: "搜索命令" });
+    const search = within(dialog).getByRole("combobox", { name: "搜索命令" });
     fireEvent.change(search, { target: { value: "统计" } });
 
-    const option = await within(dialog).findByRole("option", { name: /打开统计/ });
+    const option = await within(dialog).findByRole("option", { name: /前往 统计/ });
     fireEvent.click(option);
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
@@ -103,6 +103,25 @@ describe("AppShell", () => {
     renderWithProviders(<AppShell />);
 
     expect(await screen.findByText("欢迎使用 Shio")).toBeInTheDocument();
+  });
+
+  it("ignores shell shortcuts while a dialog is open", async () => {
+    setupInvoke(makeSettings({ general: { ...makeSettings().general, onboarded: false } }));
+    renderWithProviders(<AppShell />);
+
+    expect(await screen.findByText("欢迎使用 Shio")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "?" });
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "2", ctrlKey: true });
+
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.queryByText("快捷键")).not.toBeInTheDocument();
+    expect(document.getElementById("app-sidebar")).toHaveAttribute("data-collapsed", "false");
+    expect(screen.queryByText("暂无统计数据")).not.toBeInTheDocument();
+    expect(screen.getByText("欢迎使用 Shio")).toBeInTheDocument();
   });
 
   it("opens shortcut help with question mark and closes it with Escape", async () => {

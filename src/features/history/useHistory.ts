@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { onPipelineState, onRetranslateProgress, onSubtitle, onSubtitleInterim, type UnlistenFn } from "@/lib/api/events";
@@ -28,7 +28,7 @@ export interface UseHistoryResult {
   selectedId: number | null; selectedSession: SessionSummary | null; selectSession: (sessionId: number) => void;
   segments: SubtitleSegment[]; isLoadingSegments: boolean; isFetchingSegments: boolean; segmentsError: unknown; retrySegments: () => void;
   hasMore: boolean; isLoadingMore: boolean; loadMore: () => Promise<void>;
-  audioPath: string | null; isLoadingAudioPath: boolean; loadAudioPath: (sessionId: number) => Promise<string | null>;
+  audioPath: string | null; isLoadingAudioPath: boolean; audioPathError: unknown; retryAudioPath: () => void;
   deletingId: number | null; isClearing: boolean; exportingId: number | null;
   removeSession: (sessionId: number) => Promise<boolean>; clearAll: () => Promise<boolean>; exportSession: (sessionId: number, format: ExportFormat, options?: api.ExportOptions) => Promise<ExportOutcome>;
   exportLibrary: (format: ExportFormat, variant?: ExportVariant) => Promise<ExportOutcome>; isExportingLibrary: boolean;
@@ -41,9 +41,6 @@ export interface UseHistoryResult {
   favoritePendingId: number | null; toggleFavorite: (sessionId: number, favorite: boolean) => Promise<boolean>;
   deletingSegmentId: number | null; deleteSegment: (sessionId: number, segmentId: number) => Promise<DeleteSegmentOutcome>;
   deleteSegments: (sessionId: number, segmentIds: number[]) => Promise<number | null>;
-  isPruningHistory: boolean; pruneHistory: () => Promise<number | null>;
-  isBackingUp: boolean; backupData: () => Promise<ExportOutcome>;
-  isRestoring: boolean; restoreBackup: () => Promise<ExportOutcome>;
 }
 function mapSessionPages(qc: QueryClient, update: (page: SessionsPageData) => SessionsPageData) {
   // 其他页面（如统计页的最近会话）也使用 ["sessions", ...] 前缀，只更新分页查询的数据形状。
@@ -106,6 +103,7 @@ export function useHistory({ live = false, search = "", favoritesOnly = false, f
     queryFn: ({ pageParam }) => loadSessionsPage(pageParam, SESSION_PAGE_SIZE, favoritesOnly, filter),
     initialPageParam: 0,
     getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextOffset : undefined),
+    placeholderData: keepPreviousData,
     refetchOnMount: "always",
   });
   const sessionPages = sessionsQuery.data?.pages ?? EMPTY_PAGES;
@@ -163,8 +161,6 @@ export function useHistory({ live = false, search = "", favoritesOnly = false, f
     queryFn: () => api.sessionAudioPath(selectedId as number),
   });
   const audioPath = selectedId !== null ? (audioPathQuery.data ?? null) : null;
-  const loadAudioPath = (sessionId: number) =>
-    queryClient.fetchQuery({ queryKey: [AUDIO_KEY, sessionId], queryFn: () => api.sessionAudioPath(sessionId), staleTime: 30_000 });
   const loadMore = async () => {
     if (selectedId === null || loadingMoreRef.current.has(selectedId)) return;
     const sessionId = selectedId;
@@ -265,9 +261,6 @@ export function useHistory({ live = false, search = "", favoritesOnly = false, f
   });
   const exportMutation = useMutation({ mutationFn: ({ sessionId, format, options }: { sessionId: number; format: ExportFormat; options?: api.ExportOptions }) => api.exportSession(sessionId, format, options) });
   const libraryExportMutation = useMutation({ mutationFn: ({ format, variant }: { format: ExportFormat; variant?: ExportVariant }) => api.exportLibrary(format, variant) });
-  const pruneMutation = useMutation({ mutationFn: () => api.pruneHistory() });
-  const backupMutation = useMutation({ mutationFn: () => api.backupData() });
-  const restoreMutation = useMutation({ mutationFn: () => api.restoreBackup() });
   const favoriteMutation = useMutation({ mutationFn: ({ sessionId, favorite }: { sessionId: number; favorite: boolean }) => api.setSessionFavorite(sessionId, favorite) });
   const segmentDeleteMutation = useMutation({ mutationFn: (segmentId: number) => api.deleteSegment(segmentId) });
   const removeSession = (sessionId: number) => attempt(false, "删除会话失败", () => deleteMutation.mutateAsync(sessionId).then(() => true), t);
@@ -290,37 +283,6 @@ export function useHistory({ live = false, search = "", favoritesOnly = false, f
         return "cancelled";
       }
       toast.success(t("已导出到 {path}", { path: savedPath }));
-      return "saved";
-    }, t);
-  const pruneHistory = (): Promise<number | null> =>
-    attempt<number | null>(null, "清理历史失败", async () => {
-      const count = await pruneMutation.mutateAsync();
-      toast.success(t("已清理 {count} 条历史会话", { count }));
-      void queryClient.invalidateQueries({ queryKey: SESSIONS_KEY });
-      void queryClient.invalidateQueries({ queryKey: [SEARCH_KEY] });
-      void queryClient.invalidateQueries({ queryKey: [SEGMENTS_KEY] });
-      void queryClient.invalidateQueries({ queryKey: ["data-stats"] });
-      void queryClient.invalidateQueries({ queryKey: ["usage-stats"] });
-      return count;
-    }, t);
-  const backupData = (): Promise<ExportOutcome> =>
-    attempt<ExportOutcome>("error", "备份数据失败", async () => {
-      const savedPath = await backupMutation.mutateAsync();
-      if (savedPath === null) {
-        toast.message(t("已取消"));
-        return "cancelled";
-      }
-      toast.success(t("备份已保存到 {path}", { path: savedPath }));
-      return "saved";
-    }, t);
-  const restoreBackup = (): Promise<ExportOutcome> =>
-    attempt<ExportOutcome>("error", "恢复备份失败", async () => {
-      const restoredPath = await restoreMutation.mutateAsync();
-      if (restoredPath === null) {
-        toast.message(t("已取消"));
-        return "cancelled";
-      }
-      toast.success(t("已恢复备份，应用即将重启…"));
       return "saved";
     }, t);
   const toggleFavorite = (sessionId: number, favorite: boolean) =>
@@ -449,15 +411,12 @@ export function useHistory({ live = false, search = "", favoritesOnly = false, f
     selectedId, selectedSession, selectSession: setManualSelectedId,
     segments, isLoadingSegments: segmentsQuery.isLoading, isFetchingSegments: segmentsQuery.isFetching, segmentsError: segmentsQuery.error, retrySegments: () => void segmentsQuery.refetch(),
     hasMore, isLoadingMore, loadMore,
-    audioPath, isLoadingAudioPath: audioPathQuery.isLoading, loadAudioPath,
+    audioPath, isLoadingAudioPath: selectedId !== null && audioPathQuery.isLoading, audioPathError: selectedId !== null ? audioPathQuery.error : null, retryAudioPath: () => void audioPathQuery.refetch(),
     deletingId: deleteMutation.isPending ? (deleteMutation.variables ?? null) : null, isClearing: clearMutation.isPending,
     exportingId: exportMutation.isPending ? (exportMutation.variables?.sessionId ?? null) : null,
     removeSession, clearAll, exportSession, exportLibrary, isExportingLibrary: libraryExportMutation.isPending,
     renameSession, retryingIds, retrySegment, retranslatingId, retranslateSession, updateSegment, cancelRetranslate, retranslateSegments,
     favoritePendingId: favoriteMutation.isPending ? (favoriteMutation.variables?.sessionId ?? null) : null, toggleFavorite,
     deletingSegmentId: segmentDeleteMutation.isPending ? (segmentDeleteMutation.variables ?? null) : null, deleteSegment, deleteSegments,
-    isPruningHistory: pruneMutation.isPending, pruneHistory,
-    isBackingUp: backupMutation.isPending, backupData,
-    isRestoring: restoreMutation.isPending, restoreBackup,
   };
 }

@@ -23,4 +23,11 @@ export const EN_MESSAGES: Record<string, string> = {
   "示例字幕": "Sample translation",
   "示例原文": "Sample subtitle",
   "恢复默认外观": "Restore default appearance",
+  "恢复默认外观与显示": "Restore default appearance and display",
+  "更多外观、布局与 Web 悬浮窗设置请在主窗口 → 设置 → 悬浮窗中调整": "Adjust more appearance, layout, and web overlay settings in Main Window → Settings → Overlay.",
+  "已开启自动字号，字号会根据行数与窗口高度自动计算；关闭自动字号后可手动调整。": "Auto font size is on; the font size is calculated from line count and window height. Turn it off to adjust manually.",
+  "无法加载悬浮窗设置": "Failed to load overlay settings",
+  "显示悬浮窗": "Show overlay",
+  "显示中": "Visible",
+  "已隐藏": "Hidden",
 };

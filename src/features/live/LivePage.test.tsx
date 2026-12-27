@@ -52,7 +52,6 @@ function setupInvoke(overrides: Record<string, unknown> = {}) {
       list_audio_processes: [],
       engine_readiness: READY,
       runtime_stats: { droppedSegments: 0, retryAttempts: 0, cacheHits: 0, cacheMisses: 0, cacheEntries: 0, reconnects: 0, micMuted: false, fallbacks: 0, providerFailures: 0, lastProvider: null },
-      provider_status: { asr: "whisper_local", translation: "google", lastProvider: null, fallbacks: 0, failures: 0 },
       import_media_file: null,
       cancel_media_import: false,
       add_bookmark: { id: 1, sessionId: 1, tsMs: 1_700_000_000_000, label: "hello", createdAt: "2026-12-26T10:00:00+08:00" },
@@ -85,7 +84,8 @@ describe("LivePage", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_session", { resume: false }));
     expect(await screen.findByRole("button", { name: "停止翻译" })).toBeInTheDocument();
     expect(screen.getByText("监听中")).toBeInTheDocument();
-    expect(await screen.findByText("首段识别通常需要几秒；长句可等待分段完成，或改用 Sherpa 流式识别降低延迟。")).toBeInTheDocument();
+    expect(await screen.findByText("检测到语音后，字幕会显示在这里。")).toBeInTheDocument();
+    expect(screen.queryByText(/Sherpa/)).not.toBeInTheDocument();
   });
 
   it("renders subtitle events and interim placeholders", async () => {
@@ -122,6 +122,20 @@ describe("LivePage", () => {
     expect(screen.getByTestId("dropped-segments-badge")).toHaveTextContent("已跳过 3 段");
   });
 
+  it("renders state.error and clears it when dismissed", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LivePage />, { pipeline: true });
+    await screen.findByText("等待音频");
+
+    await act(async () => {
+      bus.emit("pipeline-state", { ...RUNNING_STATE, phase: "error", error: "model crashed" });
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("model crashed");
+    await user.click(screen.getByRole("button", { name: "关闭错误提示" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("shows readiness issues and navigates to the matching settings section", async () => {
     const user = userEvent.setup();
     const onOpenSettings = vi.fn();
@@ -142,6 +156,16 @@ describe("LivePage", () => {
     expect(screen.getByText("附加详情")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "去检查设置" }));
     expect(onOpenSettings).toHaveBeenCalledWith("asr");
+  });
+
+  it("shows a retry hint when readiness fails to load", async () => {
+    const user = userEvent.setup();
+    setupInvoke({ engine_readiness: () => { throw new Error("backend offline"); } });
+    renderWithProviders(<LivePage />, { pipeline: true });
+
+    expect(await screen.findByTestId("readiness-error")).toHaveTextContent("读取就绪状态失败");
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(invokeMock.mock.calls.filter(([command]) => command === "engine_readiness").length).toBeGreaterThan(1));
   });
 
   it("offers to resume an open session from the backend", async () => {
@@ -192,20 +216,20 @@ describe("LivePage", () => {
     await waitFor(() => expect(screen.queryByTestId("open-session-banner")).not.toBeInTheDocument());
   });
 
-  it("shows transcription-only, privacy and provider health badges plus partial translation", async () => {
+  it("shows transcription-only badge and privacy note without duplicate sidebar badges", async () => {
     const base = makeSettings();
     setupInvoke({
       get_settings: makeSettings({
         translation: { ...base.translation, enabled: false },
         history: { ...base.history, enabled: false },
       }),
-      provider_status: { asr: "whisper_local", translation: "off", lastProvider: "google", fallbacks: 2, failures: 3 },
     });
     renderWithProviders(<LivePage />, { pipeline: true });
     await screen.findByText("等待音频");
     await waitFor(() => expect(screen.getByTestId("transcription-only-badge")).toBeInTheDocument());
-    expect(screen.getByTestId("privacy-mode-badge")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId("provider-health-badge")).toHaveTextContent("服务商降级 2 次"));
+    expect(screen.queryByTestId("privacy-mode-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("provider-health-badge")).not.toBeInTheDocument();
+    expect(screen.getByText("隐私模式：导入为临时会话，不写入历史，完成后可导出后删除。")).toBeInTheDocument();
 
     await act(async () => {
       bus.emit("pipeline-state", RUNNING_STATE);
@@ -215,21 +239,18 @@ describe("LivePage", () => {
     expect(screen.queryByText("翻译中…")).not.toBeInTheDocument();
   });
 
-  it("imports offline media, shows progress and cancels running tasks", async () => {
+  it("imports offline media directly, shows progress and cancels running tasks", async () => {
     const user = userEvent.setup();
     setupInvoke({ import_media_file: { taskId: "task-1", sessionId: 5, fileName: "talk.mp3" }, cancel_media_import: true });
     renderWithProviders(<LivePage />, { pipeline: true });
     await screen.findByText("等待音频");
-    expect(screen.queryByTestId("import-media-button")).not.toBeInTheDocument();
-    const moreButton = screen.getByTestId("more-actions-button");
-    expect(moreButton).toHaveAttribute("aria-expanded", "false");
-    await user.click(moreButton);
-    expect(moreButton).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByTestId("more-actions-button")).not.toBeInTheDocument();
     const importButton = screen.getByTestId("import-media-button");
     await waitFor(() => expect(importButton).toBeEnabled());
     await user.click(importButton);
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("import_media_file"));
     expect(await screen.findByText("talk.mp3")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "导入进度：talk.mp3" })).toBeInTheDocument();
 
     await act(async () => {
       bus.emit("media-progress", { taskId: "task-1", stage: "recognize", done: 1, total: 4, finished: false });
@@ -239,17 +260,38 @@ describe("LivePage", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("cancel_media_import", { taskId: "task-1" }));
   });
 
+  it("keeps a failed media import row until the user deletes it without a duplicate error banner", async () => {
+    const user = userEvent.setup();
+    setupInvoke({ import_media_file: { taskId: "task-2", sessionId: 6, fileName: "broken.mp3" } });
+    renderWithProviders(<LivePage />, { pipeline: true });
+    await screen.findByText("等待音频");
+    await user.click(screen.getByTestId("import-media-button"));
+    expect(await screen.findByText("broken.mp3")).toBeInTheDocument();
+
+    await act(async () => {
+      bus.emit("media-progress", { taskId: "task-2", stage: "error", done: 0, total: 0, finished: true });
+      bus.emit("pipeline-error", { phase: "media", message: "decode failed" });
+    });
+    expect(await screen.findByText("导入失败")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(screen.queryByText("broken.mp3")).not.toBeInTheDocument());
+  });
+
   it("adds a bookmark for the latest subtitle while running", async () => {
     const user = userEvent.setup();
     renderWithProviders(<LivePage />, { pipeline: true });
     await screen.findByText("等待音频");
+    expect(screen.queryByTestId("bookmark-button")).not.toBeInTheDocument();
     await act(async () => {
       bus.emit("pipeline-state", RUNNING_STATE);
-      bus.emit("subtitle", SEGMENT);
     });
     expect(screen.queryByTestId("bookmark-button")).not.toBeInTheDocument();
-    await user.click(screen.getByTestId("more-actions-button"));
+    await act(async () => {
+      bus.emit("subtitle", SEGMENT);
+    });
     const bookmarkButton = await screen.findByTestId("bookmark-button");
+    expect(bookmarkButton).toHaveTextContent("标记当前字幕");
     await user.click(bookmarkButton);
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("add_bookmark", { sessionId: 1, tsMs: SEGMENT.tsMs, label: "hello" }));
   });
@@ -265,6 +307,42 @@ describe("LivePage", () => {
 
     await user.click(screen.getByRole("button", { name: "麦克风" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { source: "microphone" } } }));
+  });
+
+  it("uses distinct device labels in mix mode", async () => {
+    const base = makeSettings();
+    setupInvoke({ get_settings: makeSettings({ audio: { ...base.audio, source: "mix" } }) });
+    renderWithProviders(<LivePage />, { pipeline: true });
+    expect(await screen.findByLabelText("系统声音设备")).toBeInTheDocument();
+    expect(screen.getByLabelText("麦克风设备")).toBeInTheDocument();
+  });
+
+  it("locks the preset select while running", async () => {
+    renderWithProviders(<LivePage />, { pipeline: true });
+    await screen.findByText("等待音频");
+    const preset = await screen.findByRole("combobox", { name: "场景预设" });
+    await waitFor(() => expect(preset).toBeEnabled());
+    await act(async () => {
+      bus.emit("pipeline-state", RUNNING_STATE);
+    });
+    expect(await screen.findByTestId("preset-locked-hint")).toHaveTextContent("停止会话后可切换场景预设");
+    expect(screen.getByRole("combobox", { name: "场景预设" })).toBeDisabled();
+  });
+
+  it("shows a real RMS meter with a single VAD threshold label", async () => {
+    renderWithProviders(<LivePage />, { pipeline: true });
+    await screen.findByText("等待音频");
+    expect(screen.getByTestId("vad-threshold-label")).toHaveTextContent("阈值 0.012");
+    expect(screen.getByTestId("vad-threshold-label")).not.toHaveAttribute("title");
+    expect(screen.getAllByTestId("vad-threshold-line")).toHaveLength(1);
+
+    await act(async () => {
+      bus.emit("pipeline-state", RUNNING_STATE);
+      bus.emit("audio-level", { rms: 0.5 });
+    });
+    const meter = await screen.findByRole("meter", { name: "音频电平" });
+    expect(meter).toHaveAttribute("aria-valuenow", "50");
+    expect(screen.getByText("当前 50%")).toBeInTheDocument();
   });
 
   it("supports selecting multiple target apps for process audio", async () => {
@@ -296,7 +374,7 @@ describe("LivePage", () => {
     expect(await screen.findByText("你好")).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "f", ctrlKey: true });
-    const input = await screen.findByRole("textbox", { name: "搜索关键字" });
+    const input = await screen.findByRole("searchbox", { name: "搜索关键字" });
     expect(input).toHaveFocus();
     await user.type(input, "o");
     expect(screen.getByTestId("subtitle-search-count")).toHaveTextContent("1/2");
@@ -312,5 +390,51 @@ describe("LivePage", () => {
 
     await user.keyboard("{Escape}");
     expect(screen.queryByTestId("subtitle-search")).not.toBeInTheDocument();
+  });
+
+  it("shows a settings load error with a working retry", async () => {
+    const user = userEvent.setup();
+    let fail = true;
+    setupInvoke({ get_settings: () => { if (fail) throw new Error("settings down"); return makeSettings(); } });
+    renderWithProviders(<LivePage />, { pipeline: true });
+
+    expect(await screen.findByTestId("settings-error")).toHaveTextContent("设置加载失败");
+    fail = false;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "开始翻译" })).toBeEnabled());
+  });
+
+  it("closes the switch dialog when saving audio settings fails", async () => {
+    const user = userEvent.setup();
+    setupInvoke({ patch_settings: () => { throw new Error("disk full"); } });
+    renderWithProviders(<LivePage />, { pipeline: true });
+    await screen.findByText("等待音频");
+    const startButton = screen.getByRole("button", { name: "开始翻译" });
+    await waitFor(() => expect(startButton).toBeEnabled());
+    await user.click(startButton);
+    await screen.findByRole("button", { name: "停止翻译" });
+    await user.click(screen.getByRole("button", { name: "麦克风" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "确认切换" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("hides repeated session stats in the summary and shows one history CTA", async () => {
+    const onOpenHistory = vi.fn();
+    renderWithProviders(<LivePage onOpenHistory={onOpenHistory} />, { pipeline: true });
+    await screen.findByText("等待音频");
+    await act(async () => {
+      bus.emit("pipeline-state", RUNNING_STATE);
+    });
+    await act(async () => {
+      bus.emit("subtitle", SEGMENT);
+    });
+    await act(async () => {
+      bus.emit("pipeline-state", IDLE_PIPELINE_STATE);
+    });
+    const summary = await screen.findByTestId("session-summary");
+    expect(summary).toHaveTextContent("会话已结束");
+    expect(summary).not.toHaveTextContent("平均延迟");
+    expect(screen.getAllByRole("button", { name: "查看历史记录" })).toHaveLength(1);
   });
 });

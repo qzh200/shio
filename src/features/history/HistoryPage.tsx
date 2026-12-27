@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { toast } from "sonner";
-import { BookmarkPlus, BookPlus, CheckSquare, Copy, Download, FileText, History, Languages, LoaderCircle, Mic2, MoreHorizontal, Pencil, RefreshCw, RotateCcw, Scissors, Search, Sparkles, Star, Trash2, TriangleAlert, Upload, Users, X } from "lucide-react";
+import { BookmarkPlus, BookPlus, CheckSquare, Copy, Download, FileText, History, ListFilter, LoaderCircle, Mic2, MoreHorizontal, Pencil, RefreshCw, RotateCcw, Scissors, Search, Sparkles, Star, Trash2, TriangleAlert, Upload, Users, X } from "lucide-react";
 import { toErrorMessage } from "@/lib/api/errors";
 import * as historyApi from "@/lib/api/history";
 import { exportSessionAudio } from "@/lib/api/session";
@@ -20,18 +20,19 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { SegmentedField } from "@/components/settings/SegmentedField";
 import { copyToClipboard, formatSegmentForCopy, formatSegmentsForCopy } from "@/lib/clipboard";
 import { groupSessionsByDay } from "./sessionGroups";
 import { useDebouncedValue } from "./useDebouncedValue";
 import { useHistory, type UseHistoryResult } from "./useHistory";
 import {
-  EditSegmentDialog, ExportDialogEx, FindReplaceDialog, GlossaryCandidatesDialog, HistoryFilterBar, MergeDialog,
+  EditSegmentDialog, ExportDialogEx, FindReplaceDialog, GlossaryCandidatesDialog, HistoryFilterPanel, MergeDialog,
   SessionBookmarks, SessionTagsDialog, SpeakerRenameDialog, SummaryPanel, TagEditor, VoiceprintsDialog,
+  type ExportScope,
 } from "./HistoryTools";
-import { DEFAULT_EXPORT_CONFIG, useAppendGlossary, type ExportConfig } from "./historyToolOptions";
+import { DEFAULT_EXPORT_CONFIG, EMPTY_FILTER, countActiveFilters, isFilterActive, useAppendGlossary, type ExportConfig, type HistoryFilterValue } from "./historyToolOptions";
 const SEARCH_DEBOUNCE_MS = 250;
 const EMPTY_MATCHES: SubtitleSegment[] = [];
-const EMPTY_FILTER = { tag: "", from: "", to: "", language: "", speaker: "" };
 const CONFIRM_DIALOGS = {
   clear: { title: "清空历史记录", description: "将删除全部历史会话与字幕记录，此操作不可撤销。", confirmLabel: "确认清空" },
   session: { title: "删除会话", description: "将删除该会话及其全部字幕记录，此操作不可撤销。", confirmLabel: "确认删除" },
@@ -47,18 +48,84 @@ type DialogState =
   | { kind: "session"; session: SessionSummary }
   | { kind: "clear" }
   | { kind: "segment"; segment: SubtitleSegment; error: string | null }
-  | { kind: "export"; sessionId: number; config: ExportConfig }
-  | { kind: "library"; config: ExportConfig }
+  | { kind: "export"; scope: ExportScope; config: ExportConfig }
   | { kind: "retranslate"; session: SessionSummary; onlyFailed: boolean }
   | { kind: "split"; session: SessionSummary; segment: SubtitleSegment }
   | { kind: "merge"; sessionIds: number[] }
-  | { kind: "exportSessions"; sessionIds: number[]; config: ExportConfig }
   | { kind: "tagSessions"; sessionIds: number[] }
   | { kind: "deleteSessions"; sessionIds: number[] }
   | { kind: "deleteSegments"; sessionId: number; segmentIds: number[] };
 interface ErrorProps { error?: unknown; pending: boolean; onRetry: () => void }
+interface MenuItemDef {
+  key: string; label: string; icon?: ReactNode; onSelect: () => void;
+  disabled?: boolean; danger?: boolean; pressed?: boolean; title?: string;
+}
 function Hint({ content, children }: { content: ReactNode; children: ReactNode }) {
   return <Tooltip><TooltipTrigger asChild>{children}</TooltipTrigger><TooltipContent>{content}</TooltipContent></Tooltip>;
+}
+function DropdownMenu({ label, triggerContent, triggerAriaLabel, triggerVariant = "outline", triggerSize = "sm", triggerClassName, triggerPressed, triggerDisabled, triggerBusy, align = "left", items }: {
+  label: string; triggerContent: ReactNode; triggerAriaLabel?: string; triggerVariant?: "outline" | "ghost"; triggerSize?: "sm" | "icon-sm";
+  triggerClassName?: string; triggerPressed?: boolean; triggerDisabled?: boolean; triggerBusy?: boolean; align?: "left" | "right"; items: MenuItemDef[];
+}) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const focusEnabled = (direction: 1 | -1 | "first" | "last") => {
+    const enabled = items.map((item, index) => (item.disabled ? -1 : index)).filter((index) => index >= 0);
+    if (enabled.length === 0) return;
+    const active = itemRefs.current.findIndex((element) => element === document.activeElement);
+    let position = enabled.indexOf(active);
+    if (direction === "first") position = 0;
+    else if (direction === "last") position = enabled.length - 1;
+    else if (position === -1) position = direction === 1 ? 0 : enabled.length - 1;
+    else position = (position + direction + enabled.length) % enabled.length;
+    itemRefs.current[enabled[position]]?.focus();
+  };
+  useEffect(() => {
+    if (!open) return;
+    const firstEnabled = itemsRef.current.findIndex((item) => !item.disabled);
+    itemRefs.current[firstEnabled >= 0 ? firstEnabled : 0]?.focus();
+    const handlePointer = (event: MouseEvent) => {
+      if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", handlePointer);
+    return () => document.removeEventListener("mousedown", handlePointer);
+  }, [open]);
+  const close = (returnFocus: boolean) => {
+    setOpen(false);
+    if (returnFocus) triggerRef.current?.focus();
+  };
+  const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowDown") { event.preventDefault(); focusEnabled(1); }
+    else if (event.key === "ArrowUp") { event.preventDefault(); focusEnabled(-1); }
+    else if (event.key === "Home") { event.preventDefault(); focusEnabled("first"); }
+    else if (event.key === "End") { event.preventDefault(); focusEnabled("last"); }
+    else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); }
+    else if (event.key === "Tab") setOpen(false);
+  };
+  return (
+    <div ref={containerRef} className="relative">
+      <Button ref={triggerRef} variant={triggerVariant} size={triggerSize} className={triggerClassName} aria-label={triggerAriaLabel} aria-haspopup="menu" aria-expanded={open} aria-pressed={triggerPressed} disabled={triggerDisabled} aria-busy={triggerBusy || undefined}
+        onClick={() => setOpen((value) => !value)}
+        onKeyDown={(event) => { if (event.key === "ArrowDown") { event.preventDefault(); setOpen(true); } }}>
+        {triggerContent}
+      </Button>
+      {open ? (
+        <div role="menu" aria-label={label} onKeyDown={handleMenuKeyDown} className={cn("absolute top-full z-30 mt-1 flex min-w-[168px] flex-col gap-0.5 rounded-xl border border-line bg-[var(--surface-2)] p-1 shadow-panel", align === "right" ? "right-0" : "left-0")}>
+          {items.map((item, index) => (
+            <Button key={item.key} ref={(element) => { itemRefs.current[index] = element; }} variant="ghost" size="sm" role="menuitem" tabIndex={-1} disabled={item.disabled} title={item.title} aria-pressed={item.pressed}
+              onClick={() => { close(true); item.onSelect(); }}
+              className={cn("justify-start", item.danger && "text-destructive-text hover:bg-destructive/10 hover:text-destructive-text", item.pressed && "bg-accent-soft text-primary")}>
+              {item.icon}{item.label}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 function RetryButton({ pending, onRetry, className }: ErrorProps & { className?: string }) {
   const { t } = useI18n();
@@ -99,13 +166,14 @@ function InlineError({ label, error, pending, onRetry }: ErrorProps & { label: s
     </div>
   );
 }
-function EmptyHistory() {
+function EmptyHistory({ onOpenLive }: { onOpenLive?: () => void }) {
   const { t } = useI18n();
   return (
     <div className="relative flex h-full min-h-[320px] flex-col items-center justify-center gap-4 px-6 text-center">
       <div aria-hidden="true" className="grid-noise pointer-events-none absolute inset-0 opacity-50" />
       <span data-testid="history-empty-icon" className="relative flex h-16 w-16 items-center justify-center rounded-2xl border border-line-strong bg-[var(--surface-2)] text-ink-muted shadow-panel"><History className="h-6 w-6" aria-hidden="true" /></span>
       <div className="relative"><p className="text-sm font-semibold text-ink">{t("还没有历史记录")}</p><p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-ink-muted">{t("完成一次翻译会话后，会话摘要与逐行字幕会显示在这里。")}</p></div>
+      {onOpenLive ? <Button size="sm" className="relative" onClick={onOpenLive}><Mic2 aria-hidden="true" />{t("开始翻译会话")}</Button> : null}
     </div>
   );
 }
@@ -114,26 +182,20 @@ function matchSnippet(match: SubtitleSegment, query: string): string {
   const translated = match.translated?.trim();
   return translated && needle.length > 0 && translated.toLowerCase().includes(needle) ? translated : match.original;
 }
-function SegmentedFilter<T extends string | boolean>({ label, value, options, onChange, stretch = false, className }: { label: string; value: T; options: [T, string][]; onChange: (value: T) => void; stretch?: boolean; className?: string }) {
-  return (
-    <div role="group" aria-label={label} className={cn("segmented", className)}>
-      {options.map(([optionValue, text]) => <button key={String(optionValue)} type="button" aria-pressed={value === optionValue} onClick={() => onChange(optionValue)} className={cn("segmented-item", stretch && "flex-1 justify-center")}>{text}</button>)}
-    </div>
-  );
-}
-function SessionListItem({ session, selected, active, searching, matchCount, snippet, favoritePending, selectable = false, checked = false, onSelect, onRequestDelete, onToggleFavorite }: {
+function SessionListItem({ session, selected, active, searching, matchCount, snippet, selectable = false, checked = false, onSelect, onRequestDelete }: {
   session: SessionSummary; selected: boolean; active: boolean; searching: boolean; matchCount: number; snippet: string | null;
-  favoritePending: boolean; selectable?: boolean; checked?: boolean; onSelect: (sessionId: number) => void; onRequestDelete: (session: SessionSummary) => void; onToggleFavorite: (session: SessionSummary) => void;
+  selectable?: boolean; checked?: boolean; onSelect: (sessionId: number) => void; onRequestDelete: (session: SessionSummary) => void;
 }) {
   const { t, locale } = useI18n();
   const dateLabel = formatDateTime(session.startedAt, locale);
   const title = session.title?.trim() || null;
   const preview = session.preview?.trim();
-  const favorited = session.favorite;
   return (
     <li className="group relative">
-      {selectable ? <span aria-hidden="true" className={cn("pointer-events-none absolute left-3 top-1/2 z-10 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded border text-[10px]", checked ? "border-primary bg-primary text-[var(--canvas)]" : "border-line-strong bg-[var(--surface-2)]")}>{checked ? "✓" : null}</span> : null}
-      <button type="button" onClick={() => onSelect(session.id)} aria-pressed={selectable ? checked : undefined} aria-current={!selectable && selected ? "true" : undefined} className={cn("flex w-full flex-col gap-1.5 rounded-xl border py-2.5 pr-[68px] text-left outline-none transition-[background-color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60", selectable ? "pl-8" : "pl-3", selectable && checked ? "border-primary/40 bg-accent-soft" : selected ? "border-primary/25 bg-accent-soft shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]" : "border-transparent hover:bg-[var(--surface-2)]")}>
+      {selectable ? (
+        <input type="checkbox" checked={checked} onChange={() => onSelect(session.id)} aria-label={t("选择会话 {title}", { title: title ?? dateLabel })} className="absolute left-3 top-1/2 z-10 h-3.5 w-3.5 -translate-y-1/2 accent-[var(--primary)]" />
+      ) : null}
+      <button type="button" onClick={() => onSelect(session.id)} aria-current={!selectable && selected ? "true" : undefined} className={cn("flex w-full flex-col gap-1.5 rounded-xl border py-2.5 pr-11 text-left outline-none transition-[background-color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/60", selectable ? "pl-9" : "pl-3", selectable ? (checked ? "border-primary/40 bg-accent-soft" : "border-transparent hover:bg-[var(--surface-2)]") : selected ? "border-primary/25 bg-accent-soft shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]" : "border-transparent hover:bg-[var(--surface-2)]")}>
         <span className="flex items-start justify-between gap-2">
           <span className={cn("min-w-0 truncate text-[12.5px] font-medium leading-5", selected ? "text-ink" : "text-ink/90")}>{title ?? dateLabel}</span>
           <span className="flex shrink-0 items-center gap-1.5">
@@ -147,9 +209,6 @@ function SessionListItem({ session, selected, active, searching, matchCount, sni
         {session.tags.length > 0 ? <span className="flex flex-wrap gap-1">{session.tags.map((tag) => <span key={tag} className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] leading-4 text-ink-faint">#{tag}</span>)}</span> : null}
       </button>
       <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
-        <Hint content={favorited ? t("取消收藏") : t("收藏会话")}>
-          <Button variant="ghost" size="icon-sm" aria-label={favorited ? t("取消收藏会话") : t("收藏会话")} aria-pressed={favorited} disabled={favoritePending} onClick={(event) => { event.stopPropagation(); onToggleFavorite(session); }} className={cn("shrink-0 hover:bg-[var(--surface-2)]", favorited ? "text-warning-text hover:text-warning-text" : cn("text-ink-faint hover:text-ink", HOVER_REVEAL))}><Star aria-hidden="true" fill={favorited ? "currentColor" : "none"} /></Button>
-        </Hint>
         <Hint content={active ? t(ACTIVE_MSG) : t("删除会话")}>
           <span tabIndex={active ? 0 : -1} aria-label={active ? t(ACTIVE_MSG) : undefined} className={cn("rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70", !active && HOVER_REVEAL)}>
             <Button variant="ghost" size="icon-sm" aria-label={t("删除会话 {date}", { date: dateLabel })} disabled={active} onClick={() => onRequestDelete(session)} className={DANGER_ICON}><Trash2 aria-hidden="true" /></Button>
@@ -159,73 +218,91 @@ function SessionListItem({ session, selected, active, searching, matchCount, sni
     </li>
   );
 }
-function SessionList({ history, resultsById, search, onSearchChange, favoritesOnly, onFavoritesOnlyChange, activeSessionId, sessionRunning, onRequestDelete, onToggleFavorite, onRequestClear, onRequestExportLibrary, tags, filterValue, onFilterChange, mergeMode, mergeSelected, onToggleMergeMode, onToggleMergeSelect, onRequestMerge, onRequestExportSelected, onRequestTagSelected, onRequestDeleteSelected, onRequestImport, importing }: {
+function SessionList({ history, resultsById, search, onSearchChange, favoritesOnly, onFavoritesOnlyChange, activeSessionId, sessionRunning, onRequestDelete, onRequestClear, tags, tagsLoading, tagsError, onRetryTags, filterValue, onFilterChange, onClearSearch, onClearFilters, selectMode, selectedSessionIds, onToggleSelectMode, onToggleSelectSession, onRequestMerge, onRequestExportSelected, onRequestTagSelected, onRequestDeleteSelected, onRequestImport, importing }: {
   history: UseHistoryResult; resultsById: Map<number, SessionSearchResult>; search: string; onSearchChange: (value: string) => void;
   favoritesOnly: boolean; onFavoritesOnlyChange: (favoritesOnly: boolean) => void; activeSessionId: number | null; sessionRunning: boolean;
-  onRequestDelete: (session: SessionSummary) => void; onToggleFavorite: (session: SessionSummary) => void; onRequestClear: () => void; onRequestExportLibrary: () => void;
-  tags: string[]; filterValue: typeof EMPTY_FILTER; onFilterChange: (value: typeof EMPTY_FILTER) => void;
-  mergeMode: boolean; mergeSelected: ReadonlySet<number>; onToggleMergeMode: (next: boolean) => void; onToggleMergeSelect: (sessionId: number) => void; onRequestMerge: () => void;
-  onRequestExportSelected: () => void; onRequestTagSelected: () => void; onRequestDeleteSelected: () => void;
+  onRequestDelete: (session: SessionSummary) => void; onRequestClear: () => void;
+  tags: string[]; tagsLoading: boolean; tagsError: unknown; onRetryTags: () => void;
+  filterValue: HistoryFilterValue; onFilterChange: (value: HistoryFilterValue) => void; onClearSearch: () => void; onClearFilters: () => void;
+  selectMode: boolean; selectedSessionIds: ReadonlySet<number>; onToggleSelectMode: (next: boolean) => void; onToggleSelectSession: (sessionId: number) => void;
+  onRequestMerge: () => void; onRequestExportSelected: () => void; onRequestTagSelected: () => void; onRequestDeleteSelected: () => void;
   onRequestImport: () => void; importing: boolean;
 }) {
   const { t } = useI18n();
-  const { sessions, searching, selectedId, favoritePendingId, isLoadingSearch, isFetchingSearch, searchError, retrySearch, selectSession, totalSessions } = history;
+  const [filterOpen, setFilterOpen] = useState(false);
+  const { sessions, searching, selectedId, isLoadingSearch, isFetchingSearch, searchError, retrySearch, selectSession, totalSessions } = history;
   const clearDisabled = sessionRunning || history.isClearing || history.deletingId !== null;
   const groups = searching ? [] : groupSessionsByDay(sessions);
+  const filterActive = isFilterActive(filterValue);
+  const activeFilterCount = countActiveFilters(filterValue);
+  const hasActiveQuery = searching || search.trim() !== "" || favoritesOnly || filterActive;
   const renderItem = (session: SessionSummary) => {
     const result = resultsById.get(session.id);
     const firstMatch = result?.matches[0];
-    return <SessionListItem key={session.id} session={session} selected={session.id === selectedId} active={session.id === activeSessionId} searching={searching} matchCount={result?.matchCount ?? 0} snippet={firstMatch ? matchSnippet(firstMatch, search) : null} favoritePending={favoritePendingId === session.id} selectable={mergeMode} checked={mergeSelected.has(session.id)} onSelect={mergeMode ? onToggleMergeSelect : selectSession} onRequestDelete={onRequestDelete} onToggleFavorite={onToggleFavorite} />;
+    return <SessionListItem key={session.id} session={session} selected={session.id === selectedId} active={session.id === activeSessionId} searching={searching} matchCount={result?.matchCount ?? 0} snippet={firstMatch ? matchSnippet(firstMatch, search) : null} selectable={selectMode} checked={selectedSessionIds.has(session.id)} onSelect={selectMode ? onToggleSelectSession : selectSession} onRequestDelete={onRequestDelete} />;
   };
-  const emptyText = searching ? (favoritesOnly ? t("没有匹配的收藏会话") : t("没有匹配的会话")) : favoritesOnly ? t("还没有收藏的会话") : t("暂无会话");
   return (
     <div className="flex min-h-0 min-w-0 flex-col">
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 px-4">
-        <div className="flex min-w-0 items-center gap-2"><h2 className="truncate text-[13px] font-semibold text-ink">{t("会话列表")}</h2><span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-ink-faint">{t("{count} 条", { count: sessions.length })}</span></div>
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 px-4 py-2">
+        <div className="flex min-w-0 items-center gap-2"><h2 className="truncate text-[13px] font-semibold text-ink">{t("会话列表")}</h2><span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-ink-faint">{t("{count} 条", { count: totalSessions })}</span></div>
         <div className="flex shrink-0 items-center gap-0.5">
           <Hint content={t("导入字幕文件")}>
             <Button variant="ghost" size="icon-sm" aria-label={t("导入字幕文件")} onClick={onRequestImport} disabled={importing} aria-busy={importing}>{importing ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Upload aria-hidden="true" />}</Button>
           </Hint>
-          <Hint content={mergeMode ? t("退出合并选择") : t("合并会话")}>
-            <Button variant="ghost" size="icon-sm" aria-label={mergeMode ? t("退出合并选择") : t("合并会话")} aria-pressed={mergeMode} onClick={() => onToggleMergeMode(!mergeMode)} disabled={totalSessions < 1} className={cn(mergeMode && "bg-accent-soft text-primary")}><Users aria-hidden="true" /></Button>
+          <Hint content={selectMode ? t("退出多选") : t("多选会话")}>
+            <Button variant="ghost" size="sm" aria-label={selectMode ? t("退出多选") : t("多选会话")} aria-pressed={selectMode} onClick={() => onToggleSelectMode(!selectMode)} disabled={totalSessions < 1} className={cn("h-7 px-2 text-[11px]", selectMode && "bg-accent-soft text-primary")}><Users aria-hidden="true" />{t("多选")}</Button>
           </Hint>
-          <Hint content={t("导出整库")}>
-            <Button variant="ghost" size="icon-sm" aria-label={t("导出整库")} onClick={onRequestExportLibrary} disabled={history.isExportingLibrary || totalSessions === 0}><Download aria-hidden="true" /></Button>
+          <Hint content={t("筛选")}>
+            <Button variant="ghost" size="sm" aria-label={t("筛选")} aria-expanded={filterOpen} aria-controls="history-filter-panel" onClick={() => setFilterOpen((value) => !value)} className={cn("h-7 px-2 text-[11px]", (filterOpen || filterActive) && "bg-accent-soft text-primary")}>
+              <ListFilter aria-hidden="true" /><span>{t("筛选")}</span>{activeFilterCount > 0 ? <Badge variant="outline" className="h-4 px-1 text-[10px]" aria-hidden="true">{activeFilterCount}</Badge> : null}
+            </Button>
           </Hint>
           {totalSessions > 0 ? (
             <Hint content={sessionRunning ? t(CLEAR_TOOLTIP) : t("清空全部历史会话")}>
               <span tabIndex={sessionRunning ? 0 : -1} aria-label={sessionRunning ? t(CLEAR_TOOLTIP) : undefined} className="shrink-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70">
-                <Button variant="ghost" size="sm" className="text-ink-muted hover:bg-destructive/10 hover:text-destructive-text" onClick={onRequestClear} disabled={clearDisabled}>{history.isClearing ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Trash2 aria-hidden="true" />}{t("清空历史")}</Button>
+                <Button variant="ghost" size="sm" className="h-7 px-2 text-[11px] text-ink-muted hover:bg-destructive/10 hover:text-destructive-text" onClick={onRequestClear} disabled={clearDisabled}>{history.isClearing ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Trash2 aria-hidden="true" />}{t("清空历史")}</Button>
               </span>
             </Hint>
           ) : null}
         </div>
       </header>
-      <div className="shrink-0 px-3 pb-3">
+      {filterOpen ? <HistoryFilterPanel value={filterValue} onChange={onFilterChange} tags={tags} tagsLoading={tagsLoading} tagsError={tagsError} onRetryTags={onRetryTags} /> : null}
+      <div className="shrink-0 px-3 pb-3 pt-1">
         <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" aria-hidden="true" />
-          <input type="search" value={search} onChange={(event) => onSearchChange(event.target.value)} aria-label={t("搜索会话")} placeholder={t("搜索标题、字幕、日期或语言…")} className="h-8 w-full rounded-lg border border-line bg-[var(--surface-2)] pl-8 pr-8 text-xs text-ink outline-none transition-[border-color,box-shadow] placeholder:text-ink-faint focus:border-primary/60 focus:ring-[3px] focus:ring-primary/15" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 z-10 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" aria-hidden="true" />
+          <Input type="search" value={search} onChange={(event) => onSearchChange(event.target.value)} aria-label={t("搜索会话")} placeholder={t("搜索标题、字幕、日期或语言…")} className="h-8 pl-8 pr-8 text-xs" />
           {searching && isFetchingSearch && !isLoadingSearch ? <LoaderCircle className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-ink-faint" aria-hidden="true" /> : null}
         </div>
       </div>
-      <div className="shrink-0 px-3 pb-3"><SegmentedFilter label={t("会话筛选")} value={favoritesOnly} stretch className="flex w-full" options={[[false, t("全部")], [true, t("已收藏")]]} onChange={onFavoritesOnlyChange} /></div>
-      <HistoryFilterBar value={filterValue} onChange={onFilterChange} tags={tags} />
-      {mergeMode ? (
-        <div className="flex shrink-0 flex-col gap-2 px-3 pb-3">
-          <span className="text-[11px] text-ink-muted">{t("已选 {count} 个会话", { count: mergeSelected.size })}</span>
+      <div className="shrink-0 px-3 pb-3">
+        <SegmentedField label={t("会话筛选")} value={favoritesOnly ? "favorites" : "all"} options={[{ value: "all", label: t("全部") }, { value: "favorites", label: t("已收藏") }]} onChange={(value) => onFavoritesOnlyChange(value === "favorites")} />
+      </div>
+      {selectMode ? (
+        <div data-testid="session-select-bar" className="flex shrink-0 flex-col gap-2 px-3 pb-3">
+          <span className="text-[11px] text-ink-muted">{t("已选 {count} 个会话", { count: selectedSessionIds.size })}</span>
           <div className="flex flex-wrap items-center gap-1.5">
-            <Button variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={() => onToggleMergeMode(false)}>{t("取消")}</Button>
-            <Button variant="outline" size="sm" className="h-7 px-2 text-[11px]" disabled={mergeSelected.size < 1} onClick={onRequestTagSelected}>{t("设置标签")}</Button>
-            <Button variant="outline" size="sm" className="h-7 px-2 text-[11px]" disabled={mergeSelected.size < 1} onClick={onRequestExportSelected}>{t("导出所选")}</Button>
-            <Button variant="outline" size="sm" className="h-7 px-2 text-[11px] text-destructive-text hover:bg-destructive/10 hover:text-destructive-text" disabled={mergeSelected.size < 1} onClick={onRequestDeleteSelected}>{t("删除所选")}</Button>
-            <Button size="sm" className="h-7 px-2 text-[11px]" disabled={mergeSelected.size < 2} onClick={onRequestMerge}>{t("合并所选 ({count})", { count: mergeSelected.size })}</Button>
+            <Button variant="outline" size="sm" className="h-7 px-2 text-[11px]" disabled={selectedSessionIds.size < 1} onClick={onRequestTagSelected}>{t("设置标签")}</Button>
+            <Button variant="outline" size="sm" className="h-7 px-2 text-[11px]" disabled={selectedSessionIds.size < 1} onClick={onRequestExportSelected}>{t("导出")}</Button>
+            <Button size="sm" className="h-7 px-2 text-[11px]" disabled={selectedSessionIds.size < 2} onClick={onRequestMerge}>{t("合并所选 ({count})", { count: selectedSessionIds.size })}</Button>
+            <Button variant="outline" size="sm" className="h-7 px-2 text-[11px] text-destructive-text hover:bg-destructive/10 hover:text-destructive-text" disabled={selectedSessionIds.size < 1} onClick={onRequestDeleteSelected}>{t("删除")}</Button>
+            <Button variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={() => onToggleSelectMode(false)}>{t("取消")}</Button>
           </div>
         </div>
       ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {searching && searchError ? <InlineError label={t("搜索会话失败")} error={searchError} pending={isFetchingSearch} onRetry={retrySearch} />
           : searching && isLoadingSearch ? <div role="status" className="flex items-center justify-center gap-2 py-8 text-xs text-ink-muted"><LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />{t("正在搜索…")}</div>
-            : sessions.length === 0 ? <p className="px-3 py-8 text-center text-xs text-ink-muted">{emptyText}</p>
+            : sessions.length === 0 ? (
+              hasActiveQuery ? (
+                <div className="flex flex-col items-center gap-3 px-4 py-8 text-center">
+                  <p className="text-xs text-ink-muted">{t("没有符合条件的会话")}</p>
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    {search.trim() !== "" ? <Button variant="outline" size="sm" className="h-7 px-2 text-[11px]" onClick={onClearSearch}>{t("清除搜索")}</Button> : null}
+                    {favoritesOnly || filterActive ? <Button variant="outline" size="sm" className="h-7 px-2 text-[11px]" onClick={onClearFilters}>{t("清除筛选")}</Button> : null}
+                  </div>
+                </div>
+              ) : <p className="px-3 py-8 text-center text-xs text-ink-muted">{t("暂无会话")}</p>
+            )
               : (
                 <ul aria-label={t("历史会话")} className="flex flex-col gap-1">
                   {searching ? sessions.map(renderItem) : groups.flatMap((group) => [
@@ -315,84 +392,58 @@ function ActionDialog({ open, onClose, title, description, pending, error, confi
     </Dialog>
   );
 }
-function SessionMoreMenu({ showSummary, onToggleSummary, onOpenGlossary, onOpenVoiceprints, onOpenSpeakers, onOpenReplace, glossaryDisabled, speakersDisabled }: {
-  showSummary: boolean; onToggleSummary: () => void; onOpenGlossary: () => void; onOpenVoiceprints: () => void; onOpenSpeakers: () => void; onOpenReplace: () => void;
-  glossaryDisabled: boolean; speakersDisabled: boolean;
-}) {
-  const { t } = useI18n();
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const handlePointer = (event: MouseEvent) => {
-      if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const handleKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", handlePointer);
-    document.addEventListener("keydown", handleKey);
-    return () => {
-      document.removeEventListener("mousedown", handlePointer);
-      document.removeEventListener("keydown", handleKey);
-    };
-  }, [open]);
-  const run = (action: () => void) => () => { setOpen(false); action(); };
-  return (
-    <div ref={containerRef} className="relative">
-      <Button variant="outline" size="sm" aria-expanded={open} aria-haspopup="true" onClick={() => setOpen((value) => !value)}><MoreHorizontal aria-hidden="true" />{t("更多")}</Button>
-      {open ? (
-        <div className="absolute left-0 top-full z-30 mt-1 flex min-w-[168px] flex-col gap-0.5 rounded-xl border border-line bg-[var(--surface-2)] p-1 shadow-panel">
-          <Button variant="ghost" size="sm" className="justify-start" aria-pressed={showSummary} onClick={run(onToggleSummary)}><Sparkles aria-hidden="true" />{t("摘要")}</Button>
-          <Button variant="ghost" size="sm" className="justify-start" disabled={glossaryDisabled} onClick={run(onOpenGlossary)}><BookPlus aria-hidden="true" />{t("术语候选")}</Button>
-          <Button variant="ghost" size="sm" className="justify-start" onClick={run(onOpenVoiceprints)}><Mic2 aria-hidden="true" />{t("声纹库")}</Button>
-          <Button variant="ghost" size="sm" className="justify-start" disabled={speakersDisabled} onClick={run(onOpenSpeakers)}><Users aria-hidden="true" />{t("重命名说话人")}</Button>
-          <Button variant="ghost" size="sm" className="justify-start" onClick={run(onOpenReplace)}><Search aria-hidden="true" />{t("查找替换")}</Button>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-function SegmentRow({ segment, showLang, highlighted, onRetry, retrying, deleteDisabled, active, selectable, selected, onToggleSelect, onDelete, onEdit, onAddGlossary, onAddBookmark, onSplit }: {
+function SegmentRow({ segment, showLang, highlighted, onRetry, retrying, deleteDisabled, active, selectable, selected, onToggleSelect, onDelete, onEdit, onAddGlossary, onAddBookmark, onSplit, seekable, current, onSeek, measureRef, style, dataIndex }: {
   segment: SubtitleSegment; showLang: boolean; highlighted: boolean; onRetry?: () => void; retrying: boolean; deleteDisabled: boolean; active: boolean;
   selectable: boolean; selected: boolean; onToggleSelect: () => void;
   onDelete: () => void; onEdit: () => void; onAddGlossary: () => void; onAddBookmark: () => void; onSplit: () => void;
+  seekable: boolean; current: boolean; onSeek: () => void;
+  measureRef: (element: HTMLLIElement | null) => void; style: CSSProperties; dataIndex: number;
 }) {
   const { t } = useI18n();
   const canGlossary = segment.translated !== null && segment.translated.trim().length > 0 && segment.original.trim().length > 0;
+  const items: MenuItemDef[] = [
+    { key: "edit", label: t("编辑字幕"), icon: <Pencil aria-hidden="true" />, onSelect: onEdit },
+    { key: "glossary", label: t("加入术语表"), icon: <BookPlus aria-hidden="true" />, disabled: !canGlossary, title: canGlossary ? undefined : t("该段没有可用译文"), onSelect: onAddGlossary },
+    { key: "bookmark", label: t("添加书签"), icon: <BookmarkPlus aria-hidden="true" />, onSelect: onAddBookmark },
+    { key: "split", label: t("从此处拆分会话"), icon: <Scissors aria-hidden="true" />, disabled: deleteDisabled, title: deleteDisabled && active ? t(ACTIVE_MSG) : undefined, onSelect: onSplit },
+    { key: "delete", label: t("删除字幕"), icon: <Trash2 aria-hidden="true" />, disabled: deleteDisabled, danger: true, title: deleteDisabled && active ? t(ACTIVE_MSG) : undefined, onSelect: onDelete },
+  ];
   return (
-    <div className="group relative">
+    <li
+      ref={measureRef}
+      data-index={dataIndex}
+      style={style}
+      tabIndex={seekable ? 0 : undefined}
+      role={seekable ? "button" : undefined}
+      aria-label={seekable ? t("播放该字幕 {time}", { time: formatClock(segment.tsMs) }) : undefined}
+      aria-current={current ? "true" : undefined}
+      onClick={seekable ? (event) => {
+        const target = event.target as HTMLElement | null;
+        if (target?.closest("button, a, input, audio, select, textarea")) return;
+        onSeek();
+      } : undefined}
+      onKeyDown={seekable ? (event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onSeek();
+        }
+      } : undefined}
+      className={cn("group absolute left-0 top-0 flex w-full items-start outline-none", seekable && "cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/60", current && "bg-accent-soft/50")}
+    >
       {selectable ? (
-        <label className="absolute left-0.5 top-4 z-10 flex h-4 w-4 cursor-pointer items-center justify-center" onClick={(event) => event.stopPropagation()}>
-          <input type="checkbox" checked={selected} onChange={onToggleSelect} aria-label={t("选择字幕 {time}", { time: formatClock(segment.tsMs) })} className="h-3.5 w-3.5 accent-[var(--primary)]" />
-        </label>
+        <span className="flex shrink-0 items-center pl-3 pt-5">
+          <input type="checkbox" checked={selected} onChange={onToggleSelect} onClick={(event) => event.stopPropagation()} aria-label={t("选择字幕 {time}", { time: formatClock(segment.tsMs) })} className="h-3.5 w-3.5 accent-[var(--primary)]" />
+        </span>
       ) : null}
-      <TranscriptItem segment={segment} showLang={showLang} highlight={highlighted} retrying={retrying} onRetry={onRetry} onCopy={() => void copyToClipboard(formatSegmentForCopy(segment), t)} />
-      <div className={cn("absolute bottom-3 right-3 flex items-center gap-0.5", HOVER_REVEAL)}>
-        <Hint content={t("编辑字幕")}>
-          <Button variant="ghost" size="icon-sm" aria-label={t("编辑字幕")} onClick={onEdit} className="text-ink-faint hover:text-ink"><Pencil aria-hidden="true" /></Button>
-        </Hint>
-        <Hint content={canGlossary ? t("加入术语表") : t("该段没有可用译文")}>
-          <Button variant="ghost" size="icon-sm" aria-label={t("加入术语表")} disabled={!canGlossary} onClick={onAddGlossary} className="text-ink-faint hover:text-ink disabled:text-ink-faint/40"><BookPlus aria-hidden="true" /></Button>
-        </Hint>
-        <Hint content={t("添加书签")}>
-          <Button variant="ghost" size="icon-sm" aria-label={t("添加书签")} disabled={deleteDisabled} onClick={onAddBookmark} className="text-ink-faint hover:text-ink disabled:text-ink-faint/40"><BookmarkPlus aria-hidden="true" /></Button>
-        </Hint>
-        <Hint content={active ? t(ACTIVE_MSG) : t("从此处拆分会话")}>
-          <span tabIndex={deleteDisabled ? 0 : -1} aria-label={active ? t(ACTIVE_MSG) : undefined} className="rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70">
-            <Button variant="ghost" size="icon-sm" aria-label={t("从此处拆分会话")} disabled={deleteDisabled} onClick={onSplit} className="text-ink-faint hover:text-ink disabled:text-ink-faint/40"><Scissors aria-hidden="true" /></Button>
-          </span>
-        </Hint>
-        <Hint content={active ? t(ACTIVE_MSG) : t("删除字幕")}>
-          <span tabIndex={deleteDisabled ? 0 : -1} aria-label={active ? t(ACTIVE_MSG) : undefined} className="rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/70">
-            <Button variant="ghost" size="icon-sm" aria-label={t("删除字幕")} disabled={deleteDisabled} onClick={onDelete} className={DANGER_ICON}><Trash2 aria-hidden="true" /></Button>
-          </span>
-        </Hint>
+      <div className="relative min-w-0 flex-1 pr-10">
+        <TranscriptItem segment={segment} showLang={showLang} highlight={highlighted} retrying={retrying} onRetry={onRetry} onCopy={() => void copyToClipboard(formatSegmentForCopy(segment), t)} />
+        <DropdownMenu label={t("字幕操作")} triggerContent={<MoreHorizontal aria-hidden="true" />} triggerAriaLabel={t("更多字幕操作")} triggerVariant="ghost" triggerSize="icon-sm" triggerClassName={cn("absolute right-2 top-3 text-ink-faint hover:text-ink", HOVER_REVEAL)} align="right" items={items} />
       </div>
-    </div>
+    </li>
   );
 }
-export function HistoryPage() {
+export function HistoryPage({ onOpenLive }: { onOpenLive?: () => void } = {}) {
   const { t, locale } = useI18n();
   const { state: pipelineState } = usePipeline();
   const sessionRunning = pipelineState.running;
@@ -401,8 +452,8 @@ export function HistoryPage() {
   const appendGlossary = useAppendGlossary();
   const [search, setSearch] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
-  const [filterValue, setFilterValue] = useState(EMPTY_FILTER);
-  const filterActive = filterValue.tag !== "" || filterValue.from !== "" || filterValue.to !== "" || filterValue.language !== "" || filterValue.speaker.trim() !== "";
+  const [filterValue, setFilterValue] = useState<HistoryFilterValue>(EMPTY_FILTER);
+  const filterActive = isFilterActive(filterValue);
   const historyFilter: HistoryFilter | undefined = filterActive
     ? { tags: filterValue.tag ? [filterValue.tag] : [], from: filterValue.from || null, to: filterValue.to || null, language: filterValue.language || null, speaker: filterValue.speaker.trim() || null }
     : undefined;
@@ -418,10 +469,11 @@ export function HistoryPage() {
   const [showSpeakers, setShowSpeakers] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
   const [showReplace, setShowReplace] = useState(false);
-  const [mergeMode, setMergeMode] = useState(false);
-  const [mergeSelected, setMergeSelected] = useState<ReadonlySet<number>>(() => new Set());
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedSessionIds, setSelectedSessionIds] = useState<ReadonlySet<number>>(() => new Set());
   const [segmentSelectMode, setSegmentSelectMode] = useState(false);
   const [segmentSelected, setSegmentSelected] = useState<ReadonlySet<number>>(() => new Set());
+  const [seekedSegmentId, setSeekedSegmentId] = useState<number | null>(null);
   const [actionPending, setActionPending] = useState(false);
   const [batchPending, setBatchPending] = useState(false);
   const [audioExportPending, setAudioExportPending] = useState(false);
@@ -433,9 +485,9 @@ export function HistoryPage() {
     searching, totalSessions, searchResults, isLoadingSessions, isFetchingSessions, sessionsError, retrySessions,
     selectedId, selectedSession, segments, isLoadingSegments, isFetchingSegments, segmentsError, retrySegments, hasMore, isLoadingMore, loadMore,
     deletingId, isClearing, exportingId, removeSession, clearAll, exportSession, exportLibrary, isExportingLibrary, renameSession, retryingIds, retrySegment,
-    favoritePendingId, toggleFavorite, deletingSegmentId, deleteSegment, deleteSegments, retranslatingId, retranslateSession, retranslateSegments, cancelRetranslate, updateSegment, audioPath,
+    favoritePendingId, toggleFavorite, deletingSegmentId, deleteSegment, deleteSegments, retranslatingId, retranslateSession, retranslateSegments, cancelRetranslate, updateSegment,
+    audioPath, isLoadingAudioPath, audioPathError, retryAudioPath,
   } = history;
-  const speakers = [...new Set(segments.map((segment) => segment.speaker).filter((speaker): speaker is string => Boolean(speaker)))];
   const resultsById = new Map(searchResults.map((result) => [result.session.id, result]));
   const matchedSegments = searching && selectedId !== null ? (resultsById.get(selectedId)?.matches ?? EMPTY_MATCHES) : EMPTY_MATCHES;
   const matchedIds = new Set(matchedSegments.map((segment) => segment.id));
@@ -459,6 +511,27 @@ export function HistoryPage() {
   }, [selectedId, segmentFilter, rowVirtualizer]);
   useEffect(() => {
     setSegmentSelected(new Set());
+  }, [selectedId, segmentFilter]);
+  useEffect(() => {
+    setSelectedSessionIds(new Set());
+  }, [search, favoritesOnly, filterValue]);
+  const visibleSessionKey = history.sessions.map((session) => session.id).join(",");
+  useEffect(() => {
+    if (!selectMode) return;
+    const visible = new Set(visibleSessionKey === "" ? [] : visibleSessionKey.split(",").map(Number));
+    setSelectedSessionIds((previous) => {
+      if (previous.size === 0) return previous;
+      const next = new Set<number>();
+      let changed = false;
+      for (const id of previous) {
+        if (visible.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : previous;
+    });
+  }, [selectMode, visibleSessionKey]);
+  useEffect(() => {
+    setSeekedSegmentId(null);
   }, [selectedId]);
   useEffect(() => {
     if (firstMatchId === null || isLoadingSegments) return;
@@ -472,11 +545,13 @@ export function HistoryPage() {
   const requestSessionDelete = (session: SessionSummary) => { if (!reject(session.id === activeSessionId, ACTIVE_MSG)) setDialog({ kind: "session", session }); };
   const requestClear = () => { if (!reject(sessionRunning, CLEAR_MSG)) setDialog({ kind: "clear" }); };
   const requestSegmentDelete = (segment: SubtitleSegment) => { if (!reject(segment.sessionId === activeSessionId, ACTIVE_MSG)) setDialog({ kind: "segment", segment, error: null }); };
-  const requestExport = () => { if (selectedSession) setDialog({ kind: "export", sessionId: selectedSession.id, config: { ...DEFAULT_EXPORT_CONFIG } }); };
-  const requestExportLibrary = () => setDialog({ kind: "library", config: { ...DEFAULT_EXPORT_CONFIG } });
-  const requestExportSelected = () => { if (mergeSelected.size >= 1) setDialog({ kind: "exportSessions", sessionIds: [...mergeSelected], config: { ...DEFAULT_EXPORT_CONFIG } }); };
-  const requestTagSelected = () => { if (mergeSelected.size >= 1) setDialog({ kind: "tagSessions", sessionIds: [...mergeSelected] }); };
-  const requestDeleteSelected = () => { if (mergeSelected.size >= 1) setDialog({ kind: "deleteSessions", sessionIds: [...mergeSelected] }); };
+  const requestExport = () => {
+    if (!selectedSession) return;
+    setDialog({ kind: "export", scope: selectMode && selectedSessionIds.size > 0 ? "selected" : "session", config: { ...DEFAULT_EXPORT_CONFIG } });
+  };
+  const requestExportSelected = () => { if (selectedSessionIds.size >= 1) setDialog({ kind: "export", scope: "selected", config: { ...DEFAULT_EXPORT_CONFIG } }); };
+  const requestTagSelected = () => { if (selectedSessionIds.size >= 1) setDialog({ kind: "tagSessions", sessionIds: [...selectedSessionIds] }); };
+  const requestDeleteSelected = () => { if (selectedSessionIds.size >= 1) setDialog({ kind: "deleteSessions", sessionIds: [...selectedSessionIds] }); };
   const handleExportAudio = async () => {
     if (!selectedSession || audioExportPending) return;
     setAudioExportPending(true);
@@ -521,8 +596,8 @@ export function HistoryPage() {
     try {
       const count = await historyApi.deleteSessions(sessionIds);
       toast.success(t("已删除 {count} 个会话", { count }));
-      setMergeMode(false);
-      setMergeSelected(new Set());
+      setSelectMode(false);
+      setSelectedSessionIds(new Set());
       for (const id of sessionIds) {
         queryClient.removeQueries({ queryKey: ["session-segments", id] });
         queryClient.removeQueries({ queryKey: ["session-audio", id] });
@@ -548,6 +623,10 @@ export function HistoryPage() {
       else next.add(segmentId);
       return next;
     });
+  };
+  const exitSegmentSelectMode = () => {
+    setSegmentSelectMode(false);
+    setSegmentSelected(new Set());
   };
   const requestDeleteSelectedSegments = () => {
     if (selectedId === null || segmentSelected.size === 0) return;
@@ -575,8 +654,8 @@ export function HistoryPage() {
     try {
       const mergedId = await historyApi.mergeSessions(sessionIds, title);
       toast.success(t("已合并 {count} 个会话", { count: sessionIds.length }));
-      setMergeMode(false);
-      setMergeSelected(new Set());
+      setSelectMode(false);
+      setSelectedSessionIds(new Set());
       void queryClient.invalidateQueries({ queryKey: ["sessions"] });
       void queryClient.invalidateQueries({ queryKey: ["history-search"] });
       history.selectSession(mergedId);
@@ -623,31 +702,34 @@ export function HistoryPage() {
       toast.error(t("{prefix}：{error}", { prefix: t("添加书签失败"), error: toErrorMessage(error) }));
     }
   };
-  const toggleMergeSelect = (sessionId: number) => {
-    setMergeSelected((previous) => {
+  const toggleSessionSelect = (sessionId: number) => {
+    setSelectedSessionIds((previous) => {
       const next = new Set(previous);
       if (next.has(sessionId)) next.delete(sessionId);
       else next.add(sessionId);
       return next;
     });
   };
-  const toggleMergeMode = (next: boolean) => {
-    setMergeMode(next);
-    if (!next) setMergeSelected(new Set());
+  const toggleSelectMode = (next: boolean) => {
+    setSelectMode(next);
+    if (!next) setSelectedSessionIds(new Set());
   };
   const requestMerge = () => {
-    if (mergeSelected.size >= 2) setDialog({ kind: "merge", sessionIds: [...mergeSelected] });
+    if (selectedSessionIds.size >= 2) setDialog({ kind: "merge", sessionIds: [...selectedSessionIds] });
   };
   const confirmDialog = async () => {
     if (!dialog) return;
     if (dialog.kind === "export") {
-      const startedAt = Date.parse(selectedSession?.startedAt ?? "");
-      const options: historyApi.ExportOptions = { variant: dialog.config.variant };
-      if (dialog.config.startSec.trim() !== "" && Number.isFinite(startedAt)) options.startMs = startedAt + Math.round(Number(dialog.config.startSec) * 1000);
-      if (dialog.config.endSec.trim() !== "" && Number.isFinite(startedAt)) options.endMs = startedAt + Math.round(Number(dialog.config.endSec) * 1000);
-      if ((await exportSession(dialog.sessionId, dialog.config.format, options)) !== "error") setDialog(null);
-    } else if (dialog.kind === "library") {
-      if ((await exportLibrary(dialog.config.format, dialog.config.variant)) !== "error") setDialog(null);
+      if (dialog.scope === "session") {
+        if (!selectedSession) return;
+        const startedAt = Date.parse(selectedSession.startedAt);
+        const options: historyApi.ExportOptions = { variant: dialog.config.variant };
+        if (dialog.config.startSec.trim() !== "" && Number.isFinite(startedAt)) options.startMs = startedAt + Math.round(Number(dialog.config.startSec) * 1000);
+        if (dialog.config.endSec.trim() !== "" && Number.isFinite(startedAt)) options.endMs = startedAt + Math.round(Number(dialog.config.endSec) * 1000);
+        if ((await exportSession(selectedSession.id, dialog.config.format, options)) !== "error") setDialog(null);
+      } else if (dialog.scope === "selected") {
+        if (selectedSessionIds.size >= 1) await handleExportSessions([...selectedSessionIds], dialog.config);
+      } else if ((await exportLibrary(dialog.config.format, dialog.config.variant)) !== "error") setDialog(null);
     } else if (dialog.kind === "clear") {
       if (reject(sessionRunning, CLEAR_MSG) || (await clearAll())) setDialog(null);
     } else if (dialog.kind === "session") {
@@ -659,10 +741,6 @@ export function HistoryPage() {
       await handleSplit(dialog.session, dialog.segment);
     } else if (dialog.kind === "merge") {
       await handleMerge(dialog.sessionIds, null);
-    } else if (dialog.kind === "exportSessions") {
-      await handleExportSessions(dialog.sessionIds, dialog.config);
-    } else if (dialog.kind === "tagSessions") {
-      // 标签输入由 SessionTagsDialog 自己提交。
     } else if (dialog.kind === "deleteSessions") {
       await handleDeleteSessions(dialog.sessionIds);
     } else if (dialog.kind === "deleteSegments") {
@@ -679,12 +757,13 @@ export function HistoryPage() {
         });
         setDialog(null);
       }
-    } else if (reject(dialog.segment.sessionId === activeSessionId, ACTIVE_MSG)) {
-      setDialog(null);
-    } else {
-      const result = await deleteSegment(dialog.segment.sessionId, dialog.segment.id);
-      if (result.ok) setDialog(null);
-      else setDialog({ ...dialog, error: toErrorMessage(result.error) });
+    } else if (dialog.kind === "segment") {
+      if (reject(dialog.segment.sessionId === activeSessionId, ACTIVE_MSG)) setDialog(null);
+      else {
+        const result = await deleteSegment(dialog.segment.sessionId, dialog.segment.id);
+        if (result.ok) setDialog(null);
+        else setDialog({ ...dialog, error: toErrorMessage(result.error) });
+      }
     }
   };
   const seekToTs = (tsMs: number) => {
@@ -697,35 +776,39 @@ export function HistoryPage() {
       void audio.play().catch(() => undefined);
     } catch { /* 音频尚未加载完成时忽略本次跳转 */ }
   };
-  const seekToSegment = (segment: SubtitleSegment) => seekToTs(segment.tsMs);
+  const seekToSegment = (segment: SubtitleSegment) => {
+    setSeekedSegmentId(segment.id);
+    seekToTs(segment.tsMs);
+  };
   const handleCopyAll = async () => { if (segments.length > 0) await copyToClipboard(formatSegmentsForCopy(segments), t); };
-  const handleToggleFavorite = (session: SessionSummary) => void toggleFavorite(session.id, !session.favorite);
   const handleToggleSelectedFavorite = () => { if (selectedSession) void toggleFavorite(selectedSession.id, !selectedSession.favorite); };
-  const exporting = dialog?.kind === "export" && exportingId === dialog.sessionId;
+  const exportingCurrent = selectedSession !== null && exportingId === selectedSession.id;
+  const exportPending = dialog?.kind === "export" ? (dialog.scope === "session" ? exportingCurrent : dialog.scope === "selected" ? batchPending : isExportingLibrary) : false;
   const hasSessions = totalSessions > 0;
+  const hasActiveQuery = searching || search.trim() !== "" || favoritesOnly || filterActive;
   const selectedSessionActive = selectedSession !== null && selectedSession.id === activeSessionId;
   const segmentDeleteDisabled = selectedSessionActive || deletingSegmentId !== null;
   const retranslating = selectedSession !== null && retranslatingId === selectedSession.id;
   const confirmDialogCopy = dialog === null ? null
     : dialog.kind === "retranslate"
-      ? { title: dialog.onlyFailed ? "重试失败段" : "重新翻译全部", description: dialog.onlyFailed ? "将重新翻译该会话中所有失败的字幕段，可能需要一些时间。" : "将重新翻译该会话的全部字幕段，可能需要一些时间。", confirmLabel: "确认重新翻译" }
+      ? { title: dialog.onlyFailed ? "仅重试失败段" : "重新翻译全部", description: dialog.onlyFailed ? "将重新翻译该会话中所有失败的字幕段，可能需要一些时间。" : "将重新翻译该会话的全部字幕段，可能需要一些时间。", confirmLabel: "确认重新翻译" }
       : dialog.kind === "split"
         ? { title: "拆分会话", description: "将从所选字幕段开始，把该字幕段及其后的字幕移动到新会话；原会话保留前面的字幕，录音不会拆分。", confirmLabel: "确认拆分" }
         : dialog.kind === "deleteSessions"
           ? { title: t("删除所选会话"), description: t("将删除所选的 {count} 个会话及其全部字幕记录，此操作不可撤销。", { count: dialog.sessionIds.length }), confirmLabel: "确认删除" }
           : dialog.kind === "deleteSegments"
             ? { title: t("删除所选字幕"), description: t("将删除所选的 {count} 段字幕，此操作不可撤销。", { count: dialog.segmentIds.length }), confirmLabel: "确认删除" }
-            : dialog.kind === "export" || dialog.kind === "library" || dialog.kind === "merge" || dialog.kind === "exportSessions" || dialog.kind === "tagSessions" ? null : CONFIRM_DIALOGS[dialog.kind];
+            : dialog.kind === "export" || dialog.kind === "merge" || dialog.kind === "tagSessions" ? null : CONFIRM_DIALOGS[dialog.kind];
   return (
     <div className="flex h-full min-h-0 flex-col pt-4">
-      {isLoadingSessions ? <HistoryLoading /> : sessionsError && !hasSessions ? (
+      {isLoadingSessions ? <HistoryLoading /> : sessionsError && !hasSessions && !hasActiveQuery ? (
         <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-5"><ErrorPanel title={t("无法加载历史记录")} error={sessionsError} pending={isFetchingSessions} onRetry={() => void retrySessions()} /></div>
-      ) : !hasSessions && !searching ? (
-        <div className="panel mx-6 mb-5 min-h-0 flex-1 overflow-hidden"><EmptyHistory /></div>
+      ) : !hasSessions && !hasActiveQuery ? (
+        <div className="panel mx-6 mb-5 min-h-0 flex-1 overflow-hidden"><EmptyHistory onOpenLive={onOpenLive} /></div>
       ) : (
         <div className="grid min-h-0 flex-1 gap-4 px-6 pb-5 md:grid-cols-[286px_minmax(0,1fr)]">
           <aside className="panel flex min-h-0 flex-col overflow-hidden">
-            <SessionList history={history} resultsById={resultsById} search={search} onSearchChange={setSearch} favoritesOnly={favoritesOnly} onFavoritesOnlyChange={setFavoritesOnly} activeSessionId={activeSessionId} sessionRunning={sessionRunning} onRequestDelete={requestSessionDelete} onToggleFavorite={handleToggleFavorite} onRequestClear={requestClear} onRequestExportLibrary={requestExportLibrary} tags={tagsQuery.data ?? []} filterValue={filterValue} onFilterChange={setFilterValue} mergeMode={mergeMode} mergeSelected={mergeSelected} onToggleMergeMode={toggleMergeMode} onToggleMergeSelect={toggleMergeSelect} onRequestMerge={requestMerge} onRequestExportSelected={requestExportSelected} onRequestTagSelected={requestTagSelected} onRequestDeleteSelected={requestDeleteSelected} onRequestImport={() => importInputRef.current?.click()} importing={importing} />
+            <SessionList history={history} resultsById={resultsById} search={search} onSearchChange={setSearch} favoritesOnly={favoritesOnly} onFavoritesOnlyChange={setFavoritesOnly} activeSessionId={activeSessionId} sessionRunning={sessionRunning} onRequestDelete={requestSessionDelete} onRequestClear={requestClear} tags={tagsQuery.data ?? []} tagsLoading={tagsQuery.isLoading} tagsError={tagsQuery.error} onRetryTags={() => void tagsQuery.refetch()} filterValue={filterValue} onFilterChange={setFilterValue} onClearSearch={() => setSearch("")} onClearFilters={() => { setFavoritesOnly(false); setFilterValue(EMPTY_FILTER); }} selectMode={selectMode} selectedSessionIds={selectedSessionIds} onToggleSelectMode={toggleSelectMode} onToggleSelectSession={toggleSessionSelect} onRequestMerge={requestMerge} onRequestExportSelected={requestExportSelected} onRequestTagSelected={requestTagSelected} onRequestDeleteSelected={requestDeleteSelected} onRequestImport={() => importInputRef.current?.click()} importing={importing} />
             {sessionsError && !searching ? <div className="pb-3"><InlineError label={t("刷新历史记录失败")} error={sessionsError} pending={isFetchingSessions} onRetry={() => void retrySessions()} /></div> : null}
           </aside>
           <section className={PANEL}>
@@ -747,38 +830,69 @@ export function HistoryPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <Button variant="outline" size="sm" aria-label={selectedSession.favorite ? t("取消收藏会话") : t("收藏会话")} aria-pressed={selectedSession.favorite} disabled={favoritePendingId === selectedSession.id} onClick={handleToggleSelectedFavorite} className={cn(selectedSession.favorite && "text-warning-text hover:text-warning-text")}><Star aria-hidden="true" fill={selectedSession.favorite ? "currentColor" : "none"} />{selectedSession.favorite ? t("已收藏") : t("收藏")}</Button>
                       <Button variant="outline" size="sm" onClick={() => void handleCopyAll()} disabled={segments.length === 0}><Copy aria-hidden="true" />{t("复制全部")}</Button>
-                      <Button variant="outline" size="sm" onClick={requestExport} disabled={exporting} aria-busy={exporting}>{exporting ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{t("导出")}</Button>
-                      <Button variant="outline" size="sm" onClick={() => setDialog({ kind: "retranslate", session: selectedSession, onlyFailed: true })} disabled={retranslating || (failedCount === 0 && !hasMore)} aria-busy={retranslating}><RotateCcw aria-hidden="true" />{t("重试失败段")}</Button>
-                      <Button variant="outline" size="sm" onClick={() => setDialog({ kind: "retranslate", session: selectedSession, onlyFailed: false })} disabled={retranslating || segments.length === 0} aria-busy={retranslating}><RefreshCw aria-hidden="true" />{t("重新翻译全部")}</Button>
+                      <Button variant="outline" size="sm" onClick={requestExport} disabled={exportingCurrent} aria-busy={exportingCurrent}>{exportingCurrent ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{t("导出")}</Button>
+                      <DropdownMenu
+                        label={t("重新翻译")}
+                        triggerContent={<>{retranslating ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}{t("重新翻译")}</>}
+                        triggerVariant="outline" triggerSize="sm"
+                        triggerDisabled={retranslating || segments.length === 0}
+                        triggerBusy={retranslating}
+                        items={[
+                          { key: "failed", label: t("仅重试失败段"), icon: <RotateCcw aria-hidden="true" />, disabled: retranslating || failedCount === 0, onSelect: () => setDialog({ kind: "retranslate", session: selectedSession, onlyFailed: true }) },
+                          { key: "all", label: t("重新翻译全部"), icon: <RefreshCw aria-hidden="true" />, disabled: retranslating || segments.length === 0, onSelect: () => setDialog({ kind: "retranslate", session: selectedSession, onlyFailed: false }) },
+                        ]}
+                      />
                       {retranslating ? <Button variant="outline" size="sm" onClick={() => void cancelRetranslate(selectedSession.id)}><X aria-hidden="true" />{t("取消重译")}</Button> : null}
-                      <Button variant="outline" size="sm" aria-pressed={segmentSelectMode} disabled={selectedSessionActive} onClick={() => { if (segmentSelectMode) { setSegmentSelectMode(false); setSegmentSelected(new Set()); } else setSegmentSelectMode(true); }}><CheckSquare aria-hidden="true" />{t("选择字幕")}</Button>
-                      <SessionMoreMenu showSummary={showSummary} onToggleSummary={() => setShowSummary((value) => !value)} onOpenGlossary={() => setShowGlossary(true)} onOpenVoiceprints={() => setShowVoiceprints(true)} onOpenSpeakers={() => setShowSpeakers(true)} onOpenReplace={() => setShowReplace(true)} glossaryDisabled={segments.length === 0} speakersDisabled={speakers.length === 0} />
+                      <Button variant="outline" size="sm" aria-pressed={segmentSelectMode} disabled={selectedSessionActive} onClick={() => { if (segmentSelectMode) exitSegmentSelectMode(); else setSegmentSelectMode(true); }}><CheckSquare aria-hidden="true" />{t("选择字幕")}</Button>
+                      <DropdownMenu
+                        label={t("会话操作")}
+                        triggerContent={<><MoreHorizontal aria-hidden="true" />{t("更多")}</>}
+                        triggerVariant="outline" triggerSize="sm"
+                        items={[
+                          { key: "summary", label: t("摘要"), icon: <Sparkles aria-hidden="true" />, pressed: showSummary, onSelect: () => setShowSummary((value) => !value) },
+                          { key: "glossary", label: t("术语候选"), icon: <BookPlus aria-hidden="true" />, disabled: segments.length === 0, onSelect: () => setShowGlossary(true) },
+                          { key: "voiceprints", label: t("声纹库"), icon: <Mic2 aria-hidden="true" />, onSelect: () => setShowVoiceprints(true) },
+                          { key: "speakers", label: t("重命名说话人"), icon: <Users aria-hidden="true" />, disabled: selectedSession.segmentCount === 0, onSelect: () => setShowSpeakers(true) },
+                          { key: "replace", label: t("查找替换"), icon: <Search aria-hidden="true" />, onSelect: () => setShowReplace(true) },
+                        ]}
+                      />
                     </div>
                   </div>
                   {segmentSelectMode ? (
                     <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-[var(--surface-2)] px-3 py-2">
                       <span className="text-[11px] text-ink-muted">{t("已选 {count} 段", { count: segmentSelected.size })}</span>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Button variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={() => setSegmentSelected(new Set(segments.map((segment) => segment.id)))}>{t("全选已加载")}</Button>
-                        <Button variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={() => { setSegmentSelectMode(false); setSegmentSelected(new Set()); }}>{t("取消")}</Button>
-                        <Button variant="outline" size="sm" className="h-7 px-2 text-[11px]" disabled={segmentSelected.size === 0 || retranslating} onClick={() => void handleRetranslateSelected()}>{t("重译所选")}</Button>
+                        <Button variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={() => setSegmentSelected(new Set(visibleSegments.map((segment) => segment.id)))}>{t("全选已加载")}</Button>
+                        <Button variant="outline" size="sm" className="h-7 px-2 text-[11px]" disabled={segmentSelected.size === 0 || retranslating} aria-busy={retranslating} onClick={() => void handleRetranslateSelected()}>{retranslating ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}{t("重译所选")}</Button>
                         <Button variant="outline" size="sm" className="h-7 px-2 text-[11px] text-destructive-text hover:bg-destructive/10 hover:text-destructive-text" disabled={segmentSelected.size === 0} onClick={requestDeleteSelectedSegments}>{t("删除所选")}</Button>
+                        <Button variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={exitSegmentSelectMode}>{t("取消")}</Button>
                       </div>
                     </div>
                   ) : null}
-                  {showSummary ? <SummaryPanel key={`summary-${selectedSession.id}`} session={selectedSession} /> : null}
-                  {audioPath ? (
+                  {showSummary ? <SummaryPanel key={`summary-${selectedSession.id}`} session={selectedSession} onClose={() => setShowSummary(false)} /> : null}
+                  {isLoadingAudioPath || audioPathError || audioPath ? (
                     <div className="flex flex-col gap-2 border-t border-line pt-3">
-                      <div className="flex flex-wrap items-center gap-3">
-                        <audio ref={audioRef} controls src={convertFileSrc(audioPath)} aria-label={t("会话音频回放")} className="h-8 w-full max-w-[280px]" />
-                        <Button variant="outline" size="sm" onClick={() => void handleExportAudio()} disabled={audioExportPending} aria-busy={audioExportPending}>{audioExportPending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{t("导出录音")}</Button>
-                        <span className="text-[11px] text-ink-faint">{t("点击字幕可跳转到对应音频")}</span>
-                      </div>
-                      <SessionBookmarks sessionId={selectedSession.id} onJump={seekToTs} />
+                      {isLoadingAudioPath ? (
+                        <p role="status" className="flex items-center gap-2 text-[11.5px] text-ink-muted"><LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />{t("正在加载录音…")}</p>
+                      ) : audioPathError ? (
+                        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/25 bg-destructive/[0.07] px-3 py-2 text-xs text-destructive-text">
+                          <span>{t("{prefix}：{error}", { prefix: t("加载录音失败"), error: toErrorMessage(audioPathError) })}</span>
+                          <Button variant="outline" size="sm" onClick={retryAudioPath}><RefreshCw aria-hidden="true" />{t("重试")}</Button>
+                        </div>
+                      ) : audioPath ? (
+                        <>
+                          <div className="flex flex-wrap items-center gap-3">
+                            <audio ref={audioRef} controls src={convertFileSrc(audioPath)} aria-label={t("会话音频回放")} className="h-8 w-full max-w-[280px]" />
+                            <Button variant="outline" size="sm" onClick={() => void handleExportAudio()} disabled={audioExportPending} aria-busy={audioExportPending}>{audioExportPending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{t("导出录音")}</Button>
+                            <span className="text-[11px] text-ink-faint">{t("点击字幕可跳转到对应音频")}</span>
+                          </div>
+                          <SessionBookmarks sessionId={selectedSession.id} onJump={seekToTs} />
+                        </>
+                      ) : null}
                     </div>
                   ) : null}
                   {segments.length > 0 && showFailedFilter ? (
-                    <SegmentedFilter label={t("字幕筛选")} value={segmentFilter} className="w-fit" onChange={(value) => setFailedFilterId(value === "failed" ? selectedId : null)} options={[["all", t("全部")], ["failed", t("仅看失败 ({count})", { count: failedCount })]]} />
+                    <SegmentedField label={t("字幕筛选")} value={segmentFilter} options={[{ value: "all" as const, label: t("全部") }, { value: "failed" as const, label: t("仅看失败 ({count})", { count: failedCount }) }]} onChange={(value) => setFailedFilterId(value === "failed" ? selectedId : null)} className="w-fit" />
                   ) : null}
                 </header>
                 <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
@@ -800,14 +914,30 @@ export function HistoryPage() {
                             if (!segment) return null;
                             const showLang = virtualRow.index === 0 || segment.detectedLang !== visibleSegments[virtualRow.index - 1]?.detectedLang;
                             return (
-                              <div key={segment.id} data-index={virtualRow.index} ref={rowVirtualizer.measureElement} style={{ transform: `translateY(${virtualRow.start}px)` }} className={cn("absolute left-0 top-0 w-full", audioPath && "cursor-pointer")}
-                                onClick={audioPath ? (event) => {
-                                  const target = event.target as HTMLElement | null;
-                                  if (target?.closest("button, a, input, audio, select, textarea")) return;
-                                  seekToSegment(segment);
-                                } : undefined}>
-                                <SegmentRow segment={segment} showLang={showLang} highlighted={matchedIds.has(segment.id)} retrying={segment.translated === null && retryingIds.has(segment.id)} onRetry={segment.translated === null && !segment.translationSkipped ? () => void retrySegment(segment.id) : undefined} deleteDisabled={segmentDeleteDisabled} active={selectedSessionActive} selectable={segmentSelectMode} selected={segmentSelected.has(segment.id)} onToggleSelect={() => toggleSegmentSelect(segment.id)} onDelete={() => requestSegmentDelete(segment)} onEdit={() => setEditSegment(segment)} onAddGlossary={() => handleAddGlossary(segment)} onAddBookmark={() => void handleAddBookmark(segment)} onSplit={() => { if (!reject(selectedSessionActive, ACTIVE_MSG)) setDialog({ kind: "split", session: selectedSession, segment }); }} />
-                              </div>
+                              <SegmentRow
+                                key={segment.id}
+                                measureRef={rowVirtualizer.measureElement}
+                                dataIndex={virtualRow.index}
+                                style={{ transform: `translateY(${virtualRow.start}px)` }}
+                                segment={segment}
+                                showLang={showLang}
+                                highlighted={matchedIds.has(segment.id)}
+                                retrying={segment.translated === null && (retryingIds.has(segment.id) || retranslating)}
+                                onRetry={segment.translated === null && !segment.translationSkipped ? () => void retrySegment(segment.id) : undefined}
+                                deleteDisabled={segmentDeleteDisabled}
+                                active={selectedSessionActive}
+                                selectable={segmentSelectMode}
+                                selected={segmentSelected.has(segment.id)}
+                                onToggleSelect={() => toggleSegmentSelect(segment.id)}
+                                onDelete={() => requestSegmentDelete(segment)}
+                                onEdit={() => setEditSegment(segment)}
+                                onAddGlossary={() => handleAddGlossary(segment)}
+                                onAddBookmark={() => void handleAddBookmark(segment)}
+                                onSplit={() => { if (!reject(selectedSessionActive, ACTIVE_MSG)) setDialog({ kind: "split", session: selectedSession, segment }); }}
+                                seekable={audioPath !== null}
+                                current={seekedSegmentId === segment.id}
+                                onSeek={() => seekToSegment(segment)}
+                              />
                             );
                           })}
                         </ol>
@@ -820,20 +950,20 @@ export function HistoryPage() {
                 </div>
               </>
             ) : (
-              <div className="flex h-full min-h-[200px] items-center justify-center gap-2 p-6 text-center text-xs text-ink-muted"><Languages className="h-4 w-4" aria-hidden="true" />{t("从左侧选择一个会话查看字幕详情")}</div>
+              <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2 p-6 text-center">
+                <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-line bg-[var(--surface-2)] text-ink-faint"><Search className="h-5 w-5" aria-hidden="true" /></span>
+                <p className="text-[13px] font-medium text-ink">{t("没有符合条件的会话")}</p>
+                <p className="max-w-xs text-xs leading-relaxed text-ink-muted">{t("请调整搜索关键词或筛选条件。")}</p>
+              </div>
             )}
           </section>
         </div>
       )}
       <input ref={importInputRef} type="file" accept=".srt,.vtt,.json" className="hidden" aria-label={t("导入字幕文件")} onChange={(event) => void handleImportFile(event)} />
       {dialog?.kind === "export" ? (
-        <ExportDialogEx open onClose={() => setDialog(null)} config={dialog.config} onChange={(config) => setDialog({ ...dialog, config })} pending={exporting} onConfirm={() => void confirmDialog()} allowRange />
-      ) : dialog?.kind === "library" ? (
-        <ExportDialogEx open title={t("导出整库")} description={t("选择导出格式与内容变体，确认后会打开系统保存对话框，将全部会话导出为单个压缩包。")} onClose={() => setDialog(null)} config={dialog.config} onChange={(config) => setDialog({ ...dialog, config })} pending={isExportingLibrary} onConfirm={() => void confirmDialog()} allowRange={false} />
+        <ExportDialogEx open scope={dialog.scope} onScopeChange={(scope) => setDialog({ ...dialog, scope })} canExportSelected={selectedSessionIds.size > 0} selectedCount={selectedSessionIds.size} config={dialog.config} onChange={(config) => setDialog({ ...dialog, config })} pending={exportPending} onClose={() => setDialog(null)} onConfirm={() => void confirmDialog()} />
       ) : dialog?.kind === "merge" ? (
         <MergeDialog count={dialog.sessionIds.length} pending={actionPending} onClose={() => setDialog(null)} onConfirm={(title) => void handleMerge(dialog.sessionIds, title)} />
-      ) : dialog?.kind === "exportSessions" ? (
-        <ExportDialogEx open title={t("导出所选会话")} description={t("选择导出格式与内容变体，确认后会打开系统保存对话框，将所选会话导出为压缩包。")} onClose={() => setDialog(null)} config={dialog.config} onChange={(config) => setDialog({ ...dialog, config })} pending={batchPending} onConfirm={() => void confirmDialog()} allowRange={false} />
       ) : dialog?.kind === "tagSessions" ? (
         <SessionTagsDialog count={dialog.sessionIds.length} pending={batchPending} onClose={() => setDialog(null)} onConfirm={(tags) => void handleSetTags(dialog.sessionIds, tags)} />
       ) : dialog && confirmDialogCopy ? (
@@ -842,7 +972,7 @@ export function HistoryPage() {
       {editSegment ? <EditSegmentDialog segment={editSegment} pending={editPending} onClose={() => setEditSegment(null)} onSave={(patch) => void handleSaveEdit(patch)} /> : null}
       {showGlossary && selectedSession ? <GlossaryCandidatesDialog sessionId={selectedSession.id} onClose={() => setShowGlossary(false)} /> : null}
       {showVoiceprints ? <VoiceprintsDialog segments={segments} onClose={() => setShowVoiceprints(false)} /> : null}
-      {showSpeakers && selectedSession ? <SpeakerRenameDialog sessionId={selectedSession.id} speakers={speakers} onClose={() => setShowSpeakers(false)} /> : null}
+      {showSpeakers && selectedSession ? <SpeakerRenameDialog sessionId={selectedSession.id} onClose={() => setShowSpeakers(false)} /> : null}
       {showReplace && selectedSession ? <FindReplaceDialog sessionId={selectedSession.id} onClose={() => setShowReplace(false)} /> : null}
     </div>
   );

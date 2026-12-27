@@ -48,6 +48,16 @@ export const EN_MESSAGES: Record<string, string> = {
   "导出字幕失败": "Failed to export subtitles",
   "已删除临时会话": "Temporary session deleted",
   "删除临时会话失败": "Failed to delete temporary session",
+  // 实时页清理与修正
+  "检测到语音后，字幕会显示在这里。": "Subtitles will appear here once speech is detected.",
+  "阈值 {threshold}": "Threshold {threshold}",
+  "失败 {count} 段": "{count} failed",
+  "仅显示最近 {count} 条字幕，超出部分不会保存在任何位置": "Showing only the latest {count} subtitles; older ones are not kept anywhere",
+  "停止会话后可切换场景预设": "Stop the session to switch scene presets",
+  "标记当前字幕": "Bookmark current subtitle",
+  "导入进度：{name}": "Import progress: {name}",
+  "读取就绪状态失败：{error}": "Failed to load readiness status: {error}",
+  "切换音频来源失败，请重试": "Failed to switch audio source; please try again",
 };
 
 /** 后端就绪问题 code → 中文文案键。 */

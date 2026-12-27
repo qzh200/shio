@@ -28,6 +28,15 @@ export interface ExportConfig {
 }
 export const DEFAULT_EXPORT_CONFIG: ExportConfig = { format: "md", variant: "bilingual", startSec: "", endSec: "" };
 
+export interface HistoryFilterValue { tag: string; from: string; to: string; language: string; speaker: string }
+export const EMPTY_FILTER: HistoryFilterValue = { tag: "", from: "", to: "", language: "", speaker: "" };
+export function isFilterActive(value: HistoryFilterValue): boolean {
+  return value.tag !== "" || value.from !== "" || value.to !== "" || value.language !== "" || value.speaker.trim() !== "";
+}
+export function countActiveFilters(value: HistoryFilterValue): number {
+  return [value.tag, value.from, value.to, value.language, value.speaker.trim()].filter((item) => item !== "").length;
+}
+
 type PatchSettings = (patch: SettingsPatch) => Promise<Settings | null>;
 
 /** 把若干行追加到当前术语表设置（去重，保留已有内容）。 */
