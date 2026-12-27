@@ -1,53 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { formatBytes, formatClock, formatDateTime, formatElapsed } from "./format";
-
-describe("formatClock", () => {
-  it("formats a local timestamp as HH:MM:SS", () => {
-    const date = new Date(2026, 0, 2, 3, 4, 5);
-    expect(formatClock(date.getTime())).toBe("03:04:05");
-  });
-
-  it("returns placeholder for invalid timestamps", () => {
+describe("format", () => {
+  it("formats clock and elapsed time", () => {
+    expect(formatClock(new Date(2026, 0, 2, 3, 4, 5).getTime())).toBe("03:04:05");
     expect(formatClock(Number.NaN)).toBe("--:--:--");
+    expect([0, -5, 59.9, 61, 3599, 3661].map(formatElapsed)).toEqual(["00:00", "00:00", "00:59", "01:01", "59:59", "61:01"]);
   });
-});
-
-describe("formatElapsed", () => {
-  it("clamps negatives, floors fractions and pads minutes/seconds", () => {
-    expect(formatElapsed(0)).toBe("00:00");
-    expect(formatElapsed(-5)).toBe("00:00");
-    expect(formatElapsed(59.9)).toBe("00:59");
-    expect(formatElapsed(61)).toBe("01:01");
-    expect(formatElapsed(3599)).toBe("59:59");
-    expect(formatElapsed(3661)).toBe("61:01");
-  });
-});
-
-describe("formatBytes", () => {
   it("formats bytes with binary units", () => {
-    expect(formatBytes(0)).toBe("0 B");
-    expect(formatBytes(-10)).toBe("0 B");
-    expect(formatBytes(Number.NaN)).toBe("0 B");
-    expect(formatBytes(512)).toBe("512 B");
-    expect(formatBytes(1024)).toBe("1.0 KB");
-    expect(formatBytes(1536)).toBe("1.5 KB");
-    expect(formatBytes(1024 * 1024)).toBe("1.0 MB");
-    expect(formatBytes(3.5 * 1024 ** 3)).toBe("3.5 GB");
-    expect(formatBytes(1024 ** 4)).toBe("1024.0 GB");
-    expect(formatBytes(1024 ** 5)).toBe("1048576.0 GB");
+    const cases: Array<[number, string]> = [[0, "0 B"], [-10, "0 B"], [Number.NaN, "0 B"], [512, "512 B"], [1024, "1.0 KB"], [1536, "1.5 KB"], [1024 * 1024, "1.0 MB"], [3.5 * 1024 ** 3, "3.5 GB"], [1024 ** 4, "1024.0 GB"], [1024 ** 5, "1048576.0 GB"]];
+    for (const [input, expected] of cases) expect(formatBytes(input)).toBe(expected);
   });
-});
-
-describe("formatDateTime", () => {
-  it("formats valid ISO timestamps using local time", () => {
-    const local = new Date(2026, 11, 26, 9, 5, 7);
-    expect(formatDateTime(local.toISOString(), "zh")).toBe("2026-12-26 09:05");
-    expect(formatDateTime(local.toISOString(), "en")).toBe("2026-12-26 09:05");
-  });
-
-  it("uses locale-aware fallbacks for empty or invalid values", () => {
-    expect(formatDateTime("", "zh")).toBe("未知时间");
-    expect(formatDateTime("", "en")).toBe("Unknown time");
-    expect(formatDateTime("not-a-date", "en")).toBe("not-a-date");
+  it("formats ISO timestamps and locale-aware fallbacks", () => {
+    const local = new Date(2026, 11, 26, 9, 5, 7).toISOString();
+    expect([formatDateTime(local, "zh"), formatDateTime(local, "en"), formatDateTime("", "zh"), formatDateTime("", "en"), formatDateTime("not-a-date", "en")]).toEqual(["2026-12-26 09:05", "2026-12-26 09:05", "未知时间", "Unknown time", "not-a-date"]);
   });
 });

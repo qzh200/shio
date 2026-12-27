@@ -1,104 +1,38 @@
 import { describe, expect, it } from "vitest";
 import type { ShortcutSettings } from "@/types";
 import { makeSettings } from "@/test/fixtures";
-import {
-  acceleratorFromEvent,
-  formatAccelerator,
-  GLOBAL_SHORTCUT_ACTIONS,
-  validateShortcuts,
-} from "./shortcuts";
-
-function shortcuts(overrides: Partial<ShortcutSettings> = {}): ShortcutSettings {
-  return { ...makeSettings().general.shortcuts, ...overrides };
-}
-
-describe("GLOBAL_SHORTCUT_ACTIONS", () => {
+import { acceleratorFromEvent, formatAccelerator, GLOBAL_SHORTCUT_ACTIONS, validateShortcuts } from "./shortcuts";
+const shortcuts = (overrides: Partial<ShortcutSettings> = {}): ShortcutSettings => ({ ...makeSettings().general.shortcuts, ...overrides });
+describe("shortcuts", () => {
   it("exposes the nine backend bindings with labels and descriptions", () => {
-    expect(GLOBAL_SHORTCUT_ACTIONS).toHaveLength(9);
-    expect(GLOBAL_SHORTCUT_ACTIONS.map((meta) => meta.action)).toEqual([
-      "toggleSession",
-      "togglePause",
-      "toggleOverlay",
-      "toggleOriginal",
-      "toggleClickThrough",
-      "toggleMicMute",
-      "toggleTranslation",
-      "switchTargetLanguage",
-      "cyclePreset",
-    ]);
-    for (const meta of GLOBAL_SHORTCUT_ACTIONS) {
-      expect(meta.label.length).toBeGreaterThan(0);
-      expect(meta.description.length).toBeGreaterThan(0);
-    }
+    expect(GLOBAL_SHORTCUT_ACTIONS.map((meta) => meta.action)).toEqual(["toggleSession", "togglePause", "toggleOverlay", "toggleOriginal", "toggleClickThrough", "toggleMicMute", "toggleTranslation", "switchTargetLanguage", "cyclePreset"]);
+    for (const meta of GLOBAL_SHORTCUT_ACTIONS) expect(meta.label.length > 0 && meta.description.length > 0).toBe(true);
   });
-});
-
-describe("validateShortcuts", () => {
-  it("accepts the default bindings (including an unbound cyclePreset)", () => {
-    expect(validateShortcuts(shortcuts())).toBeNull();
-    expect(validateShortcuts(shortcuts({ cyclePreset: "Ctrl+Alt+P" }))).toBeNull();
-  });
-
-  it("rejects bindings without a modifier or key", () => {
-    expect(validateShortcuts(shortcuts({ toggleSession: "Space" }))).toContain("需要包含修饰键");
-    expect(validateShortcuts(shortcuts({ toggleSession: "Ctrl+Shift" }))).toContain("需要指定非修饰键");
-    expect(validateShortcuts(shortcuts({ toggleSession: "Hyper+H" }))).toContain("不支持的修饰键");
-    expect(validateShortcuts(shortcuts({ toggleSession: "Ctrl+" }))).toContain("需要包含修饰键");
+  it("validateShortcuts accepts defaults and validates bindings", () => {
+    expect(validateShortcuts(shortcuts())).toBeNull(); expect(validateShortcuts(shortcuts({ cyclePreset: "Ctrl+Alt+P" }))).toBeNull();
+    expect(validateShortcuts(shortcuts({ toggleSession: "Space" }))).toContain("需要包含修饰键"); expect(validateShortcuts(shortcuts({ toggleSession: "Ctrl+Shift" }))).toContain("需要指定非修饰键");
+    expect(validateShortcuts(shortcuts({ toggleSession: "Hyper+H" }))).toContain("不支持的修饰键"); expect(validateShortcuts(shortcuts({ toggleSession: "Ctrl+" }))).toContain("需要包含修饰键");
     expect(validateShortcuts(shortcuts({ toggleSession: "Ctrl+Hyper+H" }))).toContain("不支持的修饰键");
-  });
-
-  it("treats empty bindings as unbound and allows clearing all", () => {
     const cleared = Object.fromEntries(GLOBAL_SHORTCUT_ACTIONS.map((meta) => [meta.action, ""])) as unknown as ShortcutSettings;
-    expect(validateShortcuts(cleared)).toBeNull();
-    expect(validateShortcuts(shortcuts({ toggleSession: "   " }))).toBeNull();
+    expect(validateShortcuts(cleared)).toBeNull(); expect(validateShortcuts(shortcuts({ toggleSession: "   " }))).toBeNull();
+    expect(validateShortcuts(shortcuts({ togglePause: "ctrl+shift+space" }))).toContain("快捷键冲突"); expect(validateShortcuts(shortcuts({ togglePause: "Shift+Control+Space" }))).toContain("快捷键冲突");
+    expect(validateShortcuts(shortcuts({ toggleOverlay: "Ctrl+Shift+Space" }))).toContain("快捷键冲突"); expect(validateShortcuts(shortcuts({ togglePause: "Ctrl+Shift+P" }))).toBeNull();
+    const translate = (text: string, params?: Record<string, string | number>) => text.replace(/\{(\w+)\}/g, (_m, key: string) => String(params?.[key] ?? `{${key}}`));
+    expect(validateShortcuts(shortcuts({ toggleSession: "Space" }), translate)).toContain("「开始/停止翻译」");
   });
-
-  it("rejects duplicates case-insensitively and across modifier aliases/order", () => {
-    expect(validateShortcuts(shortcuts({ togglePause: "ctrl+shift+space" }))).toContain("快捷键冲突");
-    expect(validateShortcuts(shortcuts({ togglePause: "Shift+Control+Space" }))).toContain("快捷键冲突");
-    expect(validateShortcuts(shortcuts({ toggleOverlay: "Ctrl+Shift+Space" }))).toContain("快捷键冲突");
-    expect(validateShortcuts(shortcuts({ togglePause: "Ctrl+Shift+P" }))).toBeNull();
+  it("formatAccelerator normalizes modifier order and key labels", () => {
+    const cases: Array<[string, string[]]> = [
+      ["Shift+Ctrl+ArrowUp", ["Ctrl", "Shift", "Up"]], ["Ctrl+Shift+Space", ["Ctrl", "Shift", "Space"]], ["Alt+Super+K", ["Alt", "Win", "K"]], ["CommandOrControl+Alt+Enter", ["Ctrl", "Alt", "Enter"]],
+      ["Cmd+Escape", ["Ctrl", "Esc"]], ["", []], ["   ", []], ["Ctrl+F12", ["Ctrl", "F12"]], ["Ctrl+Space", ["Ctrl", "Space"]],
+    ];
+    for (const [input, expected] of cases) expect(formatAccelerator(input)).toEqual(expected);
   });
-
-  it("uses the translate function for labels and messages", () => {
-    const translate = (text: string, params?: Record<string, string | number>) =>
-      text.replace(/\{(\w+)\}/g, (_m, key: string) => String(params?.[key] ?? `{${key}}`));
-    const message = validateShortcuts(shortcuts({ toggleSession: "Space" }), translate);
-    expect(message).toContain("「开始/停止翻译」");
-  });
-});
-
-describe("formatAccelerator", () => {
-  it("normalizes modifier order and key labels", () => {
-    expect(formatAccelerator("Shift+Ctrl+ArrowUp")).toEqual(["Ctrl", "Shift", "Up"]);
-    expect(formatAccelerator("Ctrl+Shift+Space")).toEqual(["Ctrl", "Shift", "Space"]);
-    expect(formatAccelerator("Alt+Super+K")).toEqual(["Alt", "Win", "K"]);
-    expect(formatAccelerator("CommandOrControl+Alt+Enter")).toEqual(["Ctrl", "Alt", "Enter"]);
-    expect(formatAccelerator("Cmd+Escape")).toEqual(["Ctrl", "Esc"]);
-  });
-
-  it("returns an empty list for blank input and keeps multi-char keys", () => {
-    expect(formatAccelerator("")).toEqual([]);
-    expect(formatAccelerator("   ")).toEqual([]);
-    expect(formatAccelerator("Ctrl+F12")).toEqual(["Ctrl", "F12"]);
-    expect(formatAccelerator("Ctrl+Space")).toEqual(["Ctrl", "Space"]);
-  });
-});
-
-describe("acceleratorFromEvent", () => {
-  const key = (init: KeyboardEventInit) => new KeyboardEvent("keydown", init);
-
-  it("builds accelerator strings from modifier state", () => {
-    expect(acceleratorFromEvent(key({ key: " ", ctrlKey: true, shiftKey: true }))).toBe("Ctrl+Shift+Space");
-    expect(acceleratorFromEvent(key({ key: "k", ctrlKey: true, altKey: true }))).toBe("Ctrl+Alt+K");
-    expect(acceleratorFromEvent(key({ key: "ArrowDown", metaKey: true }))).toBe("Win+Down");
-    expect(acceleratorFromEvent(key({ key: "F5", ctrlKey: true }))).toBe("Ctrl+F5");
-  });
-
-  it("returns null for modifier-only presses, Escape and unmodified keys", () => {
-    expect(acceleratorFromEvent(key({ key: "Control", ctrlKey: true }))).toBeNull();
-    expect(acceleratorFromEvent(key({ key: "Shift", shiftKey: true }))).toBeNull();
-    expect(acceleratorFromEvent(key({ key: "Escape", ctrlKey: true }))).toBeNull();
-    expect(acceleratorFromEvent(key({ key: "a" }))).toBeNull();
+  it("acceleratorFromEvent builds strings and ignores modifier-only presses", () => {
+    const key = (init: KeyboardEventInit) => new KeyboardEvent("keydown", init);
+    const cases: Array<[KeyboardEventInit, string | null]> = [
+      [{ key: " ", ctrlKey: true, shiftKey: true }, "Ctrl+Shift+Space"], [{ key: "k", ctrlKey: true, altKey: true }, "Ctrl+Alt+K"], [{ key: "ArrowDown", metaKey: true }, "Win+Down"], [{ key: "F5", ctrlKey: true }, "Ctrl+F5"],
+      [{ key: "Control", ctrlKey: true }, null], [{ key: "Shift", shiftKey: true }, null], [{ key: "Escape", ctrlKey: true }, null], [{ key: "a" }, null],
+    ];
+    for (const [init, expected] of cases) expect(acceleratorFromEvent(key(init))).toBe(expected);
   });
 });

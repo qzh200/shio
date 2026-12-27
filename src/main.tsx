@@ -4,8 +4,4 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import App from "./App";
 import "./index.css";
 document.documentElement.dataset.window = getCurrentWindow().label;
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+ReactDOM.createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);

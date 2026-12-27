@@ -1,278 +1,36 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  dataStats,
-  checkUpdate,
-  exportDiagnostics,
-  installUpdate,
-  openLogsDir,
-  runtimeStats,
-  setHistoryEncryption,
-  shortcutStatus,
-  UPDATE_INFO_QUERY_KEY,
-} from "./app";
-import {
-  backupData,
-  clearHistory,
-  deleteSegment,
-  deleteSession,
-  endOpenSession,
-  exportLibrary,
-  exportSession,
-  lastOpenSession,
-  listSessionsPage,
-  pruneHistory,
-  renameSession,
-  restoreBackup,
-  retranslateSegment,
-  retranslateSession,
-  searchHistory,
-  sessionAudioPath,
-  sessionDiagnostics,
-  sessionSegments,
-  setSessionFavorite,
-  usageStats,
-} from "./history";
-import {
-  cycleTargetLanguage,
-  hideOverlay,
-  notifyUser,
-  resetOverlayPosition,
-  setOverlayClickThrough,
-  showMainWindow,
-  showOverlay,
-  toggleOverlay,
-  toggleOverlayShowOriginal,
-  toggleOverlayShowTranslation,
-} from "./overlay";
-import {
-  clearTranslationCache,
-  deleteSpeechModel,
-  detectDocker,
-  downloadSpeechModel,
-  engineReadiness,
-  exportGlossary,
-  importGlossary,
-  listSpeechModels,
-} from "./providers";
-import {
-  appInfo,
-  applyScenePreset,
-  getPipelineState,
-  listAudioDevices,
-  listAudioProcesses,
-  openDataDir,
-  pauseSession,
-  resumeSession,
-  startSession,
-  stopSession,
-  testAsr,
-  testTranslation,
-  toggleMicMute,
-} from "./session";
-import {
-  clearApiKey,
-  getSettings,
-  patchSettings,
-  resetSettings,
-  resetSettingsSection,
-  secretStatus,
-} from "./settings";
-
+import * as app from "./app"; import * as history from "./history"; import * as overlay from "./overlay";
+import * as providers from "./providers"; import * as session from "./session"; import * as settings from "./settings";
 const invoke = vi.hoisted(() => vi.fn());
-
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-
-beforeEach(() => {
-  invoke.mockReset();
-  invoke.mockResolvedValue(undefined);
-});
-
-describe("history api", () => {
-  it("passes camelCase args for session and segment commands", async () => {
-    await listSessionsPage(50, 100);
-    expect(invoke).toHaveBeenLastCalledWith("list_sessions_page", { limit: 50, offset: 100 });
-    await sessionSegments(7);
-    expect(invoke).toHaveBeenLastCalledWith("session_segments", { sessionId: 7 });
-    await sessionSegments(7, 200, 400);
-    expect(invoke).toHaveBeenLastCalledWith("session_segments", { sessionId: 7, limit: 200, offset: 400 });
-    await sessionSegments(7, 200);
-    expect(invoke).toHaveBeenLastCalledWith("session_segments", { sessionId: 7, limit: 200, offset: 0 });
-    await retranslateSegment(12);
-    expect(invoke).toHaveBeenLastCalledWith("retranslate_segment", { segmentId: 12 });
-    await retranslateSession(3, true);
-    expect(invoke).toHaveBeenLastCalledWith("retranslate_session", { sessionId: 3, onlyFailed: true });
-    await deleteSession(3);
-    expect(invoke).toHaveBeenLastCalledWith("delete_session", { sessionId: 3 });
-    await clearHistory();
-    expect(invoke).toHaveBeenLastCalledWith("clear_history");
-    await deleteSegment(12);
-    expect(invoke).toHaveBeenLastCalledWith("delete_segment", { segmentId: 12 });
-  });
-
-  it("passes args for rename, export, favorite and search", async () => {
-    await searchHistory("hello");
-    expect(invoke).toHaveBeenLastCalledWith("search_history", { query: "hello" });
-    await renameSession(4, "产品晨会");
-    expect(invoke).toHaveBeenLastCalledWith("rename_session", { sessionId: 4, title: "产品晨会" });
-    await renameSession(4, null);
-    expect(invoke).toHaveBeenLastCalledWith("rename_session", { sessionId: 4, title: null });
-    await exportSession(5, "srt");
-    expect(invoke).toHaveBeenLastCalledWith("export_session", { sessionId: 5, format: "srt" });
-    await exportLibrary("md");
-    expect(invoke).toHaveBeenLastCalledWith("export_library", { format: "md" });
-    await setSessionFavorite(5, true);
-    expect(invoke).toHaveBeenLastCalledWith("set_session_favorite", { sessionId: 5, favorite: true });
-  });
-
-  it("passes args for stats, diagnostics, backup and open-session commands", async () => {
-    await usageStats(30);
-    expect(invoke).toHaveBeenLastCalledWith("usage_stats", { days: 30 });
-    await sessionDiagnostics(8);
-    expect(invoke).toHaveBeenLastCalledWith("session_diagnostics", { sessionId: 8 });
-    await pruneHistory();
-    expect(invoke).toHaveBeenLastCalledWith("prune_history");
-    await backupData();
-    expect(invoke).toHaveBeenLastCalledWith("backup_data");
-    await restoreBackup();
-    expect(invoke).toHaveBeenLastCalledWith("restore_backup");
-    await sessionAudioPath(8);
-    expect(invoke).toHaveBeenLastCalledWith("session_audio_path", { sessionId: 8 });
-    await lastOpenSession();
-    expect(invoke).toHaveBeenLastCalledWith("last_open_session");
-    await endOpenSession();
-    expect(invoke).toHaveBeenLastCalledWith("end_open_session");
-  });
-});
-
-describe("settings api", () => {
-  it("follows the backend contract", async () => {
-    await getSettings();
-    expect(invoke).toHaveBeenLastCalledWith("get_settings");
-    const patch = { general: { theme: "dark" } };
-    await patchSettings(patch as never);
-    expect(invoke).toHaveBeenLastCalledWith("patch_settings", { patch });
-    await resetSettings();
-    expect(invoke).toHaveBeenLastCalledWith("reset_settings");
-    await resetSettingsSection("appearance");
-    expect(invoke).toHaveBeenLastCalledWith("reset_settings_section", { section: "appearance" });
-    await secretStatus();
-    expect(invoke).toHaveBeenLastCalledWith("secret_status");
-    await clearApiKey("translationDeepl");
-    expect(invoke).toHaveBeenLastCalledWith("clear_api_key", { field: "translationDeepl" });
-    await setHistoryEncryption(true);
-    expect(invoke).toHaveBeenLastCalledWith("set_history_encryption", { enabled: true });
-  });
-});
-
-describe("session api", () => {
-  it("passes camelCase args and defaults", async () => {
-    await startSession();
-    expect(invoke).toHaveBeenLastCalledWith("start_session", { resume: false });
-    await startSession(true);
-    expect(invoke).toHaveBeenLastCalledWith("start_session", { resume: true });
-    await stopSession();
-    expect(invoke).toHaveBeenLastCalledWith("stop_session");
-    await getPipelineState();
-    expect(invoke).toHaveBeenLastCalledWith("pipeline_state");
-    await pauseSession();
-    expect(invoke).toHaveBeenLastCalledWith("pause_session");
-    await resumeSession();
-    expect(invoke).toHaveBeenLastCalledWith("resume_session");
-    await listAudioDevices("mix");
-    expect(invoke).toHaveBeenLastCalledWith("list_audio_devices", { kind: "mix" });
-    await listAudioProcesses();
-    expect(invoke).toHaveBeenLastCalledWith("list_audio_processes");
-    await applyScenePreset("gaming");
-    expect(invoke).toHaveBeenLastCalledWith("apply_scene_preset", { id: "gaming" });
-    await toggleMicMute();
-    expect(invoke).toHaveBeenLastCalledWith("toggle_mic_mute");
-  });
-
-  it("passes optional settings for test commands", async () => {
-    await testAsr();
-    expect(invoke).toHaveBeenLastCalledWith("test_asr");
-    const draft = { general: { theme: "dark" } } as never;
-    await testAsr(draft);
-    expect(invoke).toHaveBeenLastCalledWith("test_asr", { settings: draft });
-    await testTranslation("hello");
-    expect(invoke).toHaveBeenLastCalledWith("test_translation", { text: "hello" });
-    await testTranslation("hello", draft);
-    expect(invoke).toHaveBeenLastCalledWith("test_translation", { text: "hello", settings: draft });
-    await appInfo();
-    expect(invoke).toHaveBeenLastCalledWith("app_info");
-    await openDataDir();
-    expect(invoke).toHaveBeenLastCalledWith("open_data_dir");
-  });
-});
-
-describe("overlay api", () => {
-  it("passes args and no-arg commands", async () => {
-    await showOverlay();
-    expect(invoke).toHaveBeenLastCalledWith("show_overlay");
-    await hideOverlay();
-    expect(invoke).toHaveBeenLastCalledWith("hide_overlay");
-    await toggleOverlay();
-    expect(invoke).toHaveBeenLastCalledWith("toggle_overlay");
-    await showMainWindow();
-    expect(invoke).toHaveBeenLastCalledWith("show_main_window");
-    await setOverlayClickThrough(true);
-    expect(invoke).toHaveBeenLastCalledWith("set_overlay_click_through", { enabled: true });
-    await resetOverlayPosition();
-    expect(invoke).toHaveBeenLastCalledWith("reset_overlay_position");
-    await toggleOverlayShowOriginal();
-    expect(invoke).toHaveBeenLastCalledWith("toggle_overlay_show_original");
-    await toggleOverlayShowTranslation();
-    expect(invoke).toHaveBeenLastCalledWith("toggle_overlay_show_translation");
-    await notifyUser("标题", "正文");
-    expect(invoke).toHaveBeenLastCalledWith("notify_user", { title: "标题", body: "正文" });
-    await cycleTargetLanguage();
-    expect(invoke).toHaveBeenLastCalledWith("cycle_target_language");
-  });
-});
-
-describe("providers api", () => {
-  it("passes args for speech model, glossary and cache commands", async () => {
-    await listSpeechModels();
-    expect(invoke).toHaveBeenLastCalledWith("list_speech_models");
-    await downloadSpeechModel("base");
-    expect(invoke).toHaveBeenLastCalledWith("download_speech_model", { id: "base" });
-    await downloadSpeechModel("base", "mirror");
-    expect(invoke).toHaveBeenLastCalledWith("download_speech_model", { id: "base", source: "mirror" });
-    await deleteSpeechModel("tiny");
-    expect(invoke).toHaveBeenLastCalledWith("delete_speech_model", { id: "tiny" });
-    await engineReadiness();
-    expect(invoke).toHaveBeenLastCalledWith("engine_readiness");
-    const draft = { general: { theme: "dark" } } as never;
-    await engineReadiness(draft);
-    expect(invoke).toHaveBeenLastCalledWith("engine_readiness", { settings: draft });
-    await importGlossary();
-    expect(invoke).toHaveBeenLastCalledWith("import_glossary");
-    const profiles = [{ id: "p1", name: "术语", content: "a=>b" }];
-    await exportGlossary(profiles);
-    expect(invoke).toHaveBeenLastCalledWith("export_glossary", { profiles });
-    await clearTranslationCache();
-    expect(invoke).toHaveBeenLastCalledWith("clear_translation_cache");
-    await detectDocker();
-    expect(invoke).toHaveBeenLastCalledWith("detect_docker");
-  });
-});
-
-describe("app api", () => {
-  it("follows the backend contract", async () => {
-    await shortcutStatus();
-    expect(invoke).toHaveBeenLastCalledWith("shortcut_status");
-    await checkUpdate();
-    expect(invoke).toHaveBeenLastCalledWith("check_update");
-    await installUpdate();
-    expect(invoke).toHaveBeenLastCalledWith("install_update");
-    await exportDiagnostics();
-    expect(invoke).toHaveBeenLastCalledWith("export_diagnostics");
-    await dataStats();
-    expect(invoke).toHaveBeenLastCalledWith("data_stats");
-    await runtimeStats();
-    expect(invoke).toHaveBeenLastCalledWith("runtime_stats");
-    await openLogsDir();
-    expect(invoke).toHaveBeenLastCalledWith("open_logs_dir");
-    expect(UPDATE_INFO_QUERY_KEY).toEqual(["update-info"]);
+beforeEach(() => { invoke.mockReset(); invoke.mockResolvedValue(undefined); });
+type Call = [() => Promise<unknown>, string, unknown?];
+const draft = { general: { theme: "dark" } } as never; const patch = { general: { theme: "dark" } }; const profiles = [{ id: "p1", name: "术语", content: "a=>b" }];
+const CALLS: Call[] = [
+  [() => history.listSessionsPage(50, 100), "list_sessions_page", { limit: 50, offset: 100 }], [() => history.sessionSegments(7), "session_segments", { sessionId: 7 }], [() => history.sessionSegments(7, 200, 400), "session_segments", { sessionId: 7, limit: 200, offset: 400 }], [() => history.sessionSegments(7, 200), "session_segments", { sessionId: 7, limit: 200, offset: 0 }], [() => history.retranslateSegment(12), "retranslate_segment", { segmentId: 12 }],
+  [() => history.retranslateSession(3, true), "retranslate_session", { sessionId: 3, onlyFailed: true }], [() => history.deleteSession(3), "delete_session", { sessionId: 3 }], [() => history.clearHistory(), "clear_history"], [() => history.deleteSegment(12), "delete_segment", { segmentId: 12 }], [() => history.searchHistory("hello"), "search_history", { query: "hello" }],
+  [() => history.renameSession(4, "产品晨会"), "rename_session", { sessionId: 4, title: "产品晨会" }], [() => history.renameSession(4, null), "rename_session", { sessionId: 4, title: null }], [() => history.exportSession(5, "srt"), "export_session", { sessionId: 5, format: "srt" }], [() => history.exportLibrary("md"), "export_library", { format: "md" }], [() => history.setSessionFavorite(5, true), "set_session_favorite", { sessionId: 5, favorite: true }],
+  [() => history.usageStats(30), "usage_stats", { days: 30 }], [() => history.sessionDiagnostics(8), "session_diagnostics", { sessionId: 8 }], [() => history.pruneHistory(), "prune_history"], [() => history.backupData(), "backup_data"], [() => history.restoreBackup(), "restore_backup"],
+  [() => history.sessionAudioPath(8), "session_audio_path", { sessionId: 8 }], [() => history.lastOpenSession(), "last_open_session"], [() => history.endOpenSession(), "end_open_session"],
+  [() => settings.getSettings(), "get_settings"], [() => settings.patchSettings(patch as never), "patch_settings", { patch }], [() => settings.resetSettings(), "reset_settings"], [() => settings.resetSettingsSection("appearance"), "reset_settings_section", { section: "appearance" }], [() => settings.secretStatus(), "secret_status"],
+  [() => settings.clearApiKey("translationDeepl"), "clear_api_key", { field: "translationDeepl" }], [() => app.setHistoryEncryption(true), "set_history_encryption", { enabled: true }],
+  [() => session.startSession(), "start_session", { resume: false }], [() => session.startSession(true), "start_session", { resume: true }], [() => session.stopSession(), "stop_session"], [() => session.getPipelineState(), "pipeline_state"], [() => session.pauseSession(), "pause_session"],
+  [() => session.resumeSession(), "resume_session"], [() => session.listAudioDevices("mix"), "list_audio_devices", { kind: "mix" }], [() => session.listAudioProcesses(), "list_audio_processes"], [() => session.applyScenePreset("gaming"), "apply_scene_preset", { id: "gaming" }], [() => session.toggleMicMute(), "toggle_mic_mute"],
+  [() => session.testAsr(), "test_asr"], [() => session.testAsr(draft), "test_asr", { settings: draft }], [() => session.testTranslation("hello"), "test_translation", { text: "hello" }], [() => session.testTranslation("hello", draft), "test_translation", { text: "hello", settings: draft }], [() => session.appInfo(), "app_info"],
+  [() => session.openDataDir(), "open_data_dir"], [() => overlay.showOverlay(), "show_overlay"], [() => overlay.hideOverlay(), "hide_overlay"], [() => overlay.toggleOverlay(), "toggle_overlay"], [() => overlay.showMainWindow(), "show_main_window"],
+  [() => overlay.setOverlayClickThrough(true), "set_overlay_click_through", { enabled: true }], [() => overlay.resetOverlayPosition(), "reset_overlay_position"], [() => overlay.toggleOverlayShowOriginal(), "toggle_overlay_show_original"], [() => overlay.toggleOverlayShowTranslation(), "toggle_overlay_show_translation"], [() => overlay.notifyUser("标题", "正文"), "notify_user", { title: "标题", body: "正文" }],
+  [() => overlay.cycleTargetLanguage(), "cycle_target_language"], [() => providers.listSpeechModels(), "list_speech_models"], [() => providers.downloadSpeechModel("base"), "download_speech_model", { id: "base" }], [() => providers.downloadSpeechModel("base", "mirror"), "download_speech_model", { id: "base", source: "mirror" }], [() => providers.deleteSpeechModel("tiny"), "delete_speech_model", { id: "tiny" }],
+  [() => providers.engineReadiness(), "engine_readiness"], [() => providers.engineReadiness(draft), "engine_readiness", { settings: draft }], [() => providers.importGlossary(), "import_glossary"], [() => providers.exportGlossary(profiles), "export_glossary", { profiles }], [() => providers.clearTranslationCache(), "clear_translation_cache"],
+  [() => providers.detectDocker(), "detect_docker"], [() => app.shortcutStatus(), "shortcut_status"], [() => app.checkUpdate(), "check_update"], [() => app.installUpdate(), "install_update"], [() => app.exportDiagnostics(), "export_diagnostics"],
+  [() => app.dataStats(), "data_stats"], [() => app.runtimeStats(), "runtime_stats"], [() => app.openLogsDir(), "open_logs_dir"],
+];
+describe("api contract", () => {
+  it("forwards exact command names and camelCase args", async () => {
+    for (const [call, command, args] of CALLS) {
+      await call();
+      if (args === undefined) expect(invoke).toHaveBeenLastCalledWith(command);
+      else expect(invoke).toHaveBeenLastCalledWith(command, args);
+    }
+    expect(app.UPDATE_INFO_QUERY_KEY).toEqual(["update-info"]);
   });
 });

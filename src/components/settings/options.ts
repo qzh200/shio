@@ -1,28 +1,6 @@
 import type { LlmDomainPreset, OverlaySnap, OverlayStylePreset, UiLanguage } from "@/types";
-export const OVERLAY_STYLE_PRESET_OPTIONS: ReadonlyArray<{ value: OverlayStylePreset; label: string }> = [
-  { value: "classic", label: "经典" },
-  { value: "cinema", label: "影院" },
-  { value: "minimal", label: "极简" },
-  { value: "high-contrast", label: "高对比" },
-  { value: "custom", label: "自定义" },
-];
-export const OVERLAY_SNAP_OPTIONS: ReadonlyArray<{ value: OverlaySnap; label: string }> = [
-  { value: "none", label: "不吸附" },
-  { value: "top-center", label: "顶部居中" },
-  { value: "bottom-center", label: "底部居中" },
-  { value: "top-left", label: "左上角" },
-  { value: "top-right", label: "右上角" },
-  { value: "bottom-left", label: "左下角" },
-  { value: "bottom-right", label: "右下角" },
-];
-export const LLM_DOMAIN_OPTIONS: ReadonlyArray<{ value: LlmDomainPreset; label: string }> = [
-  { value: "general", label: "通用" },
-  { value: "game", label: "游戏" },
-  { value: "anime", label: "动漫" },
-  { value: "tech", label: "技术" },
-  { value: "meeting", label: "会议" },
-];
-export const UI_LANGUAGE_OPTIONS: ReadonlyArray<{ value: UiLanguage; label: string }> = [
-  { value: "zh", label: "简体中文" },
-  { value: "en", label: "English" },
-];
+const options = <T extends string>(pairs: ReadonlyArray<readonly [T, string]>): ReadonlyArray<{ value: T; label: string }> => pairs.map(([value, label]) => ({ value, label }));
+export const OVERLAY_STYLE_PRESET_OPTIONS = options<OverlayStylePreset>([["classic", "经典"], ["cinema", "影院"], ["minimal", "极简"], ["high-contrast", "高对比"], ["custom", "自定义"]]);
+export const OVERLAY_SNAP_OPTIONS = options<OverlaySnap>([["none", "不吸附"], ["top-center", "顶部居中"], ["bottom-center", "底部居中"], ["top-left", "左上角"], ["top-right", "右上角"], ["bottom-left", "左下角"], ["bottom-right", "右下角"]]);
+export const LLM_DOMAIN_OPTIONS = options<LlmDomainPreset>([["general", "通用"], ["game", "游戏"], ["anime", "动漫"], ["tech", "技术"], ["meeting", "会议"]]);
+export const UI_LANGUAGE_OPTIONS = options<UiLanguage>([["zh", "简体中文"], ["en", "English"]]);

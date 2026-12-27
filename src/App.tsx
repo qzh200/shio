@@ -11,25 +11,19 @@ import { AppShell } from "@/components/layout/AppShell";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { OverlayApp } from "@/features/overlay/OverlayApp";
 function AppContent() {
-  const windowLabel = getCurrentWindow().label;
-  const queryClient = useQueryClient();
+  const windowLabel = getCurrentWindow().label, queryClient = useQueryClient();
   const { data: settings } = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const resolvedTheme: ResolvedTheme = useTheme(settings?.general.theme ?? "system");
   useEffect(() => {
-    let disposed = false;
-    const unlisteners: UnlistenFn[] = [];
+    let disposed = false; const unlisteners: UnlistenFn[] = [];
     const register = (subscription: Promise<UnlistenFn>, label: string) => subscription.then((unlisten) => (disposed ? unlisten() : unlisteners.push(unlisten))).catch((error: unknown) => console.error(`订阅 ${label} 事件失败`, error));
     register(onSettingsChanged((next) => queryClient.setQueryData(["settings"], next)), "settings-changed");
     register(onModelDownload((payload) => {
       queryClient.setQueryData<Record<string, ModelDownloadPayload>>(MODEL_DOWNLOADS_QUERY_KEY, (previous) => ({ ...(previous ?? {}), [payload.name]: payload }));
       if (!payload.done) return;
-      void queryClient.invalidateQueries({ queryKey: ["speech-models"] });
-      void queryClient.invalidateQueries({ queryKey: ["engine-readiness"] });
+      void queryClient.invalidateQueries({ queryKey: ["speech-models"] }); void queryClient.invalidateQueries({ queryKey: ["engine-readiness"] });
     }), "model-download");
-    return () => {
-      disposed = true;
-      unlisteners.forEach((unlisten) => unlisten());
-    };
+    return () => { disposed = true; unlisteners.forEach((unlisten) => unlisten()); };
   }, [queryClient]);
   const overlay = windowLabel === "overlay" || windowLabel === "overlay-secondary";
   const toaster = <Toaster theme={resolvedTheme} position={overlay ? "bottom-center" : "bottom-right"} richColors closeButton toastOptions={overlay ? undefined : { classNames: { toast: "!rounded-xl !border !border-[var(--border-strong)] !shadow-lift !font-sans" } }} />;
