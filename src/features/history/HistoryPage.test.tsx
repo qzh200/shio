@@ -80,6 +80,14 @@ function setupInvoke(overrides: Record<string, unknown> = {}) {
       session_audio_path: null,
       search_history: [],
       list_tags: [],
+      update_segment_speaker: (args?: Record<string, unknown>) => ({ ...SEGMENTS[0], speaker: typeof args?.speaker === "string" ? args.speaker : null }),
+      retranslate_segments: 0,
+      delete_segments: (args?: Record<string, unknown>) => (Array.isArray(args?.ids) ? args.ids.length : 0),
+      delete_sessions: (args?: Record<string, unknown>) => (Array.isArray(args?.ids) ? args.ids.length : 0),
+      set_sessions_tags: (args?: Record<string, unknown>) => (Array.isArray(args?.ids) ? args.ids.length : 0),
+      replace_in_session: 0,
+      export_sessions: null,
+      export_session_audio: null,
       ...overrides,
     }),
   );
@@ -179,5 +187,82 @@ describe("HistoryPage", () => {
     const tagInput = screen.getByLabelText("添加标签");
     await user.type(tagInput, "会议{Enter}");
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("set_session_tags", { sessionId: 1, tags: ["会议"] }));
+  });
+
+  it("exports session audio from the playback bar", async () => {
+    setupInvoke({
+      list_sessions_page: { items: [SESSION], total: 1 },
+      session_segments: SEGMENTS,
+      session_audio_path: "C:\\audio\\session.wav",
+      export_session_audio: "C:\\exports\\session.wav",
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<HistoryPage />, { pipeline: true });
+
+    const exportButton = await screen.findByRole("button", { name: "导出录音" });
+    await user.click(exportButton);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("export_session_audio", { sessionId: 1 }));
+  });
+
+  it("retranslates selected segments from the multi-select toolbar", async () => {
+    setupInvoke({
+      list_sessions_page: { items: [SESSION], total: 1 },
+      session_segments: SEGMENTS,
+      retranslate_segments: 1,
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<HistoryPage />, { pipeline: true });
+    await screen.findByText("你好");
+
+    await user.click(screen.getByRole("button", { name: "选择字幕" }));
+    expect(screen.getByText("已选 0 段")).toBeInTheDocument();
+    const checkboxes = await screen.findAllByRole("checkbox", { name: /选择字幕/ });
+    expect(checkboxes).toHaveLength(2);
+    await user.click(checkboxes[0]);
+    expect(screen.getByText("已选 1 段")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "重译所选" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("retranslate_segments", { sessionId: 1, segmentIds: [11], force: false }));
+  });
+
+  it("opens find and replace from the more menu and invokes replace_in_session", async () => {
+    setupInvoke({
+      list_sessions_page: { items: [SESSION], total: 1 },
+      session_segments: SEGMENTS,
+      replace_in_session: 1,
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<HistoryPage />, { pipeline: true });
+    await screen.findByText("你好");
+
+    const more = screen.getByRole("button", { name: "更多" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    await user.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    await user.click(screen.getByRole("button", { name: "查找替换" }));
+
+    await user.type(await screen.findByLabelText("查找"), "hello");
+    await user.type(screen.getByLabelText("替换为"), "hi");
+    await user.click(screen.getByRole("button", { name: "原文" }));
+    await user.click(screen.getByRole("button", { name: "替换" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("replace_in_session", { sessionId: 1, query: "hello", replacement: "hi", fields: "original" }));
+  });
+
+  it("updates the segment speaker when editing a subtitle", async () => {
+    setupInvoke({
+      list_sessions_page: { items: [SESSION], total: 1 },
+      session_segments: SEGMENTS,
+      update_segment: (args?: Record<string, unknown>) => ({ ...SEGMENTS[0], ...args, edited: true }),
+      update_segment_speaker: (args?: Record<string, unknown>) => ({ ...SEGMENTS[0], speaker: typeof args?.speaker === "string" ? args.speaker : null }),
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<HistoryPage />, { pipeline: true });
+    await screen.findByText("你好");
+
+    await user.click(screen.getAllByRole("button", { name: "编辑字幕" })[0]);
+    await user.type(await screen.findByLabelText("说话人（可选）"), "Alice");
+    await user.click(screen.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("update_segment", expect.objectContaining({ segmentId: 11, speaker: "Alice" })));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("update_segment_speaker", { segmentId: 11, speaker: "Alice" }));
   });
 });

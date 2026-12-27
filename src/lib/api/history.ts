@@ -10,6 +10,7 @@ import type {
   SessionSummary,
   SubtitleSegment,
   SummaryResult,
+  TranslationMemoryEntry,
   UsageReport,
   UsageStats,
   VoiceprintInfo,
@@ -21,6 +22,7 @@ export interface SegmentEditPatch {
   translated?: string;
   translatedSecondary?: string;
   translatedExtra?: string[];
+  speaker?: string;
 }
 export interface ExportOptions {
   variant?: ExportVariant;
@@ -76,6 +78,27 @@ export const exportLibrary = (format: ExportFormat, variant?: ExportVariant) =>
 export const setSessionFavorite = (sessionId: number, favorite: boolean) =>
   invoke<void>("set_session_favorite", { sessionId, favorite });
 export const deleteSegment = (segmentId: number) => invoke<void>("delete_segment", { segmentId });
+export const deleteSessions = (ids: number[]) => invoke<number>("delete_sessions", { ids });
+export const deleteSegments = (ids: number[]) => invoke<number>("delete_segments", { ids });
+export const setSessionsTags = (ids: number[], tags: string[]) =>
+  invoke<number>("set_sessions_tags", { ids, tags });
+export const replaceInSession = (
+  sessionId: number,
+  query: string,
+  replacement: string,
+  fields: "original" | "translated" | "both",
+) => invoke<number>("replace_in_session", { sessionId, query, replacement, fields });
+export const updateSegmentSpeaker = (segmentId: number, speaker: string | null) =>
+  invoke<SubtitleSegment>("update_segment_speaker", { segmentId, speaker });
+export const exportSessions = (ids: number[], format: ExportFormat, variant?: ExportVariant) =>
+  variant !== undefined
+    ? invoke<string | null>("export_sessions", { ids, format, variant })
+    : invoke<string | null>("export_sessions", { ids, format });
+export const listTranslationMemory = () =>
+  invoke<TranslationMemoryEntry[]>("list_translation_memory");
+export const deleteTranslationMemory = (id: number) =>
+  invoke<void>("delete_translation_memory", { id });
+export const clearTranslationMemory = () => invoke<number>("clear_translation_memory");
 export const usageStats = (days: number) => invoke<UsageStats>("usage_stats", { days });
 export const usageReport = (days: number) => invoke<UsageReport>("usage_report", { days });
 export const exportUsageReport = (format: UsageReportFormat) =>

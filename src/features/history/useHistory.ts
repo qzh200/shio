@@ -40,6 +40,7 @@ export interface UseHistoryResult {
   retranslatingId: number | null; retranslateSession: (sessionId: number, onlyFailed: boolean) => Promise<number | null>;
   favoritePendingId: number | null; toggleFavorite: (sessionId: number, favorite: boolean) => Promise<boolean>;
   deletingSegmentId: number | null; deleteSegment: (sessionId: number, segmentId: number) => Promise<DeleteSegmentOutcome>;
+  deleteSegments: (sessionId: number, segmentIds: number[]) => Promise<number | null>;
   isPruningHistory: boolean; pruneHistory: () => Promise<number | null>;
   isBackingUp: boolean; backupData: () => Promise<ExportOutcome>;
   isRestoring: boolean; restoreBackup: () => Promise<ExportOutcome>;
@@ -352,14 +353,44 @@ export function useHistory({ live = false, search = "", favoritesOnly = false, f
       return { ok: false, error };
     }
   };
+  const deleteSegments = async (sessionId: number, segmentIds: number[]): Promise<number | null> => {
+    try {
+      const count = await api.deleteSegments(segmentIds);
+      const ids = new Set(segmentIds);
+      queryClient.setQueryData<SubtitleSegment[]>([SEGMENTS_KEY, sessionId], (previous) => previous?.filter((segment) => !ids.has(segment.id)));
+      patchSession(queryClient, sessionId, (session) => ({ ...session, segmentCount: Math.max(0, session.segmentCount - count) }));
+      updateSearchResults(queryClient, (result) => {
+        if (result.session.id !== sessionId) return result;
+        const matches = result.matches.filter((match) => !ids.has(match.id));
+        const removed = result.matches.length - matches.length;
+        return {
+          ...result,
+          session: { ...result.session, segmentCount: Math.max(0, result.session.segmentCount - count) },
+          matches,
+          matchCount: Math.max(0, result.matchCount - removed),
+        };
+      });
+      toast.success(t("已删除 {count} 段字幕", { count }));
+      refreshSummaries(queryClient);
+      return count;
+    } catch (error) {
+      toast.error(t("{prefix}：{error}", { prefix: t("删除字幕失败"), error: toErrorMessage(error) }));
+      return null;
+    }
+  };
   const updateSegment = async (segmentId: number, patch: api.SegmentEditPatch): Promise<SubtitleSegment | null> => {
     try {
       const updated = await api.updateSegment(segmentId, patch);
-      queryClient.setQueryData<SubtitleSegment[]>([SEGMENTS_KEY, updated.sessionId], (previous) => previous?.map((segment) => (segment.id === updated.id ? updated : segment)));
-      updateSearchResults(queryClient, (result) => result.matches.some((match) => match.id === updated.id) ? { ...result, matches: result.matches.map((match) => (match.id === updated.id ? updated : match)) } : result);
+      let merged = updated;
+      if (patch.speaker !== undefined) {
+        const speakerUpdated = await api.updateSegmentSpeaker(segmentId, patch.speaker.trim() || null);
+        merged = { ...updated, speaker: speakerUpdated.speaker };
+      }
+      queryClient.setQueryData<SubtitleSegment[]>([SEGMENTS_KEY, merged.sessionId], (previous) => previous?.map((segment) => (segment.id === merged.id ? merged : segment)));
+      updateSearchResults(queryClient, (result) => result.matches.some((match) => match.id === merged.id) ? { ...result, matches: result.matches.map((match) => (match.id === merged.id ? merged : match)) } : result);
       toast.success(t("已保存字幕修改"));
       refreshSummaries(queryClient);
-      return updated;
+      return merged;
     } catch (error) {
       toast.error(t("{prefix}：{error}", { prefix: t("保存字幕修改失败"), error: toErrorMessage(error) }));
       return null;
@@ -424,7 +455,7 @@ export function useHistory({ live = false, search = "", favoritesOnly = false, f
     removeSession, clearAll, exportSession, exportLibrary, isExportingLibrary: libraryExportMutation.isPending,
     renameSession, retryingIds, retrySegment, retranslatingId, retranslateSession, updateSegment, cancelRetranslate, retranslateSegments,
     favoritePendingId: favoriteMutation.isPending ? (favoriteMutation.variables?.sessionId ?? null) : null, toggleFavorite,
-    deletingSegmentId: segmentDeleteMutation.isPending ? (segmentDeleteMutation.variables ?? null) : null, deleteSegment,
+    deletingSegmentId: segmentDeleteMutation.isPending ? (segmentDeleteMutation.variables ?? null) : null, deleteSegment, deleteSegments,
     isPruningHistory: pruneMutation.isPending, pruneHistory,
     isBackingUp: backupMutation.isPending, backupData,
     isRestoring: restoreMutation.isPending, restoreBackup,

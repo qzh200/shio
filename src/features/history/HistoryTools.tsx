@@ -63,11 +63,13 @@ export function EditSegmentDialog({ segment, pending, onClose, onSave }: { segme
   const [translated, setTranslated] = useState(segment.translated ?? "");
   const [secondary, setSecondary] = useState(segment.translatedSecondary ?? "");
   const [extras, setExtras] = useState(segment.translatedExtra.join("\n"));
+  const [speaker, setSpeaker] = useState(segment.speaker ?? "");
   useEffect(() => {
     setOriginal(segment.original);
     setTranslated(segment.translated ?? "");
     setSecondary(segment.translatedSecondary ?? "");
     setExtras(segment.translatedExtra.join("\n"));
+    setSpeaker(segment.speaker ?? "");
   }, [segment]);
   const handleSave = () => {
     const extraLines = extras.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
@@ -76,6 +78,7 @@ export function EditSegmentDialog({ segment, pending, onClose, onSave }: { segme
       translated: translated.trim(),
       translatedSecondary: secondary.trim(),
       translatedExtra: extraLines,
+      speaker: speaker.trim(),
     });
   };
   return (
@@ -87,6 +90,8 @@ export function EditSegmentDialog({ segment, pending, onClose, onSave }: { segme
           <div className="flex flex-col gap-1.5"><Label htmlFor="edit-translated">{t("译文")}</Label><textarea id="edit-translated" value={translated} disabled={pending} onChange={(event) => setTranslated(event.target.value)} className={TEXTAREA} /></div>
           <div className="flex flex-col gap-1.5"><Label htmlFor="edit-secondary">{t("次要译文（可选）")}</Label><textarea id="edit-secondary" value={secondary} disabled={pending} onChange={(event) => setSecondary(event.target.value)} className={TEXTAREA} /></div>
           <div className="flex flex-col gap-1.5"><Label htmlFor="edit-extras">{t("额外译文（每行一个）")}</Label><textarea id="edit-extras" value={extras} disabled={pending} onChange={(event) => setExtras(event.target.value)} className={TEXTAREA} /></div>
+          <div className="flex flex-col gap-1.5"><Label htmlFor="edit-speaker">{t("说话人（可选）")}</Label><Input id="edit-speaker" value={speaker} maxLength={60} disabled={pending} placeholder={t("说话人（可选）")} onChange={(event) => setSpeaker(event.target.value)} className="h-8 text-xs" /></div>
+          <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("保存译文后会自动记住该译法，后续相同原文优先复用（可在翻译服务设置中管理译文偏好记忆）。")}</p>
         </div>
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={onClose} disabled={pending}>{t("取消")}</Button>
@@ -265,6 +270,77 @@ export function SpeakerRenameDialog({ sessionId, speakers, onClose }: { sessionI
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={onClose} disabled={pending}>{t("取消")}</Button>
           <Button size="sm" onClick={() => void handleRename()} disabled={pending || speakers.length === 0 || !from || to.trim().length === 0} aria-busy={pending}>{pending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}{t("确认重命名")}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function FindReplaceDialog({ sessionId, onClose }: { sessionId: number; onClose: () => void }) {
+  const { t } = useI18n();
+  const queryClient = useQueryClient();
+  const [query, setQuery] = useState("");
+  const [replacement, setReplacement] = useState("");
+  const [fields, setFields] = useState<"original" | "translated" | "both">("both");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const handleConfirm = async () => {
+    const needle = query.trim();
+    if (!needle || pending) return;
+    setPending(true);
+    setError(null);
+    try {
+      const count = await api.replaceInSession(sessionId, needle, replacement, fields);
+      toast.success(t("已替换 {count} 段字幕", { count }));
+      void queryClient.invalidateQueries({ queryKey: ["session-segments", sessionId] });
+      void queryClient.invalidateQueries({ queryKey: ["history-search"] });
+      void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      onClose();
+    } catch (err) {
+      setError(toErrorMessage(err));
+      toast.error(t("{prefix}：{error}", { prefix: t("替换失败"), error: toErrorMessage(err) }));
+    } finally { setPending(false); }
+  };
+  return (
+    <Dialog open onOpenChange={(next) => { if (!next && !pending) onClose(); }}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>{t("查找替换")}</DialogTitle><DialogDescription>{t("在当前会话的字幕中查找文本并批量替换，此操作不可撤销。")}</DialogDescription></DialogHeader>
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-1.5"><Label htmlFor="replace-query">{t("查找")}</Label><Input id="replace-query" autoFocus value={query} disabled={pending} onChange={(event) => setQuery(event.target.value)} className="h-8 text-xs" /></div>
+          <div className="flex flex-col gap-1.5"><Label htmlFor="replace-value">{t("替换为")}</Label><Input id="replace-value" value={replacement} disabled={pending} onChange={(event) => setReplacement(event.target.value)} className="h-8 text-xs" /></div>
+          <div className="flex flex-col gap-1.5"><Label>{t("范围")}</Label>
+            <div role="group" aria-label={t("范围")} className="segmented w-fit">
+              {(["original", "translated", "both"] as const).map((option) => (
+                <button key={option} type="button" aria-pressed={fields === option} disabled={pending} onClick={() => setFields(option)} className="segmented-item">{t(option === "original" ? "原文" : option === "translated" ? "译文" : "两者")}</button>
+              ))}
+            </div>
+          </div>
+          {error ? <div role="alert" className="rounded-lg border border-destructive/25 bg-destructive/[0.07] px-3 py-2 text-xs leading-relaxed text-destructive-text">{error}</div> : null}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={onClose} disabled={pending}>{t("取消")}</Button>
+          <Button size="sm" onClick={() => void handleConfirm()} disabled={pending || query.trim().length === 0} aria-busy={pending}>{pending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}{t("替换")}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function SessionTagsDialog({ count, pending, onClose, onConfirm }: { count: number; pending: boolean; onClose: () => void; onConfirm: (tags: string[]) => void }) {
+  const { t } = useI18n();
+  const [value, setValue] = useState("");
+  const uniqueTags = [...new Set(value.split(/[,，]/).map((tag) => tag.trim()).filter((tag) => tag.length > 0))];
+  return (
+    <Dialog open onOpenChange={(next) => { if (!next && !pending) onClose(); }}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>{t("设置标签")}</DialogTitle><DialogDescription>{t("为所选 {count} 个会话设置标签（用逗号分隔），将覆盖原有标签。", { count })}</DialogDescription></DialogHeader>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="batch-tags">{t("标签（逗号分隔）")}</Label>
+          <Input id="batch-tags" autoFocus value={value} maxLength={200} disabled={pending} placeholder={t("例如：会议, 重要")} onChange={(event) => setValue(event.target.value)} className="h-8 text-xs" />
+        </div>
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={onClose} disabled={pending}>{t("取消")}</Button>
+          <Button size="sm" onClick={() => onConfirm(uniqueTags)} disabled={pending || uniqueTags.length === 0} aria-busy={pending}>{pending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}{t("保存标签")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
