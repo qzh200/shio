@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"; import type { SessionSummary } from "@/types"; import { groupSessionsByDay } from "./sessionGroups";
 
-const makeSession = (id: number, startedAt: string): SessionSummary => ({ id, startedAt, endedAt: null, sourceLang: "en", targetLang: "zh-CN", title: null, favorite: false, segmentCount: 0, preview: null, tags: [], summary: null });
+const makeSession = (id: number, startedAt: string): SessionSummary => ({ id, startedAt, endedAt: null, sourceLang: "en", targetLang: "zh-CN", title: null, titleAuto: false, favorite: false, segmentCount: 0, preview: null });
 
 describe("groupSessionsByDay", () => {
   it("groups sessions into today, yesterday and earlier by local calendar day", () => {

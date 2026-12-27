@@ -4,7 +4,7 @@ import { copyToClipboard, formatSegmentForCopy, formatSegmentsForCopy } from "./
 import type { SubtitleSegment } from "@/types";
 
 const segment = (original: string, translated: string | null): SubtitleSegment => ({
-  id: 1, sessionId: 1, tsMs: 0, original, translated, translatedSecondary: null, detectedLang: null, targetLang: null, speaker: null, durationMs: 0, latencyMs: 0, translatedExtra: [], edited: false, translationSkipped: false, asrMs: 0, translateMs: 0,
+  id: 1, sessionId: 1, tsMs: 0, original, translated, translatedSecondary: null, detectedLang: null, targetLang: null, durationMs: 0, latencyMs: 0, translatedExtra: [], edited: false, translationSkipped: false, asrMs: 0, translateMs: 0,
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
