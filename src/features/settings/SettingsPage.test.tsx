@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { applySettingsPatch, IDLE_PIPELINE_STATE, makeSettings } from "@/test/fixtures";
@@ -26,6 +26,12 @@ function setupInvoke(overrides: Record<string, unknown> = {}) {
       list_audio_processes: [],
       patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(settings, args?.patch),
       reset_settings_section: settings,
+      test_audio_capture: { text: "你好世界", detectedLanguage: "zh", rms: 0.05, peak: 0.2, threshold: 0.01, voicedMs: 1200, durationMs: 3000 },
+      list_translation_memory: [],
+      delete_translation_memory: 1,
+      clear_translation_memory: 0,
+      stop_session: IDLE_PIPELINE_STATE,
+      start_session: { running: true, sessionId: 2, phase: "listening", error: null },
       ...overrides,
     }),
   );
@@ -64,6 +70,63 @@ describe("SettingsPage", () => {
     renderWithProviders(<SettingsPage section="appearance" />, { pipeline: true });
 
     expect(await screen.findByText(/翻译服务、分段参数与术语表即时生效/)).toBeInTheDocument();
+  });
+
+  it("restarts the session from the running notice", async () => {
+    const user = userEvent.setup();
+    const stop = vi.fn(() => IDLE_PIPELINE_STATE);
+    const start = vi.fn(() => ({ running: true, sessionId: 2, phase: "listening", error: null }));
+    setupInvoke({ pipeline_state: { running: true, sessionId: 1, phase: "listening", error: null }, stop_session: stop, start_session: start });
+    renderWithProviders(<SettingsPage section="appearance" />, { pipeline: true });
+
+    await user.click(await screen.findByRole("button", { name: "重启会话应用" }));
+    await waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+  });
+
+  it("shows saving and saved indicators around an in-flight settings patch", async () => {
+    const user = userEvent.setup();
+    let release: (() => void) | null = null;
+    setupInvoke({
+      patch_settings: (args?: Record<string, unknown>) => new Promise<Settings>((resolve) => { release = () => resolve(applySettingsPatch(settings, args?.patch)); }),
+    });
+    renderWithProviders(<SettingsPage section="audio" />, { pipeline: true });
+
+    await screen.findByRole("heading", { name: "音频" });
+    await user.click(screen.getByRole("button", { name: "麦克风" }));
+    expect(await screen.findByText("保存中…")).toBeInTheDocument();
+    await waitFor(() => expect(release).not.toBeNull());
+    act(() => release?.());
+    expect(await screen.findByText("已保存")).toBeInTheDocument();
+    expect(screen.queryByText("保存中…")).not.toBeInTheDocument();
+  });
+
+  it("runs an audio capture test and renders level, duration and recognized text", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage section="audio" />, { pipeline: true });
+
+    await screen.findByRole("heading", { name: "音频" });
+    expect(screen.getAllByText("下次会话生效").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: "试音 3 秒" }));
+    expect(await screen.findByText(/试音结果/)).toBeInTheDocument();
+    expect(screen.getByText(/电平 5.0% · 阈值 1.0%/)).toBeInTheDocument();
+    expect(screen.getByText("你好世界")).toBeInTheDocument();
+  });
+
+  it("lists translation memory entries and deletes one", async () => {
+    const user = userEvent.setup();
+    const remove = vi.fn(() => 1);
+    setupInvoke({
+      list_translation_memory: [{ id: 7, source: "hello", targetLang: "zh-CN", translated: "你好", updatedAt: "2026-01-01T00:00:00Z" }],
+      delete_translation_memory: remove,
+    });
+    renderWithProviders(<SettingsPage section="translation" />, { pipeline: true });
+
+    expect(await screen.findByText("hello")).toBeInTheDocument();
+    expect(screen.getByText("你好")).toBeInTheDocument();
+    expect(screen.getByText("zh-CN")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "删除译文记忆" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith({ id: 7 }));
   });
 
   it("shows an error panel with retry when settings fail to load", async () => {

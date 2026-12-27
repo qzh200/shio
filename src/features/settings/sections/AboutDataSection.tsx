@@ -7,19 +7,23 @@ import { checkUpdate, dataStats, exportDiagnostics, installUpdate, openLogsDir, 
 import { onUpdateProgress, type UnlistenFn } from "@/lib/api/events";
 import { backupData, clearHistory, pruneHistory, restoreBackup } from "@/lib/api/history";
 import { appInfo, openDataDir } from "@/lib/api/session";
-import { setSyncPassphrase, syncExport, syncImport, syncNow } from "@/lib/api/sync";
+import { setSyncPassphrase, syncExport, syncImport, syncNow, syncStatus } from "@/lib/api/sync";
 import { formatBytes } from "@/lib/format";
 import { useI18n, type Translate } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type { HistorySettings, RuntimeStatsSnapshot, SyncResult, SyncSettings, UpdateInfo, UpdateProgressPayload } from "@/types";
+import type { HistorySettings, RuntimeStatsSnapshot, SyncConflict, SyncResult, SyncSettings, UpdateInfo, UpdateProgressPayload } from "@/types";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ActionCard, BusyButton, ConfirmDialog, NumberField, NumberSliderField, SettingTextInput, SubHeading, SwitchRow } from "@/components/settings/fields";
 import { SETTINGS_QUERY_KEY, usePatchSettings, useResetSettings, useSecretStatus, useSettingsData } from "../useSettings";
 export interface AboutDataSectionProps { running: boolean }
+const AUTO_SYNC_INTERVAL_OPTIONS = [0, 5, 15, 30, 60] as const;
+const AUTO_SYNC_REFETCH_MS = 30_000;
 const LoadingLine = ({ label }: { label: string }) => <p className="flex items-center gap-2 text-[13px] text-ink-muted"><LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />{label}</p>;
 const RetryError = ({ label, error, busy, onRetry }: { label: string; error: unknown; busy: boolean; onRetry: () => void }) => {
   const { t } = useI18n();
@@ -28,6 +32,25 @@ const RetryError = ({ label, error, busy, onRetry }: { label: string; error: unk
       <TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
       <span>{t("{prefix}：{error}", { prefix: label, error: toErrorMessage(error) })}</span>
       <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => void onRetry()} disabled={busy}><RefreshCw aria-hidden="true" />{t("重试")}</Button>
+    </div>
+  );
+};
+const SyncConflictList = ({ conflicts }: { conflicts: SyncConflict[] }) => {
+  const { t } = useI18n();
+  return (
+    <div data-testid="sync-conflicts" className="flex flex-col gap-1.5 border-t border-line pt-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11.5px] font-medium text-ink-muted">{t("合并冲突")}</span>
+        <Badge variant="warning">{t("冲突 {count} 个", { count: conflicts.length })}</Badge>
+      </div>
+      <ul className="flex flex-col gap-1.5">
+        {conflicts.map((conflict, index) => (
+          <li key={`${conflict.syncId}-${index}`} className="flex flex-col gap-0.5 rounded-lg border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-2.5 py-2 text-[11.5px]">
+            <span className="break-words font-medium text-ink">{conflict.title || conflict.syncId}</span>
+            <span className="text-ink-faint">{t("本地 {local} 段 / 远端 {remote} 段 / 新增 {merged} 段", { local: conflict.localSegments, remote: conflict.remoteSegments, merged: conflict.mergedSegments })}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 };
@@ -82,10 +105,17 @@ export function AboutDataSection({ running }: AboutDataSectionProps) {
   const [pickingDir, setPickingDir] = useState(false);
   const [syncPassphrase, setSyncPassphraseInput] = useState("");
   const [syncBusy, setSyncBusy] = useState<null | "now" | "export" | "import">(null), [syncError, setSyncError] = useState<string | null>(null), [syncResult, setSyncResult] = useState<SyncResult | null>(null);
+  const autoSyncActive = (syncSettings?.enabled ?? false) && (syncSettings?.autoSyncIntervalMin ?? 0) > 0;
+  const syncStatusQuery = useQuery({ queryKey: ["sync-status"], queryFn: syncStatus, refetchInterval: autoSyncActive ? AUTO_SYNC_REFETCH_MS : false });
   const infoQuery = useQuery({ queryKey: ["app-info"], queryFn: appInfo, staleTime: Infinity });
   const statsQuery = useQuery({ queryKey: ["data-stats"], queryFn: dataStats });
   const runtimeQuery = useQuery<RuntimeStatsSnapshot>({ queryKey: ["runtime-stats"], queryFn: runtimeStats });
   const info = infoQuery.data, stats = statsQuery.data, runtime = runtimeQuery.data;
+  const displayedSyncResult = syncResult ?? syncStatusQuery.data ?? null;
+  const appendConflicts = (message: string, result: SyncResult) => {
+    const conflicts = result.conflicts?.length ?? 0;
+    return conflicts > 0 ? `${message}，${t("冲突 {count} 个", { count: conflicts })}` : message;
+  };
   useEffect(() => {
     let unlisten: UnlistenFn | undefined, disposed = false;
     onUpdateProgress(setUpdateProgress).then((fn) => { if (disposed) fn(); else unlisten = fn; }).catch((error) => console.error("订阅 update-progress 事件失败", error));
@@ -213,7 +243,7 @@ export function AboutDataSection({ running }: AboutDataSectionProps) {
       if (passphrase !== "") await setSyncPassphrase(passphrase);
       const result = await syncNow();
       setSyncResult(result);
-      toast.success(t("同步完成：导入 {imported} 个会话（跳过 {skipped}），导出 {exported} 个会话", { imported: result.importedSessions, skipped: result.skippedSessions, exported: result.exportedSessions }));
+      toast.success(appendConflicts(t("同步完成：导入 {imported} 个会话（跳过 {skipped}），导出 {exported} 个会话，合并 {merged} 段", { imported: result.importedSessions, skipped: result.skippedSessions, exported: result.exportedSessions, merged: result.mergedSegments ?? 0 }), result));
       refreshAfterSync();
     } catch (error) { const message = toErrorMessage(error); setSyncError(message); toast.error(t("{prefix}：{error}", { prefix: t("立即同步失败"), error: message })); }
     finally { setSyncBusy(null); }
@@ -227,7 +257,7 @@ export function AboutDataSection({ running }: AboutDataSectionProps) {
       const result = await syncExport(passphrase);
       if (result === null) { toast.message(t("已取消")); return; }
       setSyncResult(result);
-      toast.success(t("加密包已导出：{path}", { path: result.path }));
+      toast.success(appendConflicts(t("加密包已导出：{path}", { path: result.path }), result));
     } catch (error) { const message = toErrorMessage(error); setSyncError(message); toast.error(t("{prefix}：{error}", { prefix: t("导出加密包失败"), error: message })); }
     finally { setSyncBusy(null); }
   };
@@ -240,7 +270,7 @@ export function AboutDataSection({ running }: AboutDataSectionProps) {
       const result = await syncImport(passphrase);
       if (result === null) { toast.message(t("已取消")); return; }
       setSyncResult(result);
-      toast.success(t("已导入 {imported} 个会话（跳过 {skipped}）", { imported: result.importedSessions, skipped: result.skippedSessions }));
+      toast.success(appendConflicts(t("已导入 {imported} 个会话（跳过 {skipped}）", { imported: result.importedSessions, skipped: result.skippedSessions }), result));
       refreshAfterSync();
     } catch (error) { const message = toErrorMessage(error); setSyncError(message); toast.error(t("{prefix}：{error}", { prefix: t("导入加密包失败"), error: message })); }
     finally { setSyncBusy(null); }
@@ -323,6 +353,16 @@ export function AboutDataSection({ running }: AboutDataSectionProps) {
           <p className="text-[11px] leading-relaxed text-ink-faint">{t("建议选择网盘同步文件夹或局域网共享目录。")}</p>
         </div>
         <div className="flex flex-col gap-2">
+          <Label htmlFor="settings-sync-auto-interval">{t("自动同步间隔")}</Label>
+          <Select value={String(syncSettings?.autoSyncIntervalMin ?? 0)} disabled={!syncSettings} onValueChange={(next) => commitSync({ autoSyncIntervalMin: Number(next) })}>
+            <SelectTrigger id="settings-sync-auto-interval" className="sm:w-52" aria-label={t("自动同步间隔")}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {AUTO_SYNC_INTERVAL_OPTIONS.map((minutes) => <SelectItem key={minutes} value={String(minutes)}>{minutes === 0 ? t("关闭自动同步") : t("{minutes} 分钟", { minutes })}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <p className="text-[11px] leading-relaxed text-ink-faint">{t("开启同步并保存口令后，应用会按间隔自动合并同步目录中的加密包；关闭为 0。")}</p>
+        </div>
+        <div className="flex flex-col gap-2">
           <Label htmlFor="settings-sync-passphrase">{t("同步口令")}</Label>
           <Input id="settings-sync-passphrase" type="password" autoComplete="off" spellCheck={false} value={syncPassphrase} disabled={syncBusy !== null} placeholder={t("输入同步口令")} onChange={(event) => { setSyncPassphraseInput(event.target.value); if (syncError) setSyncError(null); }} />
           <p className="text-[11px] leading-relaxed text-ink-faint">{t("用于加密同步包；导出/导入成功后口令会保存到系统凭据库，供「立即同步」使用。")}</p>
@@ -333,13 +373,14 @@ export function AboutDataSection({ running }: AboutDataSectionProps) {
           <BusyButton variant="outline" icon={Download} busy={syncBusy === "import"} disabled={syncBusy !== null} onClick={() => void handleSyncImport()}>{t("导入加密包")}</BusyButton>
         </div>
         {syncError ? <p role="alert" className="break-words text-xs text-destructive-text">{syncError}</p> : null}
-        {syncResult ? (
+        {displayedSyncResult ? (
           <div data-testid="sync-result" className="panel-inset flex flex-col gap-2 p-3.5">
             <p className="flex items-center gap-1.5 text-[11px] font-medium text-success-text"><KeyRound className="h-3.5 w-3.5" aria-hidden="true" />{t("上次同步结果")}</p>
             <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
-              {([[t("导入会话"), syncResult.importedSessions], [t("跳过会话"), syncResult.skippedSessions], [t("导入字幕段"), syncResult.importedSegments], [t("导出会话"), syncResult.exportedSessions]] as const).map(([label, value]) => <div key={label} className="flex items-center justify-between gap-3 text-[12px]"><dt className="text-ink-faint">{label}</dt><dd className="font-mono tabular-nums text-ink">{value}</dd></div>)}
+              {([[t("导入会话"), displayedSyncResult.importedSessions], [t("跳过会话"), displayedSyncResult.skippedSessions], [t("导入字幕段"), displayedSyncResult.importedSegments], [t("导出会话"), displayedSyncResult.exportedSessions], [t("合并字幕段"), displayedSyncResult.mergedSegments ?? 0]] as const).map(([label, value]) => <div key={label} className="flex items-center justify-between gap-3 text-[12px]"><dt className="text-ink-faint">{label}</dt><dd className="font-mono tabular-nums text-ink">{value}</dd></div>)}
             </dl>
-            {syncResult.path ? <p className="break-all font-mono text-[11px] leading-relaxed text-ink-faint">{syncResult.path}</p> : null}
+            {displayedSyncResult.path ? <p className="break-all font-mono text-[11px] leading-relaxed text-ink-faint">{displayedSyncResult.path}</p> : null}
+            {displayedSyncResult.conflicts && displayedSyncResult.conflicts.length > 0 ? <SyncConflictList conflicts={displayedSyncResult.conflicts} /> : null}
           </div>
         ) : null}
       </div>

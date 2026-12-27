@@ -9,6 +9,7 @@ import { useI18n } from "@/lib/i18n";
 import { languageLabel } from "@/lib/languages";
 import { ASR_PROVIDER_OPTIONS } from "@/lib/providers";
 import type { AsrProviderKind, AsrTestOutput, BenchmarkResult, Settings } from "@/types";
+import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { BusyButton, Field, NumberSliderField, SwitchRow } from "@/components/settings/fields";
 import { AsrProviderFields } from "@/components/settings/AsrProviderFields";
@@ -48,8 +49,17 @@ export function AsrSection({ settings }: AsrSectionProps) {
   };
   return (
     <div className="flex flex-col gap-5">
-      <SegmentedField label={t("识别后端")} labelId="settings-asr-provider-label" value={value.provider} options={ASR_PROVIDER_OPTIONS.map((option) => ({ ...option, label: t(option.label), icon: PROVIDER_ICONS[option.value] }))} onChange={handleProviderChange} />
-      <div className="border-t border-line pt-5"><AsrProviderFields idPrefix="settings-asr" value={value} onPatch={(asrPatch) => apply({ asr: asrPatch })} /></div>
+      <div className="flex flex-wrap items-start gap-3">
+        <SegmentedField label={t("识别后端")} labelId="settings-asr-provider-label" value={value.provider} options={ASR_PROVIDER_OPTIONS.map((option) => ({ ...option, label: t(option.label), icon: PROVIDER_ICONS[option.value] }))} onChange={handleProviderChange} />
+        <Badge variant="outline" className="mt-6">{t("下次会话生效")}</Badge>
+      </div>
+      <div className="flex flex-col gap-3 border-t border-line pt-5">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium text-ink-muted">{t("模型配置")}</span>
+          <Badge variant="outline">{t("下次会话生效")}</Badge>
+        </div>
+        <AsrProviderFields idPrefix="settings-asr" value={value} onPatch={(asrPatch) => apply({ asr: asrPatch })} />
+      </div>
       <div className="flex flex-col gap-4 border-t border-line pt-5">
         <SwitchRow id="settings-asr-diarization-enabled" label={t("启用说话人分离")} description={t("为每条字幕标注说话人；需要下载声纹嵌入模型。")} checked={value.diarization.enabled} onCheckedChange={(enabled) => void apply({ asr: { diarization: { enabled } } })} />
         {value.diarization.enabled ? (

@@ -1,7 +1,13 @@
+import { useState } from "react";
+import { LoaderCircle, Mic } from "lucide-react";
+import { toErrorMessage } from "@/lib/api/errors";
+import { testAudioCapture } from "@/lib/api/session";
 import { AUDIO_SOURCE_OPTIONS } from "@/lib/icons";
 import { useI18n } from "@/lib/i18n";
-import type { AudioSettings, AudioSourceKind } from "@/types";
-import { NumberSliderField, SwitchRow } from "@/components/settings/fields";
+import { languageLabel } from "@/lib/languages";
+import type { AudioCaptureTestResult, AudioSettings, AudioSourceKind } from "@/types";
+import { Badge } from "@/components/ui/badge";
+import { BusyButton, NumberSliderField, SwitchRow } from "@/components/settings/fields";
 import { SegmentedField } from "@/components/settings/SegmentedField";
 import { AudioDeviceSelect, AudioProcessMultiSelect } from "@/components/settings/AudioSourceFields";
 import { usePatchSettings } from "../useSettings";
@@ -11,15 +17,25 @@ const VAD_FIELDS: ReadonlyArray<{ key: "silenceMs" | "minSpeechMs" | "maxSegment
   { key: "maxSegmentMs", label: "最长分段时长", min: 1000, max: 15000, step: 100, unit: "ms", hint: "连续语音达到该时长会强制切分，避免字幕延迟过大。" },
   { key: "threshold", label: "语音检测阈值", min: 0.001, max: 0.2, step: 0.001, decimals: 3, hint: "音量低于该阈值视为静音；环境噪声较大时可适当调高。" },
 ];
-export interface AudioSectionProps { value: AudioSettings }
+export interface AudioSectionProps { value: AudioSettings; running?: boolean }
 /** 音频输入与语音分段配置：系统声音 / 麦克风 / 混音 / 指定应用，修改自动保存。 */
-export function AudioSection({ value }: AudioSectionProps) {
+export function AudioSection({ value, running = false }: AudioSectionProps) {
   const { t } = useI18n();
   const patch = usePatchSettings();
-  const handleSourceChange = (source: AudioSourceKind) => { if (source !== value.source) void patch({ audio: { source, deviceId: null } }); };
+  const [testing, setTesting] = useState(false), [testResult, setTestResult] = useState<AudioCaptureTestResult | null>(null), [testFailure, setTestFailure] = useState<string | null>(null);
+  const handleSourceChange = (source: AudioSourceKind) => { if (source !== value.source) void patch({ audio: { source } }); };
+  const handleTestCapture = async () => {
+    if (testing || running) return;
+    setTesting(true); setTestFailure(null); setTestResult(null);
+    try { setTestResult(await testAudioCapture()); }
+    catch (error) { setTestFailure(toErrorMessage(error)); }
+    finally { setTesting(false); }
+  };
+  const percent = (value: number) => `${(value * 100).toFixed(1)}%`;
   return (
     <div className="flex flex-col gap-5">
       <div className="grid gap-4 sm:grid-cols-2">
+        <div className="flex justify-end sm:col-span-2"><Badge variant="outline">{t("下次会话生效")}</Badge></div>
         <SegmentedField label={t("音频来源")} labelId="settings-audio-source-label" value={value.source} options={AUDIO_SOURCE_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} onChange={handleSourceChange} className="sm:col-span-2" />
         {value.source === "mix" ? (
           <>
@@ -49,6 +65,24 @@ export function AudioSection({ value }: AudioSectionProps) {
       <div className="grid gap-x-8 gap-y-5 border-t border-line pt-5 sm:grid-cols-2">
         {VAD_FIELDS.map((field) => <NumberSliderField key={field.key} label={t(field.label)} value={value[field.key]} min={field.min} max={field.max} step={field.step} unit={field.unit} decimals={field.decimals} hint={t(field.hint)} onCommit={(next) => void patch({ audio: { [field.key]: next } as Partial<AudioSettings> })} />)}
       </div>
+      <div className="flex flex-col gap-3 border-t border-line pt-5">
+        <div className="flex flex-wrap items-center gap-3">
+          <BusyButton variant="outline" icon={Mic} busy={testing} disabled={running} onClick={() => void handleTestCapture()}>{t("试音 3 秒")}</BusyButton>
+          {running ? <span className="text-[11.5px] text-ink-faint">{t("会话进行中无法试音")}</span>
+            : testing ? <span role="status" className="flex items-center gap-1.5 text-[11.5px] text-ink-faint"><LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />{t("正在采集并识别…")}</span>
+              : <span className="text-[11.5px] text-ink-faint">{t("使用当前音频来源与识别配置采集 3 秒语音。")}</span>}
+        </div>
+        {testResult ? (
+          <div role="status" className="panel-inset px-3.5 py-3">
+            <p className="text-[11px] font-medium text-success-text">{t("试音结果")}{testResult.detectedLanguage ? ` · ${t(languageLabel(testResult.detectedLanguage))}` : ""}</p>
+            <p className="mt-1 text-[12.5px] tabular-nums text-ink">{t("电平 {rms} · 阈值 {threshold}", { rms: percent(testResult.rms), threshold: percent(testResult.threshold) })}{` · ${t("峰值 {peak}", { peak: percent(testResult.peak) })}`}</p>
+            <p className="mt-0.5 text-[11.5px] tabular-nums text-ink-muted">{t("有效语音 {voicedMs} ms / 共 {durationMs} ms", { voicedMs: testResult.voicedMs, durationMs: testResult.durationMs })}</p>
+            <p className="mt-1.5 whitespace-pre-wrap break-words text-[13px] text-ink">{testResult.text.trim() ? testResult.text : t("未识别到语音")}</p>
+          </div>
+        ) : null}
+        {testFailure ? <p role="alert" className="break-words text-xs text-destructive-text">{t("试音失败：{failure}", { failure: testFailure })}</p> : null}
+      </div>
+      {typeof navigator !== "undefined" && !/Windows/i.test(navigator.userAgent) ? <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("当前版本音频采集仅完整支持 Windows；Linux 为尽力实现，macOS 暂不支持。")}</p> : null}
       <p className="border-t border-line pt-5 text-[11.5px] leading-relaxed text-ink-faint">{t("音频来源与分段参数在运行中修改即时生效（音频来源切换仍会重启会话）。")}</p>
     </div>
   );

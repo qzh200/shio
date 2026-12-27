@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Download, Monitor, Moon, Pencil, Plus, Save, Sun, Trash2, Upload, X, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
@@ -34,11 +34,59 @@ const THEME_OPTIONS: ReadonlyArray<{ value: ThemeMode; label: string; icon: Luci
 const CLOSE_BEHAVIOR_OPTIONS: ReadonlyArray<{ value: CloseBehavior; label: string }> = [{ value: "tray", label: "最小化到托盘" }, { value: "quit", label: "退出程序" }];
 const NEW_PRESET_ID_PREFIX = "custom";
 const NO_GLOSSARY = "__none__";
+const NO_OVERRIDE = "__none__";
+const TRI_STATE_OPTIONS = [
+  { value: "inherit", label: "不覆盖" },
+  { value: "true", label: "覆盖开启" },
+  { value: "false", label: "覆盖关闭" },
+] as const;
+const SNAPSHOT_TEXT_FIELDS: ReadonlyArray<{ key: "audioDeviceId" | "audioMicDeviceId" | "asrModelPath" | "sherpaModelDir" | "overlayFontFamily"; id: string; label: string }> = [
+  { key: "audioDeviceId", id: "settings-preset-audio-device", label: "输出设备 ID" },
+  { key: "audioMicDeviceId", id: "settings-preset-mic-device", label: "输入设备 ID" },
+  { key: "asrModelPath", id: "settings-preset-asr-model-path", label: "识别模型路径" },
+  { key: "sherpaModelDir", id: "settings-preset-sherpa-model-dir", label: "Sherpa 模型目录" },
+  { key: "overlayFontFamily", id: "settings-preset-overlay-font", label: "悬浮窗字体" },
+];
+const SNAPSHOT_TRI_STATE_FIELDS: ReadonlyArray<{ key: "noiseSuppression" | "autoGain" | "echoCancel" | "asrUseGpu" | "overlayShowOriginal" | "overlayShowTranslation"; id: string; label: string }> = [
+  { key: "noiseSuppression", id: "settings-preset-noise-suppression", label: "音频降噪" },
+  { key: "autoGain", id: "settings-preset-auto-gain", label: "自动增益" },
+  { key: "echoCancel", id: "settings-preset-echo-cancel", label: "回声消除" },
+  { key: "asrUseGpu", id: "settings-preset-asr-gpu", label: "识别使用 GPU" },
+  { key: "overlayShowOriginal", id: "settings-preset-show-original", label: "显示原文" },
+  { key: "overlayShowTranslation", id: "settings-preset-show-translation", label: "显示译文" },
+];
+const SNAPSHOT_NUMBER_FIELDS: ReadonlyArray<{ key: "silenceMs" | "maxSegmentMs" | "overlayFontSize" | "overlayOpacity"; id: string; label: string; min: number; max: number; step: number }> = [
+  { key: "silenceMs", id: "settings-preset-silence-ms", label: "静音结束时长（毫秒）", min: 150, max: 3000, step: 10 },
+  { key: "maxSegmentMs", id: "settings-preset-max-segment-ms", label: "最长分段时长（毫秒）", min: 1000, max: 15000, step: 100 },
+  { key: "overlayFontSize", id: "settings-preset-overlay-font-size", label: "悬浮窗字号", min: 14, max: 48, step: 1 },
+  { key: "overlayOpacity", id: "settings-preset-overlay-opacity", label: "悬浮窗不透明度", min: 0.2, max: 1, step: 0.01 },
+];
 function createPresetId(): string {
   return `${NEW_PRESET_ID_PREFIX}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
+function OptionalNumberField({ id, label, value, min, max, step, onCommit }: { id: string; label: string; value: number | null; min: number; max: number; step: number; onCommit: (value: number | null) => void }) {
+  const [text, setText] = useState(value === null ? "" : String(value));
+  useEffect(() => { setText(value === null ? "" : String(value)); }, [value]);
+  const commit = () => {
+    if (text.trim() === "") { if (value !== null) onCommit(null); return; }
+    const parsed = Number.parseFloat(text);
+    if (!Number.isFinite(parsed)) { setText(value === null ? "" : String(value)); return; }
+    const bounded = Math.min(max, Math.max(min, parsed));
+    const next = step < 1 ? Number(bounded.toFixed(2)) : Math.round(bounded);
+    setText(String(next));
+    if (next !== value) onCommit(next);
+  };
+  return (
+    <Field id={id} label={label}>
+      <Input id={id} type="number" inputMode="decimal" aria-label={label} min={min} max={max} step={step} placeholder="—" value={text} onChange={(event) => setText(event.target.value)} onBlur={commit} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); } else if (event.key === "Escape") setText(value === null ? "" : String(value)); }} className="h-8 w-28 font-mono text-[12px] tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
+    </Field>
+  );
+}
 function emptyPreset(): ScenePreset {
-  return { id: "", name: "", audioSource: "loopback", asrProvider: "whisper_local", translationProvider: "google", targetLanguage: "zh-CN", overlayStyle: "classic", builtin: false, glossaryProfileId: "", fallbackProviders: [], diarizationEnabled: false, llmDomainPreset: "general", showOverlay: true, snapPosition: "none" };
+  return {
+    id: "", name: "", audioSource: "loopback", asrProvider: "whisper_local", translationProvider: "google", targetLanguage: "zh-CN", overlayStyle: "classic", builtin: false, glossaryProfileId: "", fallbackProviders: [], diarizationEnabled: false, llmDomainPreset: "general", showOverlay: true, snapPosition: "none",
+    audioDeviceId: null, audioMicDeviceId: null, audioProcessNames: [], noiseSuppression: null, autoGain: null, echoCancel: null, silenceMs: null, maxSegmentMs: null, sourceLanguage: null, asrModelPath: null, asrUseGpu: null, sherpaModelDir: null, overlayFontSize: null, overlayOpacity: null, overlayShowOriginal: null, overlayShowTranslation: null, overlayFontFamily: null,
+  };
 }
 export interface AppearanceSectionProps { value: GeneralSettings; glossaryProfiles: GlossaryProfile[] }
 /** 外观与行为：主题、界面语言、窗口行为、错误通知、场景预设编辑与前台应用自动切换规则。 */
@@ -51,9 +99,10 @@ export function AppearanceSection({ value, glossaryProfiles }: AppearanceSection
   const [presetBusy, setPresetBusy] = useState<null | "import" | "export">(null);
   const [ruleProcess, setRuleProcess] = useState(""), [rulePresetId, setRulePresetId] = useState(value.presets[0]?.id ?? ""), [savingRule, setSavingRule] = useState(false), [ruleError, setRuleError] = useState<string | null>(null);
   const selectedRulePreset = value.presets.some((preset) => preset.id === rulePresetId) ? rulePresetId : (value.presets[0]?.id ?? "");
+  const [processNamesText, setProcessNamesText] = useState("");
   const updateDraft = (next: Partial<ScenePreset>) => setEditing((current) => (current ? { ...current, draft: { ...current.draft, ...next } } : current));
-  const openNewPreset = () => setEditing({ index: -1, draft: emptyPreset() });
-  const openEditPreset = (preset: ScenePreset, index: number) => setEditing({ index, draft: { ...preset, builtin: false } });
+  const openNewPreset = () => { setProcessNamesText(""); setEditing({ index: -1, draft: emptyPreset() }); };
+  const openEditPreset = (preset: ScenePreset, index: number) => { setProcessNamesText((preset.audioProcessNames ?? []).join(", ")); setEditing({ index, draft: { ...preset, builtin: false } }); };
   const handleSavePreset = async () => {
     const current = editing;
     if (!current || savingPreset) return;
@@ -138,6 +187,26 @@ export function AppearanceSection({ value, glossaryProfiles }: AppearanceSection
     if (preset.fallbackProviders.length > 0) parts.push(t("回退：{names}", { names: preset.fallbackProviders.map((provider) => t(TRANSLATION_LABELS[provider])).join("、") }));
     if (!preset.showOverlay) parts.push(t("隐藏悬浮窗"));
     if (preset.snapPosition !== "none") parts.push(t("吸附：{position}", { position: t(OVERLAY_SNAP_OPTIONS.find((option) => option.value === preset.snapPosition)?.label ?? preset.snapPosition) }));
+    const snapshotCount = [
+      preset.audioDeviceId !== null,
+      preset.audioMicDeviceId !== null,
+      (preset.audioProcessNames ?? []).length > 0,
+      preset.noiseSuppression !== null,
+      preset.autoGain !== null,
+      preset.echoCancel !== null,
+      preset.silenceMs !== null,
+      preset.maxSegmentMs !== null,
+      preset.sourceLanguage !== null,
+      preset.asrModelPath !== null,
+      preset.asrUseGpu !== null,
+      preset.sherpaModelDir !== null,
+      preset.overlayFontSize !== null,
+      preset.overlayOpacity !== null,
+      preset.overlayShowOriginal !== null,
+      preset.overlayShowTranslation !== null,
+      preset.overlayFontFamily !== null,
+    ].filter(Boolean).length;
+    if (snapshotCount > 0) parts.push(t("快照覆盖 {count} 项", { count: snapshotCount }));
     return parts.join(" · ");
   };
   const toggleFallback = (provider: TranslationProviderKind) => {
@@ -227,7 +296,7 @@ export function AppearanceSection({ value, glossaryProfiles }: AppearanceSection
       </div>
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open && !savingPreset) setEditing(null); }}>
         <DialogContent className="max-w-lg">
-          <DialogHeader><DialogTitle>{editing && editing.index >= 0 ? t("编辑场景预设") : t("新建场景预设")}</DialogTitle><DialogDescription>{t("预设会保存音频来源、识别与翻译服务、目标语言、悬浮窗样式、术语表与回退服务。")}</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{editing && editing.index >= 0 ? t("编辑场景预设") : t("新建场景预设")}</DialogTitle><DialogDescription>{t("预设会保存音频来源、识别与翻译服务、目标语言、悬浮窗样式、术语表与回退服务，以及可选的模型、音频增强与悬浮窗快照。")}</DialogDescription></DialogHeader>
           {editing ? (
             <div className="max-h-[62vh] grid gap-4 overflow-y-auto pr-1 sm:grid-cols-2">
               <Field id="settings-preset-name" label={t("预设名称")} className="sm:col-span-2">
@@ -298,6 +367,39 @@ export function AppearanceSection({ value, glossaryProfiles }: AppearanceSection
               </div>
               <SwitchRow id="settings-preset-diarization" label={t("启用说话人分离")} description={t("为预设开启说话人分离（需已配置嵌入模型）。")} checked={editing.draft.diarizationEnabled} onCheckedChange={(diarizationEnabled) => updateDraft({ diarizationEnabled })} />
               <SwitchRow id="settings-preset-show-overlay" label={t("切换预设后显示悬浮窗")} description={t("关闭后应用该预设时隐藏悬浮窗。")} checked={editing.draft.showOverlay} onCheckedChange={(showOverlay) => updateDraft({ showOverlay })} />
+              <details className="rounded-xl border border-line bg-[var(--surface-1)] px-3.5 py-3 sm:col-span-2">
+                <summary className="cursor-pointer select-none text-xs font-medium text-ink-muted outline-none focus-visible:ring-2 focus-visible:ring-ring/70">{t("高级快照（可选）")}</summary>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  {SNAPSHOT_TEXT_FIELDS.map((field) => (
+                    <Field key={field.id} id={field.id} label={t(field.label)}>
+                      <Input id={field.id} maxLength={260} value={editing.draft[field.key] ?? ""} placeholder={t("留空不覆盖")} onChange={(event) => { const next = event.target.value; updateDraft({ [field.key]: next === "" ? null : next } as Partial<ScenePreset>); }} />
+                    </Field>
+                  ))}
+                  <Field id="settings-preset-audio-processes" label={t("指定进程名（逗号分隔）")}>
+                    <Input id="settings-preset-audio-processes" maxLength={520} value={processNamesText} placeholder={t("留空不覆盖")} onChange={(event) => { const next = event.target.value; setProcessNamesText(next); updateDraft({ audioProcessNames: next.split(",").map((item) => item.trim()).filter((item) => item !== "") }); }} />
+                  </Field>
+                  <Field id="settings-preset-source-language" label={t("源语言")}>
+                    <Select value={editing.draft.sourceLanguage ?? NO_OVERRIDE} onValueChange={(next) => updateDraft({ sourceLanguage: next === NO_OVERRIDE ? null : next })}>
+                      <SelectTrigger id="settings-preset-source-language" aria-label={t("源语言")}><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={NO_OVERRIDE}>{t("不覆盖")}</SelectItem>
+                        {LANGUAGES.map((option) => <SelectItem key={option.code} value={option.code}>{option.name}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  {SNAPSHOT_TRI_STATE_FIELDS.map((field) => (
+                    <Field key={field.id} id={field.id} label={t(field.label)}>
+                      <Select value={editing.draft[field.key] === null ? "inherit" : editing.draft[field.key] ? "true" : "false"} onValueChange={(next) => updateDraft({ [field.key]: next === "inherit" ? null : next === "true" } as Partial<ScenePreset>)}>
+                        <SelectTrigger id={field.id} aria-label={t(field.label)}><SelectValue /></SelectTrigger>
+                        <SelectContent>{TRI_STATE_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
+                      </Select>
+                    </Field>
+                  ))}
+                  {SNAPSHOT_NUMBER_FIELDS.map((field) => (
+                    <OptionalNumberField key={field.id} id={field.id} label={t(field.label)} value={editing.draft[field.key]} min={field.min} max={field.max} step={field.step} onCommit={(value) => updateDraft({ [field.key]: value } as Partial<ScenePreset>)} />
+                  ))}
+                </div>
+              </details>
             </div>
           ) : null}
           <DialogFooter><Button variant="outline" size="sm" onClick={() => setEditing(null)} disabled={savingPreset}>{t("取消")}</Button><BusyButton size="sm" icon={Save} busy={savingPreset} disabled={editing === null || editing.draft.name.trim() === ""} onClick={() => void handleSavePreset()}>{t("保存")}</BusyButton></DialogFooter>

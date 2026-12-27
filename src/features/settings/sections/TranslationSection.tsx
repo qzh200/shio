@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Download, LoaderCircle, Plus, RefreshCw, Save, Sparkles, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
+import { clearTranslationMemory, deleteTranslationMemory, listTranslationMemory } from "@/lib/api/history";
 import { clearTranslationCache, detectDocker, exportGlossary, importGlossary } from "@/lib/api/providers";
 import { testTranslation } from "@/lib/api/session";
 import { copyToClipboard } from "@/lib/clipboard";
@@ -10,7 +11,7 @@ import { useI18n } from "@/lib/i18n";
 import { languageLabel, AUTO_LANGUAGE, LANGUAGES } from "@/lib/languages";
 import { TRANSLATION_LABELS, TRANSLATION_PROVIDER_OPTIONS } from "@/lib/providers";
 import { cn } from "@/lib/utils";
-import type { GlossaryProfile, Settings, TranslationProviderKind, TranslationTestOutput } from "@/types";
+import type { GlossaryProfile, Settings, TranslationMemoryEntry, TranslationProviderKind, TranslationTestOutput } from "@/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -23,6 +24,11 @@ const TEST_SENTENCE = "Hello, how are you?";
 const LIBRETRANSLATE_COMMAND = "docker run -d -p 5000:5000 libretranslate/libretranslate";
 /** DeepL 支持的目标语言码（仅用于界面内的软提示，不做硬校验）。 */
 const DEEPL_TARGET_LANGUAGES: Record<string, true> = { "zh-CN": true, "zh-TW": true, en: true, ja: true, ko: true, fr: true, de: true, es: true, ru: true, pt: true, it: true, ar: true, tr: true, nl: true, pl: true, uk: true };
+const MEMORY_VISIBLE_LIMIT = 50;
+function formatMemoryTime(updatedAt: string): string {
+  const date = new Date(updatedAt);
+  return Number.isNaN(date.getTime()) ? updatedAt : date.toLocaleString();
+}
 function createProfileId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
   return `glossary-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -43,6 +49,10 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
   const [importing, setImporting] = useState(false), [exportingGlossary, setExportingGlossary] = useState(false);
   const [profileDialogOpen, setProfileDialogOpen] = useState(false), [profileName, setProfileName] = useState(""), [savingProfile, setSavingProfile] = useState(false);
   const [deleteProfile, setDeleteProfile] = useState<GlossaryProfile | null>(null), [deletingProfile, setDeletingProfile] = useState(false);
+  const queryClient = useQueryClient();
+  const [deletingMemoryId, setDeletingMemoryId] = useState<number | null>(null), [clearMemoryOpen, setClearMemoryOpen] = useState(false), [clearingMemory, setClearingMemory] = useState(false);
+  const memoryQuery = useQuery({ queryKey: ["translation-memory"], queryFn: listTranslationMemory });
+  const memoryEntries = memoryQuery.data ?? [], visibleMemoryEntries = memoryEntries.slice(0, MEMORY_VISIBLE_LIMIT);
   const dockerQuery = useQuery({ queryKey: ["docker-detect"], queryFn: detectDocker, enabled: value.provider === "libretranslate", staleTime: 60_000 });
   const showDeeplWarning = value.provider === "deepl" && DEEPL_TARGET_LANGUAGES[value.targetLanguage] !== true;
   const fallbackOptions = TRANSLATION_PROVIDER_OPTIONS.filter((option) => option.value !== value.provider);
@@ -154,6 +164,29 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
       toast.error(t("{prefix}：{error}", { prefix: t("导出术语表失败"), error: toErrorMessage(error) }));
     } finally { setExportingGlossary(false); }
   };
+  const handleDeleteMemory = async (entry: TranslationMemoryEntry) => {
+    if (deletingMemoryId !== null) return;
+    setDeletingMemoryId(entry.id);
+    try {
+      await deleteTranslationMemory(entry.id);
+      await queryClient.invalidateQueries({ queryKey: ["translation-memory"] });
+      toast.success(t("已删除译文记忆"));
+    } catch (error) {
+      toast.error(t("{prefix}：{error}", { prefix: t("删除译文记忆失败"), error: toErrorMessage(error) }));
+    } finally { setDeletingMemoryId(null); }
+  };
+  const handleClearMemory = async () => {
+    if (clearingMemory) return;
+    setClearingMemory(true);
+    try {
+      const count = await clearTranslationMemory();
+      await queryClient.invalidateQueries({ queryKey: ["translation-memory"] });
+      setClearMemoryOpen(false);
+      toast.success(t("已清空 {count} 条译文记忆", { count }));
+    } catch (error) {
+      toast.error(t("{prefix}：{error}", { prefix: t("清空译文记忆失败"), error: toErrorMessage(error) }));
+    } finally { setClearingMemory(false); }
+  };
   const handleDeleteProfile = async () => {
     const target = deleteProfile;
     if (!target || deletingProfile) return;
@@ -250,6 +283,35 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
           <BusyButton variant="outline" size="sm" icon={Trash2} busy={clearingCache} onClick={() => void handleClearCache()}>{t("清空翻译缓存")}</BusyButton>
         </div>
       </div>
+      <div className="flex flex-col gap-3 border-t border-line pt-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium text-ink-muted">{t("译文偏好记忆")}</span>
+          <Button variant="outline" size="sm" disabled={memoryEntries.length === 0 || memoryQuery.isLoading} onClick={() => setClearMemoryOpen(true)}><Trash2 aria-hidden="true" />{t("清空记忆")}</Button>
+        </div>
+        <SwitchRow id="settings-translation-memory-enabled" label={t("启用译文偏好记忆")} description={t("人工编辑过的译文会被记住；后续相同原文会直接复用，不再请求翻译服务。")} checked={value.memoryEnabled} onCheckedChange={(memoryEnabled) => void apply({ translation: { memoryEnabled } })} />
+        {memoryQuery.isLoading ? <p className="flex items-center gap-1.5 text-[11.5px] text-ink-faint"><LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />{t("正在加载译文记忆…")}</p>
+          : memoryQuery.isError ? <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-destructive-text"><span>{t("加载译文记忆失败：{error}", { error: toErrorMessage(memoryQuery.error) })}</span><Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => void memoryQuery.refetch()} disabled={memoryQuery.isFetching} aria-busy={memoryQuery.isFetching}><RefreshCw className={cn("h-3 w-3", memoryQuery.isFetching && "animate-spin")} aria-hidden="true" />{t("重试")}</Button></div>
+            : memoryEntries.length === 0 ? <p className="text-xs leading-relaxed text-ink-muted">{t("还没有译文偏好记忆。人工编辑译文后会记录在这里。")}</p>
+              : (
+                <>
+                  <p className="text-[11.5px] text-ink-faint">{memoryEntries.length > visibleMemoryEntries.length ? t("共 {count} 条，仅显示前 {shown} 条", { count: memoryEntries.length, shown: visibleMemoryEntries.length }) : t("共 {count} 条", { count: memoryEntries.length })}</p>
+                  <ul aria-label={t("译文偏好记忆")} className="flex flex-col gap-1.5">
+                    {visibleMemoryEntries.map((entry) => (
+                      <li key={entry.id} className="flex items-start justify-between gap-2 rounded-lg border border-line px-3 py-2">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="outline">{entry.targetLang}</Badge>
+                            <span className="text-[10.5px] text-ink-faint">{formatMemoryTime(entry.updatedAt)}</span>
+                          </div>
+                          <p className="break-words text-[12.5px] text-ink">{entry.source}<span className="mx-1.5 text-ink-faint" aria-hidden="true">→</span><span className="text-ink-muted">{entry.translated}</span></p>
+                        </div>
+                        <Button variant="ghost" size="icon-sm" aria-label={t("删除译文记忆")} disabled={deletingMemoryId === entry.id} onClick={() => void handleDeleteMemory(entry)} className="shrink-0 text-ink-faint hover:bg-destructive/10 hover:text-destructive-text">{deletingMemoryId === entry.id ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Trash2 aria-hidden="true" />}</Button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+      </div>
       <div className="flex flex-col gap-2 border-t border-line pt-5">
         <span id="settings-translation-fallback-label" className="text-xs font-medium text-ink-muted">{t("备用翻译服务")}</span>
         <div role="group" aria-labelledby="settings-translation-fallback-label" className="flex flex-wrap gap-2">
@@ -321,6 +383,7 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
         </DialogContent>
       </Dialog>
       <ConfirmDialog open={deleteProfile !== null} title={t("删除术语表")} description={t("确定删除术语表「{name}」吗？已写入文本框的内容不会改变。", { name: deleteProfile?.name ?? "" })} confirmLabel={t("确认删除")} icon={Trash2} busy={deletingProfile} onCancel={() => setDeleteProfile(null)} onConfirm={handleDeleteProfile} />
+      <ConfirmDialog open={clearMemoryOpen} title={t("清空译文记忆")} description={t("确定清空全部 {count} 条译文偏好记忆吗？此操作无法撤销。", { count: memoryEntries.length })} confirmLabel={t("确认清空")} icon={Trash2} busy={clearingMemory} onCancel={() => setClearMemoryOpen(false)} onConfirm={handleClearMemory} />
     </div>
   );
 }
