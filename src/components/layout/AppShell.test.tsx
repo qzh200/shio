@@ -3,9 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { applySettingsPatch, IDLE_PIPELINE_STATE, makeSettings } from "@/test/fixtures"; import { handleInvoke } from "@/test/tauri"; import { renderWithProviders } from "@/test/render"; import type { Settings } from "@/types"; import { AppShell } from "./AppShell";
 const invokeMock = vi.hoisted(() => vi.fn());
+const windowMock = vi.hoisted(() => ({ label: "main", minimize: vi.fn(async () => {}), toggleMaximize: vi.fn(async () => {}), close: vi.fn(async () => {}), isMaximized: vi.fn(async () => false), onResized: vi.fn(async (_handler: () => void) => () => {}) }));
 // vi.hoisted 在静态 import 之前执行，只能用动态 import 复用测试辅助模块。
 const bus = await vi.hoisted(async () => (await import("@/test/tauri")).createEventMocks());
-vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock, convertFileSrc: (path: string) => `asset://${path}` })); vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })); vi.mock("@/lib/api/events", () => bus.api); vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ label: "main" }) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock, convertFileSrc: (path: string) => `asset://${path}` })); vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })); vi.mock("@/lib/api/events", () => bus.api); vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => windowMock }));
 const DEFAULTS = {
   app_info: { version: "0.1.0", dataDir: "C:/shio-data" }, check_update: null, pipeline_state: IDLE_PIPELINE_STATE, last_open_session: null, list_audio_devices: [], list_audio_processes: [],
   engine_readiness: { asr: { ready: true, detail: "ok" }, translation: { ready: true, detail: "ok" }, issues: [] },
@@ -16,7 +17,7 @@ const DEFAULTS = {
 };
 function setupInvoke(settings: Settings, overrides: Record<string, unknown> = {}) { invokeMock.mockImplementation(handleInvoke({ ...DEFAULTS, get_settings: settings, patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(settings, args?.patch), ...overrides })); }
 const onboarded = (value = true) => makeSettings({ general: { ...makeSettings().general, onboarded: value } });
-beforeEach(() => { invokeMock.mockReset(); bus.reset(); window.localStorage.clear(); setupInvoke(onboarded()); });
+beforeEach(() => { invokeMock.mockReset(); bus.reset(); window.localStorage.clear(); setupInvoke(onboarded()); windowMock.minimize.mockClear(); windowMock.toggleMaximize.mockClear(); windowMock.close.mockClear(); windowMock.isMaximized.mockReset().mockResolvedValue(false); windowMock.onResized.mockReset().mockResolvedValue(() => {}); });
 describe("AppShell", () => {
   it("renders the live page inside the shell and navigates between pages", async () => {
     const user = userEvent.setup();
@@ -67,6 +68,24 @@ describe("AppShell", () => {
     expect(within(dialog).getByText("快捷键")).toBeInTheDocument(); expect(within(dialog).getByText("开始/停止翻译")).toBeInTheDocument();
     fireEvent.keyDown(dialog, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+  it("renders the custom title bar and drives window controls", async () => {
+    const user = userEvent.setup();
+    let resizeHandler: (() => void) | undefined;
+    windowMock.onResized.mockImplementation(async (handler: () => void) => { resizeHandler = handler; return () => {}; });
+    renderWithProviders(<AppShell />); await screen.findByText("等待音频");
+    const titlebar = screen.getByTestId("titlebar");
+    expect(titlebar).toHaveAttribute("data-tauri-drag-region", "deep");
+    expect(within(titlebar).getByText("Shio")).toBeInTheDocument();
+    await user.click(within(titlebar).getByRole("button", { name: "最小化" }));
+    expect(windowMock.minimize).toHaveBeenCalledTimes(1);
+    await user.click(within(titlebar).getByRole("button", { name: "最大化" }));
+    expect(windowMock.toggleMaximize).toHaveBeenCalledTimes(1);
+    windowMock.isMaximized.mockResolvedValue(true);
+    await act(async () => { resizeHandler?.(); });
+    expect(await within(titlebar).findByRole("button", { name: "向下还原" })).toBeInTheDocument();
+    await user.click(within(titlebar).getByRole("button", { name: "关闭" }));
+    expect(windowMock.close).toHaveBeenCalledTimes(1);
   });
   it("switches pages when a navigate event arrives and ignores invalid payloads", async () => {
     renderWithProviders(<AppShell />); await screen.findByText("等待音频");

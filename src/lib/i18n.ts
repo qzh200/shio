@@ -8,6 +8,7 @@ export type Translate = (text: string, params?: Record<string, string | number>)
 /** English UI messages keyed by the exact Chinese source string. */
 export const EN_MESSAGES: Record<string, string> = {
   "取消": "Cancel", "重试": "Retry", "删除": "Delete", "清除": "Clear", "关闭": "Close",
+  "最小化": "Minimize", "最大化": "Maximize", "向下还原": "Restore Down", "窗口标题栏": "Window title bar",
   "隐藏": "Hide", "显示": "Show", "未绑定": "Unbound", "已保存": "Saved", "未配置": "Not configured",
   "已取消": "Cancelled", "当前": "Current", "选择输入设备": "Select input device", "选择语言": "Select a language", "系统默认设备": "System default device",
   "原设备不可用": "Device unavailable", "（默认）": " (default)", "输入设备": "Input device", "音频来源": "Audio source", "音频输入": "Audio input",
