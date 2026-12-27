@@ -84,13 +84,23 @@ describe("OverlayApp", () => {
     await user.click(original);
     expect(invokeMock).not.toHaveBeenCalledWith("toggle_overlay_show_original");
   });
+  it("shows every line of the current session and clears them when a new session starts", async () => {
+    const user = userEvent.setup(); await ready(makeSettings(), { start_session: { ...RUNNING_STATE, sessionId: 2 } });
+    await emit(["subtitle", SEGMENT]);
+    for (let id = 8; id <= 60; id += 1) await emit(["subtitle", { ...SEGMENT, id, original: `line ${id}`, translated: `第 ${id} 行`, translatedSecondary: null }]);
+    expect(screen.getByTestId("overlay-line-7")).toBeInTheDocument();
+    expect(screen.getByTestId("overlay-line-60")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "开始" }));
+    await waitFor(() => expect(screen.queryByTestId("overlay-line-7")).not.toBeInTheDocument());
+    expect(screen.queryByTestId("overlay-line-60")).not.toBeInTheDocument();
+  });
   it("invokes hide_overlay from the hide button and renders the click-through badge", async () => {
     const user = userEvent.setup(); await ready(overlay({ clickThrough: true, stylePreset: "high-contrast" }));
     expect(screen.getByTestId("overlay-click-through-badge")).toHaveTextContent("点击穿透"); expect(screen.getByTestId("overlay-card")).toHaveClass("overlay-contrast-high");
     await user.click(screen.getByRole("button", { name: "隐藏" })); await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("hide_overlay"));
   });
   it("syncs initial pipeline state and settings-changed events", async () => {
-    await ready(overlay({ maxLines: 2, stylePreset: "cinema" }), { pipeline_state: RUNNING_STATE });
+    await ready(overlay({ stylePreset: "cinema" }), { pipeline_state: RUNNING_STATE });
     await waitFor(() => expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument());
     expect(screen.getByTestId("overlay-card")).toHaveStyle({ background: "#000000", opacity: "0.78" });
     await emit(["settings-changed", overlay({ stylePreset: "minimal", opacity: 1 })]);

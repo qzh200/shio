@@ -60,9 +60,10 @@ export function OverlayCard({
 }: OverlayCardProps) {
   const { t } = useI18n();
   const reducedMotion = useReducedMotion() ?? false, meta = PHASE_META[sessionPhase(state.phase)], pulse = state.running && state.phase !== "idle" && state.phase !== "error" && state.phase !== "paused";
-  const dragAttr = settings.locked ? {} : { "data-tauri-drag-region": "" }, maxLines = Math.max(0, Math.floor(settings.maxLines));
+  const dragAttr = settings.locked ? {} : { "data-tauri-drag-region": "" };
   const resolved = resolveOverlayStyle(settings, theme), effects = resolveOverlayTextEffects(settings, resolved.darkSurface);
-  const effectiveFontSize = settings.autoFont ? Math.min(48, Math.max(14, settings.height / (Math.max(1, maxLines) * 1.7))) : settings.fontSize;
+  const entryCount = Math.max(1, lines.length + (interim ? 1 : 0));
+  const effectiveFontSize = settings.autoFont ? Math.min(48, Math.max(14, settings.height / (entryCount * 1.7))) : settings.fontSize;
   const enter = reducedMotion ? false : { opacity: 0, y: 6 }, transition: Transition = reducedMotion ? { duration: 0 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] };
   const [idle, setIdle] = useState(false), [stickToBottom, setStickToBottom] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -121,7 +122,7 @@ export function OverlayCard({
     ];
     openContextMenu(event, items);
   };
-  const visibleLineCount = Math.max(1, maxLines), emptyState = lines.length === 0 && interim === null && !pinned, controlsVisible = emptyState || Boolean(state.error);
+  const emptyState = lines.length === 0 && interim === null && !pinned, controlsVisible = emptyState || Boolean(state.error);
   return (
     <OverlayFrame idle={idle} reducedMotion={reducedMotion} onContextMenu={handleContextMenu}>
       <OverlaySurface contrast={resolved.contrast} style={surfaceStyle} />
@@ -173,7 +174,7 @@ export function OverlayCard({
                 <button type="button" aria-label={t("取消固定")} onClick={() => onPin(null)} className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-[var(--surface-3)] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"><X className="h-3 w-3" aria-hidden="true" /></button>
               </div>
             ) : null}
-            <OverlayScroll scrollRef={scrollRef} onScroll={handleScroll} className="min-h-0 overflow-y-auto px-5 pb-4 pt-2" style={{ maxHeight: `min(100%, ${(visibleLineCount * OVERLAY_LINE_HEIGHT + 0.35).toFixed(2)}em)` }}>
+            <OverlayScroll scrollRef={scrollRef} onScroll={handleScroll} className="min-h-0 overflow-y-auto px-5 pb-4 pt-2">
               <div className="flex flex-col gap-2">
                 <AnimatePresence initial={false}>
                   {lines.map((segment, index) => {

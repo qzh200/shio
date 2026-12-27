@@ -77,11 +77,11 @@ describe("OverlaySection preview", () => {
   });
 
   it("renders side-by-side layout, auto font sizing and text effects", () => {
-    renderSection(overlay({ layout: "side-by-side", showOriginal: true, showTranslation: true, autoFont: true, height: 170, maxLines: 3, fontFamily: "Consolas", textShadow: 80, textStroke: 40 }), "dark");
+    renderSection(overlay({ layout: "side-by-side", showOriginal: true, showTranslation: true, autoFont: true, height: 170, fontFamily: "Consolas", textShadow: 80, textStroke: 40 }), "dark");
     const translated = screen.getByText("示例字幕");
     expect(translated.closest(".grid-cols-2")).not.toBeNull();
     const fontSize = Number.parseFloat((translated.parentElement as HTMLElement).style.fontSize);
-    expect(fontSize).toBeCloseTo(170 / (3 * 1.7), 1);
+    expect(fontSize).toBe(48);
     expect(translated.style.fontFamily).toBe("Consolas");
     expect(translated.style.textShadow).not.toBe("none");
     expect(translated.style.webkitTextStroke).not.toBe("");
@@ -129,8 +129,9 @@ describe("OverlaySection preview", () => {
 describe("OverlaySection sliders and color fields", () => {
   it("commits every slider change via blur and patch_settings", async () => {
     renderSection();
+    for (const removed of ["最大行数", "悬浮窗宽度", "悬浮窗高度"]) expect(screen.queryByRole("spinbutton", { name: removed })).not.toBeInTheDocument();
     const cases: Array<[string, string, number]> = [
-      ["不透明度", "0.5", 0.5], ["字号", "30", 30], ["最大行数", "5", 5], ["悬浮窗宽度", "800", 800], ["悬浮窗高度", "300", 300],
+      ["不透明度", "0.5", 0.5], ["字号", "30", 30],
       ["文字阴影", "20", 20], ["文字描边", "10", 10],
     ];
     for (const [label, raw, expected] of cases) {
@@ -175,7 +176,7 @@ describe("OverlaySection sliders and color fields", () => {
 
 function keyFor(label: string): string {
   const map: Record<string, string> = {
-    "不透明度": "opacity", "字号": "fontSize", "最大行数": "maxLines", "悬浮窗宽度": "width", "悬浮窗高度": "height",
+    "不透明度": "opacity", "字号": "fontSize",
     "文字阴影": "textShadow", "文字描边": "textStroke",
   };
   return map[label];

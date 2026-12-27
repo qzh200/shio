@@ -457,9 +457,9 @@ mod tests {
     #[test]
     fn patch_merges_validates_and_preserves_secrets() {
         let (dir, store, state) = state_with_secrets(&[(ACCOUNT_ASR_OPENAI, "sk-stored")]);
-        let (previous, saved) = patch_settings_in_state(&state, &serde_json::json!({"audio": {"silenceMs": 700}, "overlay": {"showOriginal": false, "maxLines": 5}, "translation": {"deepl": {"pro": true}}, "general": {"shortcuts": {"toggleSession": "Ctrl+Alt+S"}}}), |_| {}).unwrap();
-        assert_eq!((saved.audio.silence_ms, saved.audio.min_speech_ms, saved.overlay.show_original, saved.overlay.max_lines, saved.translation.deepl.pro, saved.general.shortcuts.toggle_session.as_str()), (700, previous.audio.min_speech_ms, false, 5, true, "Ctrl+Alt+S"));
-        assert_eq!((state.settings_store.load().audio.silence_ms, state.settings_store.load().overlay.max_lines), (700, 5));
+        let (previous, saved) = patch_settings_in_state(&state, &serde_json::json!({"audio": {"silenceMs": 700}, "overlay": {"showOriginal": false, "fontSize": 26}, "translation": {"deepl": {"pro": true}}, "general": {"shortcuts": {"toggleSession": "Ctrl+Alt+S"}}}), |_| {}).unwrap();
+        assert_eq!((saved.audio.silence_ms, saved.audio.min_speech_ms, saved.overlay.show_original, saved.overlay.font_size, saved.translation.deepl.pro, saved.general.shortcuts.toggle_session.as_str()), (700, previous.audio.min_speech_ms, false, 26, true, "Ctrl+Alt+S"));
+        assert_eq!((state.settings_store.load().audio.silence_ms, state.settings_store.load().overlay.font_size), (700, 26));
         let (before, settings_path) = (state.settings.read().unwrap().clone(), dir.path().join("settings.json"));
         let before_file = std::fs::read_to_string(&settings_path).ok();
         for invalid in [serde_json::json!({"overlay": {"opacity": 0.1}, "audio": {"silenceMs": 700}, "asr": {"openai": {"apiKey": "sk-new"}}}), serde_json::json!([1, 2, 3])] { assert!(matches!(patch_settings_in_state(&state, &invalid, |_| {}), Err(AppError::Validation(_)))); }
@@ -503,10 +503,10 @@ mod tests {
     #[test]
     fn reset_sections_preserve_adjacent_settings() {
         let (_dir, store, state) = state_with_secrets(&[(secrets::ACCOUNT_SYNC_PASSPHRASE, "secret-pass")]);
-        patch_settings_in_state(&state, &serde_json::json!({"audio": {"silenceMs": 700}, "overlay": {"maxLines": 5}, "general": {"theme": "dark", "mainWindowWidth": 1200, "shortcuts": {"toggleSession": "Ctrl+Alt+S"}, "presets": [], "appRules": [{"processName": "game.exe", "presetId": "gaming"}], "autoSwitchPresets": true, "autoSummary": true, "diagnosticsIncludeContent": true}, "history": {"enabled": false, "retentionDays": 30, "retentionMaxSessions": 100, "keepAudio": true}, "sync": {"enabled": true, "dir": "D:/sync", "autoSyncIntervalMin": 15}}), |_| {}).unwrap();
+        patch_settings_in_state(&state, &serde_json::json!({"audio": {"silenceMs": 700}, "overlay": {"fontSize": 26}, "general": {"theme": "dark", "mainWindowWidth": 1200, "shortcuts": {"toggleSession": "Ctrl+Alt+S"}, "presets": [], "appRules": [{"processName": "game.exe", "presetId": "gaming"}], "autoSwitchPresets": true, "autoSummary": true, "diagnosticsIncludeContent": true}, "history": {"enabled": false, "retentionDays": 30, "retentionMaxSessions": 100, "keepAudio": true}, "sync": {"enabled": true, "dir": "D:/sync", "autoSyncIntervalMin": 15}}), |_| {}).unwrap();
         state.update_settings(|c| { let mut n = c.clone(); n.history.encrypt = true; Ok(n) }).unwrap();
-        let saved = reset_section_in_state(&state, SettingsResetSection::Audio).unwrap(); assert_eq!((saved.audio.silence_ms, saved.overlay.max_lines), (450, 5));
-        let saved = reset_section_in_state(&state, SettingsResetSection::Overlay).unwrap(); assert_eq!((saved.overlay.max_lines, saved.general.theme), (3, ThemeMode::Dark));
+        let saved = reset_section_in_state(&state, SettingsResetSection::Audio).unwrap(); assert_eq!((saved.audio.silence_ms, saved.overlay.font_size), (450, 26));
+        let saved = reset_section_in_state(&state, SettingsResetSection::Overlay).unwrap(); assert_eq!((saved.overlay.font_size, saved.general.theme), (22, ThemeMode::Dark));
         let saved = reset_section_in_state(&state, SettingsResetSection::Appearance).unwrap();
         assert_eq!((saved.general.theme, saved.general.main_window_width, saved.general.close_behavior, saved.general.shortcuts.toggle_session.as_str()), (ThemeMode::System, 980, CloseBehavior::Tray, "Ctrl+Alt+S"));
         assert_eq!(reset_section_in_state(&state, SettingsResetSection::Shortcuts).unwrap().general.shortcuts.toggle_session, "Ctrl+Shift+Space");
@@ -620,13 +620,13 @@ mod tests {
         let (dir, store, app) = mock_app_with_state(&[(ACCOUNT_ASR_OPENAI, "sk-test"), (secrets::ACCOUNT_TRANSLATION_DEEPL, "dl-test")]);
         let st = app.state::<AppState>();
         add_window(&app, "main"); add_window(&app, "overlay");
-        let (prev, saved) = patch_settings_core(app.handle(), &st, &serde_json::json!({"overlay": {"showOriginal": false, "maxLines": 4}, "general": {"mainWindowWidth": 1100, "mainWindowHeight": 700}, "audio": {"silenceMs": 650}})).unwrap();
-        assert_eq!((prev.overlay.show_original, saved.overlay.show_original, saved.overlay.max_lines, saved.general.main_window_width, saved.general.main_window_height, saved.audio.silence_ms), (true, false, 4, 1100, 700, 650));
-        assert_eq!(st.settings_store.load().overlay.max_lines, 4);
+        let (prev, saved) = patch_settings_core(app.handle(), &st, &serde_json::json!({"overlay": {"showOriginal": false, "fontSize": 26}, "general": {"mainWindowWidth": 1100, "mainWindowHeight": 700}, "audio": {"silenceMs": 650}})).unwrap();
+        assert_eq!((prev.overlay.show_original, saved.overlay.show_original, saved.overlay.font_size, saved.general.main_window_width, saved.general.main_window_height, saved.audio.silence_ms), (true, false, 26, 1100, 700, 650));
+        assert_eq!(st.settings_store.load().overlay.font_size, 26);
         assert!(matches!(patch_settings_core(app.handle(), &st, &serde_json::json!([1])).unwrap_err(), AppError::Validation(_)));
         // 分区重置核心
         let saved = reset_section_core(app.handle(), &st, SettingsResetSection::Overlay).unwrap();
-        assert_eq!(saved.overlay.max_lines, 3);
+        assert_eq!(saved.overlay.font_size, 22);
         let saved = reset_section_core(app.handle(), &st, SettingsResetSection::Appearance).unwrap();
         assert_eq!(saved.general.main_window_width, 980);
         let saved = reset_section_core(app.handle(), &st, SettingsResetSection::Audio).unwrap();
@@ -636,7 +636,7 @@ mod tests {
         let saved = reset_settings_core(app.handle(), &st).unwrap();
         assert!(saved.asr.openai.api_key.is_empty() && saved.translation.deepl.api_key.is_empty());
         assert_eq!(store.entries().len(), 0);
-        assert_eq!((saved.overlay.max_lines, saved.general.main_window_width), (3, 980));
+        assert_eq!((saved.overlay.font_size, saved.general.main_window_width), (22, 980));
         // 循环目标语言
         let swapped = cycle_target_language_inner(app.handle(), &st).unwrap();
         assert_eq!((swapped.translation.target_language.as_str(), swapped.translation.secondary_target_language.as_str()), ("en", "zh-CN"));

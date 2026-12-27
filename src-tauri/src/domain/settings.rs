@@ -21,7 +21,7 @@ impl Settings {
     pub fn validate(&self) -> AppResult<()> {
         let (o, a, t) = (&self.overlay, &self.audio, &self.translation);
         ensure_ranges! {
-            o.opacity => 0.2..=1.0, "悬浮窗透明度", ""; o.font_size => 14..=48, "悬浮窗字号", ""; o.max_lines => 1..=8, "悬浮窗最大行数", "";
+            o.opacity => 0.2..=1.0, "悬浮窗透明度", ""; o.font_size => 14..=48, "悬浮窗字号", "";
             o.width => 320..=2400, "悬浮窗宽度", ""; o.height => 120..=1200, "悬浮窗高度", "";
             o.text_shadow => 0..=100, "文字阴影强度", ""; o.text_stroke => 0..=100, "文字描边强度", "";
         }
@@ -206,7 +206,7 @@ impl ProxySettings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum ProxyMode { #[default] Auto, Custom, Off }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)]
 pub struct OverlaySettings {
-    pub opacity: f32, pub font_size: u32, pub show_original: bool, pub max_lines: u32, pub width: u32, pub height: u32, pub x: i32, pub y: i32, pub click_through: bool, pub locked: bool,
+    pub opacity: f32, pub font_size: u32, pub show_original: bool, pub width: u32, pub height: u32, pub x: i32, pub y: i32, pub click_through: bool, pub locked: bool,
     pub contrast: OverlayContrast, pub background_color: String, pub text_color: String, pub show_translation: bool, pub auto_font: bool, pub font_family: String, pub style_preset: OverlayStylePreset,
     pub highlight_terms: bool, pub speaker_labels: bool, pub direction_labels: bool, pub per_monitor_positions: std::collections::BTreeMap<String, OverlayPosition>, pub window_mode: OverlayWindowMode,
     pub layout: OverlayLayout, pub text_shadow: u32, pub text_stroke: u32, pub highlight_current: bool, pub snap_position: OverlaySnap,
@@ -216,7 +216,7 @@ pub struct OverlaySettings {
 impl Default for OverlaySettings {
     fn default() -> Self {
         Self {
-            opacity: 0.86, font_size: 22, show_original: true, max_lines: 3, width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false, contrast: OverlayContrast::Normal,
+            opacity: 0.86, font_size: 22, show_original: true, width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false, contrast: OverlayContrast::Normal,
             background_color: String::new(), text_color: String::new(), show_translation: true, auto_font: false, font_family: String::new(), style_preset: OverlayStylePreset::Classic, highlight_terms: false,
             speaker_labels: true, direction_labels: false, per_monitor_positions: std::collections::BTreeMap::new(), window_mode: OverlayWindowMode::Single, layout: OverlayLayout::Stacked,
             text_shadow: 50, text_stroke: 0, highlight_current: true, snap_position: OverlaySnap::None, follow_active_monitor: true, auto_direction: true, secondary_positions: std::collections::BTreeMap::new(),
@@ -364,8 +364,8 @@ mod tests {
         for (opacity, ok) in [(0.19, false), (0.2, true), (1.0, true), (1.01, false)] { s.overlay.opacity = opacity; assert_eq!(s.validate().is_ok(), ok, "opacity={opacity}"); }
         s.overlay.opacity = 0.86;
         #[allow(clippy::type_complexity)]
-        let cases: [(&str, fn(&mut Settings)); 29] = [
-            ("悬浮窗字号", |s| s.overlay.font_size = 13), ("悬浮窗最大行数", |s| s.overlay.max_lines = 0), ("悬浮窗最大行数", |s| s.overlay.max_lines = 9), ("悬浮窗宽度", |s| s.overlay.width = 319),
+        let cases: [(&str, fn(&mut Settings)); 27] = [
+            ("悬浮窗字号", |s| s.overlay.font_size = 13), ("悬浮窗宽度", |s| s.overlay.width = 319),
             ("悬浮窗高度", |s| s.overlay.height = 1201), ("悬浮窗背景颜色", |s| s.overlay.background_color = "#12345".into()), ("悬浮窗背景颜色", |s| s.overlay.background_color = "123456".into()),
             ("悬浮窗文字颜色", |s| s.overlay.text_color = "#12345g".into()), ("主窗口宽度", |s| s.general.main_window_width = 719), ("主窗口高度", |s| s.general.main_window_height = 479),
             ("最长分段时长", |s| s.audio.max_segment_ms = 500), ("分段队列容量", |s| s.audio.queue_capacity = 1), ("麦克风增益", |s| s.audio.mic_gain = 2.01), ("语音检测阈值", |s| s.audio.threshold = 0.0009),

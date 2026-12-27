@@ -25,7 +25,7 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
     },
     proxy: { mode: "auto", url: "" },
     overlay: {
-      opacity: 0.86, fontSize: 22, showOriginal: true, maxLines: 3, width: 760, height: 260, x: 100, y: 100, clickThrough: false, locked: false, contrast: "normal", backgroundColor: "", textColor: "", showTranslation: true, autoFont: false, fontFamily: "",
+      opacity: 0.86, fontSize: 22, showOriginal: true, width: 760, height: 260, x: 100, y: 100, clickThrough: false, locked: false, contrast: "normal", backgroundColor: "", textColor: "", showTranslation: true, autoFont: false, fontFamily: "",
       stylePreset: "classic", highlightTerms: false, speakerLabels: true, directionLabels: false, perMonitorPositions: {}, windowMode: "single", layout: "stacked", textShadow: 50, textStroke: 0, highlightCurrent: true, snapPosition: "none",
       followActiveMonitor: true, autoDirection: true, secondaryPositions: {}, webOverlayEnabled: false, webOverlayPort: 17890, webOverlayToken: "", remoteControlEnabled: false,
     },

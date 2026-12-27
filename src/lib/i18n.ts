@@ -81,7 +81,7 @@ export const EN_MESSAGES: Record<string, string> = {
   "锁定位置": "Lock Position", "打开主窗口": "Open Main Window", "隐藏悬浮窗": "Hide Overlay", "在主窗口中打开悬浮窗设置": "Open overlay settings in the main window",
   "原文": "Original", "停止": "Stop", "停止会话": "Stop session", "开始": "Start", "开始监听": "Start Listening",
   "主窗口": "Main Window", "等待音频…": "Waiting for audio…", "开始监听后，识别与翻译结果会实时显示在这里": "Recognition and translation results will appear here in real time once listening starts", "点击穿透": "Click-through", "背景颜色": "Background Color",
-  "字体颜色": "Font Color", "不透明度": "Opacity", "字号": "Font Size", "最大行数": "Max Lines", "行": "lines",
+  "字体颜色": "Font Color", "不透明度": "Opacity", "字号": "Font Size",
   "高对比": "High contrast", "模型 {label} 下载完成": "Model {label} downloaded", "下载模型失败：{error}": "Failed to download model: {error}", "已删除模型 {label}": "Model {label} deleted", "删除模型失败：{error}": "Failed to delete model: {error}",
   "正在读取模型列表…": "Loading model list…", "读取模型列表失败：{error}": "Failed to load model list: {error}", "已下载": "Downloaded", "当前使用": "In Use", "该模型正在下载中": "Downloading",
   "已保存：{path}": "Saved: {path}", "尚未下载": "Not downloaded", "设为当前 {label}": "Set {label} as current", "设为当前": "Set as Current", "删除 {label}": "Delete {label}",
