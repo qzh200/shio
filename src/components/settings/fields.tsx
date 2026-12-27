@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Eye, EyeOff, LoaderCircle, Trash2, type LucideIcon } from "lucide-react";
+import { ChevronRight, Eye, EyeOff, LoaderCircle, Trash2, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -222,6 +222,14 @@ export function ActionCard({ title, description, danger, action }: { title: stri
 }
 export function SubHeading({ children }: { children: ReactNode }) {
   return <span className="text-xs font-medium text-ink-muted">{children}</span>;
+}
+export function Disclosure({ title, children, className, defaultOpen = false }: { title: string; children: ReactNode; className?: string; defaultOpen?: boolean }) {
+  return (
+    <details open={defaultOpen} className={cn("group rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-3.5 py-3", className)}>
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-ink-muted outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden"><ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90" aria-hidden="true" />{title}</summary>
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">{children}</div>
+    </details>
+  );
 }
 export function ConfirmDialog({ open, title, description, confirmLabel, icon: Icon, busy, disabled, error, onCancel, onConfirm }: { open: boolean; title: string; description: ReactNode; confirmLabel: string; icon: LucideIcon; busy: boolean; disabled?: boolean; error?: string | null; onCancel: () => void; onConfirm: () => Promise<void> | void }) {
   const { t } = useI18n();

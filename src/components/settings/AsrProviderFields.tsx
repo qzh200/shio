@@ -22,7 +22,7 @@ export function AsrProviderFields({ idPrefix, value, labelPrefix = "", disabled 
         <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("下载的模型保存在数据目录的 models 文件夹中。")}</p>
       </Field>
       <SwitchRow id={`${idPrefix}-use-gpu`} label={t("使用 GPU 加速")} description={t("需要 GPU 构建版本（Vulkan / CUDA），否则将回退到 CPU 推理。")} checked={value.local.useGpu} disabled={disabled} onCheckedChange={(useGpu) => onPatch({ local: { useGpu } })} />
-      <ModelManager kinds={["whisper"]} downloadSource={value.local.downloadSource} onDownloadSourceChange={(downloadSource) => onPatch({ local: { downloadSource } })} onSelectModel={(model) => { const modelPath = whisperModelPath(model); if (modelPath) void onPatch({ local: { modelPath } }); }} selectDisabled={disabled} />
+      <ModelManager kinds={["whisper"]} downloadSource={value.local.downloadSource} onDownloadSourceChange={(downloadSource) => onPatch({ local: { downloadSource } })} onSelectModel={(model) => { const modelPath = whisperModelPath(model); if (modelPath) void onPatch({ local: { modelPath } }); }} disabled={disabled} />
     </div>
   );
   if (value.provider === "sherpa") return (
@@ -32,7 +32,7 @@ export function AsrProviderFields({ idPrefix, value, labelPrefix = "", disabled 
         <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("流式识别使用 Sherpa-ONNX 模型，下载后会自动切换到该目录。")}</p>
       </Field>
       <NumberSliderField label={t("推理线程数")} value={value.sherpa.numThreads} min={1} max={16} step={1} unit={t("线程")} hint={t("提高线程数可降低识别延迟，但会占用更多 CPU。")} disabled={disabled} onCommit={(numThreads) => onPatch({ sherpa: { numThreads } })} />
-      <ModelManager kinds={["sherpa_streaming"]} downloadSource={value.sherpa.downloadSource} onDownloadSourceChange={(downloadSource) => onPatch({ sherpa: { downloadSource } })} onSelectModel={(model) => void onPatch({ sherpa: { modelDir: model.dir } })} selectDisabled={disabled} />
+      <ModelManager kinds={["sherpa_streaming"]} downloadSource={value.sherpa.downloadSource} onDownloadSourceChange={(downloadSource) => onPatch({ sherpa: { downloadSource } })} onSelectModel={(model) => void onPatch({ sherpa: { modelDir: model.dir } })} disabled={disabled} />
     </div>
   );
   return <AsrOpenAiFields idPrefix={`${idPrefix}-openai`} value={value.openai} labelPrefix={labelPrefix} disabled={disabled} onCommit={(openai) => onPatch({ openai })} />;

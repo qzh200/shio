@@ -1,5 +1,6 @@
 /** settings-extras-b 模块的英文文案（键为中文原文）。 */
 export const EN_MESSAGES: Record<string, string> = {
+  "该分区的自定义配置都会重置，历史数据库加密状态保持不变": "Custom settings in this section will be reset; history database encryption stays unchanged",
   // 多设备同步自动同步与冲突报告
   "自动同步间隔": "Auto-sync interval",
   "关闭自动同步": "Off",
@@ -31,4 +32,36 @@ export const EN_MESSAGES: Record<string, string> = {
   "悬浮窗不透明度": "Overlay opacity",
   "快照覆盖 {count} 项": "Snapshot overrides {count} fields",
   "预设会保存音频来源、识别与翻译服务、目标语言、悬浮窗样式、术语表与回退服务，以及可选的模型、音频增强与悬浮窗快照。": "Presets save audio source, ASR and translation services, target language, overlay style, glossary and fallback services, plus optional model, audio enhancement and overlay snapshots.",
+
+  // Split settings sections
+  "数据与隐私": "Data & Privacy",
+  "备份与同步": "Backup & Sync",
+  "关于": "About",
+  "管理场景预设与前台应用自动切换规则。": "Manage scene presets and foreground app auto-switch rules.",
+  "管理历史记录、隐私模式与数据占用。": "Manage history, privacy mode and data usage.",
+  "配置加密备份、恢复与多设备同步。": "Configure encrypted backup, restore and multi-device sync.",
+  "查看版本更新、使用引导与恢复默认设置。": "View version updates, onboarding and reset to defaults.",
+  "后端暂不支持单独重置该分区，将改为重置「{section}」的默认设置": "The backend cannot reset this section on its own yet; this will reset \"{section}\" to defaults instead",
+  "隐私模式下不可用，请先开启「保存历史记录」。": "Unavailable in privacy mode; turn on \"Save History\" first.",
+  "过期会话清理": "Expired Session Cleanup",
+  "会话进行中无法清理历史记录，请先停止翻译。": "History cannot be pruned while a session is running; stop translation first.",
+  "按上面的保留天数与会话数限制清理过期会话。": "Prune expired sessions immediately using the retention days and session limit above.",
+  "清理过期会话": "Clean Up Expired Sessions",
+  "清空历史…": "Clear History…",
+  "数据统计": "Data Usage",
+  "诊断信息": "Diagnostics",
+  "确定按当前保留天数与会话数限制清理过期会话吗？此操作无法撤销。": "Clean up expired sessions using the current retention days and session limit? This cannot be undone.",
+  "确认清理": "Confirm Cleanup",
+  "备份与恢复": "Backup & Restore",
+  "隐私模式下无法备份历史数据，请先开启「保存历史记录」。": "History cannot be backed up in privacy mode; turn on \"Save History\" first.",
+  "立即备份": "Back Up Now",
+  "选择备份文件…": "Choose Backup File…",
+  "请先启用多设备同步，再设置自动同步间隔、同步口令与同步操作。": "Enable multi-device sync first, then set the auto-sync interval, sync passphrase and sync actions.",
+  "正在读取同步状态…": "Loading sync status…",
+  "读取同步状态失败": "Failed to load sync status",
+  "重新打开": "Reopen",
+  "恢复默认…": "Reset to Defaults…",
+  "高级覆盖（可选）": "Advanced Overrides (optional)",
+  "留空或选择「不覆盖」时沿用当前设置；填写后会随预设一起保存，并在切换预设时覆盖对应项。": "Leave empty or choose \"No override\" to keep the current setting; values entered here are saved with the preset and override the matching setting when the preset is applied.",
+  "命令列表": "Command list",
 };

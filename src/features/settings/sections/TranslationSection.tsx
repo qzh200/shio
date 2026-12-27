@@ -33,11 +33,11 @@ function createProfileId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
   return `glossary-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
-function LanguageSelect({ id, ariaLabel, includeAuto = false, value, onChange }: { id: string; ariaLabel: string; includeAuto?: boolean; value: string; onChange: (value: string) => void }) {
+function LanguageSelect({ id, ariaLabel, includeAuto = false, value, onChange, disabled }: { id: string; ariaLabel: string; includeAuto?: boolean; value: string; onChange: (value: string) => void; disabled?: boolean }) {
   const { t } = useI18n();
   const base = includeAuto ? [{ code: AUTO_LANGUAGE, name: t(languageLabel(AUTO_LANGUAGE)) }, ...LANGUAGES] : LANGUAGES;
   const options = value === "" || base.some((option) => option.code === value) ? base : [...base, { code: value, name: languageLabel(value) }];
-  return <Select value={value} onValueChange={onChange}><SelectTrigger id={id} aria-label={ariaLabel} className="w-full"><SelectValue placeholder={t("选择语言")} /></SelectTrigger><SelectContent>{options.map((option) => <SelectItem key={option.code} value={option.code}>{option.name}</SelectItem>)}</SelectContent></Select>;
+  return <Select value={value} onValueChange={onChange} disabled={disabled}><SelectTrigger id={id} aria-label={ariaLabel} className="w-full"><SelectValue placeholder={t("选择语言")} /></SelectTrigger><SelectContent>{options.map((option) => <SelectItem key={option.code} value={option.code}>{option.name}</SelectItem>)}</SelectContent></Select>;
 }
 export interface TranslationSectionProps { settings: Settings }
 /** 翻译服务商、语言、术语表、重试缓存与自托管向导：所有修改自动保存。 */
@@ -45,7 +45,7 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
   const { t } = useI18n();
   const value = settings.translation;
   const { apply, reset, test, testing, result, failure } = useProviderTest<TranslationTestOutput>(settings, (latest) => testTranslation(TEST_SENTENCE, latest), () => toast.success(t("测试翻译成功")), "测试翻译失败");
-  const [clearingCache, setClearingCache] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false), [clearCacheOpen, setClearCacheOpen] = useState(false), [clearCacheError, setClearCacheError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false), [exportingGlossary, setExportingGlossary] = useState(false);
   const [profileDialogOpen, setProfileDialogOpen] = useState(false), [profileName, setProfileName] = useState(""), [savingProfile, setSavingProfile] = useState(false);
   const [deleteProfile, setDeleteProfile] = useState<GlossaryProfile | null>(null), [deletingProfile, setDeletingProfile] = useState(false);
@@ -61,6 +61,7 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
   const extraLanguageOptions = LANGUAGES.filter((language) => language.code !== value.targetLanguage && language.code !== value.secondaryTargetLanguage);
   const speakerEntries = Object.entries(value.speakerLanguages);
   const activeProfileId = value.glossaryProfiles.find((profile) => profile.content === value.glossary)?.id ?? null;
+  const disabled = !value.enabled;
   const sanitizeExtras = (extras: string[], targetLanguage: string, secondaryTargetLanguage: string) => extras.filter((lang) => lang !== targetLanguage && lang !== secondaryTargetLanguage);
   const handleProviderChange = (provider: TranslationProviderKind) => {
     if (provider === value.provider) return;
@@ -126,9 +127,14 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
   const handleClearCache = async () => {
     if (clearingCache) return;
     setClearingCache(true);
-    try { const count = await clearTranslationCache(); toast.success(t("已清空 {count} 条缓存", { count })); }
-    catch (error) { toast.error(t("{prefix}：{error}", { prefix: t("清空翻译缓存失败"), error: toErrorMessage(error) })); }
-    finally { setClearingCache(false); }
+    setClearCacheError(null);
+    try {
+      const count = await clearTranslationCache();
+      setClearCacheOpen(false);
+      toast.success(t("已清空 {count} 条缓存", { count }));
+    } catch (error) {
+      setClearCacheError(t("{prefix}：{error}", { prefix: t("清空翻译缓存失败"), error: toErrorMessage(error) }));
+    } finally { setClearingCache(false); }
   };
   const handleSaveProfile = async () => {
     const name = profileName.trim();
@@ -232,24 +238,21 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
             <span className="text-xs font-medium text-ink-muted">{t("2. 确认服务地址")}</span>
             <TextRow id="settings-translation-libretranslate-wizard-url" label={t("服务地址")} value={value.libretranslate.baseUrl} placeholder="http://localhost:5000" onCommit={(baseUrl) => apply({ translation: { libretranslate: { baseUrl } } })} />
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <BusyButton variant="outline" icon={Sparkles} busy={testing} onClick={() => void test()}>{t("测试连接")}</BusyButton>
-            {failure ? <span role="alert" className="text-[11.5px] text-destructive-text">{t("测试翻译失败：{failure}", { failure })}</span> : result ? <span className="text-[11.5px] text-success-text">{t("连接成功")}</span> : <span className="text-[11.5px] text-ink-faint">{t("使用当前配置试译：“{sentence}”", { sentence: TEST_SENTENCE })}</span>}
-          </div>
+          <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("启动后可在页面底部点击「测试翻译」验证连接。")}</p>
         </div>
       ) : null}
       <div className="flex flex-col gap-3 border-t border-line pt-5">
         <Field id="settings-translation-glossary" label={t("术语表")}>
-          <SettingTextarea id="settings-translation-glossary" rows={4} value={value.glossary} placeholder={t("原文 = 译文")} onCommit={(glossary) => apply({ translation: { glossary } })} />
+          <SettingTextarea id="settings-translation-glossary" rows={4} value={value.glossary} placeholder={t("原文 = 译文")} disabled={disabled} onCommit={(glossary) => apply({ translation: { glossary } })} />
           <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("每行一条，用于 LLM 翻译与本地语音识别提示。")}</p>
         </Field>
         <div className="panel-inset flex flex-col gap-3 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium text-ink-muted">{t("术语表配置")}</span>
             <div className="flex flex-wrap items-center gap-2">
-              <BusyButton variant="outline" size="sm" icon={Save} disabled={value.glossary.trim() === ""} onClick={() => { setProfileName(""); setProfileDialogOpen(true); }}>{t("保存为术语表")}</BusyButton>
-              <BusyButton variant="outline" size="sm" icon={Upload} busy={importing} onClick={() => void handleImportGlossary()}>{t("导入术语表")}</BusyButton>
-              <BusyButton variant="outline" size="sm" icon={Download} busy={exportingGlossary} disabled={value.glossaryProfiles.length === 0} onClick={() => void handleExportGlossary()}>{t("导出术语表")}</BusyButton>
+              <BusyButton variant="outline" size="sm" icon={Save} disabled={disabled || value.glossary.trim() === ""} onClick={() => { setProfileName(""); setProfileDialogOpen(true); }}>{t("保存为术语表")}</BusyButton>
+              <BusyButton variant="outline" size="sm" icon={Upload} busy={importing} disabled={disabled} onClick={() => void handleImportGlossary()}>{t("导入术语表")}</BusyButton>
+              <BusyButton variant="outline" size="sm" icon={Download} busy={exportingGlossary} disabled={disabled || value.glossaryProfiles.length === 0} onClick={() => void handleExportGlossary()}>{t("导出术语表")}</BusyButton>
             </div>
           </div>
           {value.glossaryProfiles.length === 0 ? <p className="text-xs leading-relaxed text-ink-muted">{t("还没有保存的术语表配置；编辑上方术语表后点击「保存为术语表」即可复用。")}</p> : (
@@ -258,11 +261,11 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
                 const active = profile.id === activeProfileId;
                 return (
                   <li key={profile.id} className={cn("flex items-center justify-between gap-2 rounded-lg border px-3 py-2", active ? "border-primary/35 bg-accent-soft" : "border-line")}>
-                    <button type="button" onClick={() => { if (profile.content !== value.glossary) void apply({ translation: { glossary: profile.content } }); }} aria-pressed={active} className="min-w-0 flex-1 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+                    <button type="button" disabled={disabled} onClick={() => { if (profile.content !== value.glossary) void apply({ translation: { glossary: profile.content } }); }} aria-pressed={active} className="min-w-0 flex-1 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-60">
                       <span className="flex flex-wrap items-center gap-2"><span className="truncate text-[12.5px] font-medium text-ink">{profile.name}</span>{active ? <Badge variant="default">{t("当前")}</Badge> : null}</span>
                       <span className="mt-0.5 block truncate font-mono text-[10.5px] text-ink-faint">{profile.content.split("\n")[0]?.trim() || t("（空）")}</span>
                     </button>
-                    <Button variant="ghost" size="icon-sm" aria-label={t("删除术语表 {name}", { name: profile.name })} onClick={() => setDeleteProfile(profile)} className="shrink-0 text-ink-faint hover:bg-destructive/10 hover:text-destructive-text"><Trash2 aria-hidden="true" /></Button>
+                    <Button variant="ghost" size="icon-sm" aria-label={t("删除术语表 {name}", { name: profile.name })} disabled={disabled} onClick={() => setDeleteProfile(profile)} className="shrink-0 text-ink-faint hover:bg-destructive/10 hover:text-destructive-text"><Trash2 aria-hidden="true" /></Button>
                   </li>
                 );
               })}
@@ -272,23 +275,23 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
       </div>
       <div className="flex flex-col gap-3 border-t border-line pt-5">
         <div className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
-          <NumberSliderField label={t("最大重试次数")} value={value.retryMaxAttempts} min={1} max={5} step={1} unit={t("次")} hint={t("翻译请求失败后自动重试的最大次数。")} onCommit={(retryMaxAttempts) => void apply({ translation: { retryMaxAttempts } })} />
-          <NumberSliderField label={t("重试基础间隔")} value={value.retryBaseDelayMs} min={100} max={5000} step={100} unit="ms" hint={t("指数退避的起始等待时间，后续每次重试按倍数递增。")} onCommit={(retryBaseDelayMs) => void apply({ translation: { retryBaseDelayMs } })} />
-          <SwitchRow id="settings-translation-cache-enabled" label={t("启用翻译缓存")} description={t("相同原文在短时间内复用译文，减少重复请求。")} checked={value.cacheEnabled} onCheckedChange={(cacheEnabled) => void apply({ translation: { cacheEnabled } })} />
-          <SwitchRow id="settings-translation-glossary-check" label={t("术语表校验")} description={t("翻译后检查译文是否遗漏术语表中的译法。")} checked={value.glossaryCheck} onCheckedChange={(glossaryCheck) => void apply({ translation: { glossaryCheck } })} />
-          <SwitchRow id="settings-translation-speculative" label={t("推测翻译")} description={t("流式识别时提前翻译未完成字幕，降低最终字幕延迟。")} checked={value.speculativeTranslation} onCheckedChange={(speculativeTranslation) => void apply({ translation: { speculativeTranslation } })} />
+          <NumberSliderField label={t("最大重试次数")} value={value.retryMaxAttempts} min={1} max={5} step={1} unit={t("次")} hint={t("翻译请求失败后自动重试的最大次数。")} disabled={disabled} onCommit={(retryMaxAttempts) => void apply({ translation: { retryMaxAttempts } })} />
+          <NumberSliderField label={t("重试基础间隔")} value={value.retryBaseDelayMs} min={100} max={5000} step={100} unit="ms" hint={t("指数退避的起始等待时间，后续每次重试按倍数递增。")} disabled={disabled} onCommit={(retryBaseDelayMs) => void apply({ translation: { retryBaseDelayMs } })} />
+          <SwitchRow id="settings-translation-cache-enabled" label={t("启用翻译缓存")} description={t("相同原文在短时间内复用译文，减少重复请求。")} checked={value.cacheEnabled} disabled={disabled} onCheckedChange={(cacheEnabled) => void apply({ translation: { cacheEnabled } })} />
+          <SwitchRow id="settings-translation-glossary-check" label={t("术语表校验")} description={t("翻译后检查译文是否遗漏术语表中的译法。")} checked={value.glossaryCheck} disabled={disabled} onCheckedChange={(glossaryCheck) => void apply({ translation: { glossaryCheck } })} />
+          <SwitchRow id="settings-translation-speculative" label={t("推测翻译")} description={t("流式识别时提前翻译未完成字幕，降低最终字幕延迟。")} checked={value.speculativeTranslation} disabled={disabled} onCheckedChange={(speculativeTranslation) => void apply({ translation: { speculativeTranslation } })} />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-3.5 py-3">
           <div className="min-w-0 space-y-1"><p className="text-[12.5px] font-medium text-ink">{t("翻译缓存")}</p><p className="text-[11px] leading-relaxed text-ink-faint">{t("清空后相同原文会重新请求翻译服务。")}</p></div>
-          <BusyButton variant="outline" size="sm" icon={Trash2} busy={clearingCache} onClick={() => void handleClearCache()}>{t("清空翻译缓存")}</BusyButton>
+          <BusyButton variant="outline" size="sm" icon={Trash2} busy={clearingCache} disabled={disabled || !value.cacheEnabled} onClick={() => { setClearCacheError(null); setClearCacheOpen(true); }}>{t("清空翻译缓存")}</BusyButton>
         </div>
       </div>
       <div className="flex flex-col gap-3 border-t border-line pt-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-medium text-ink-muted">{t("译文偏好记忆")}</span>
-          <Button variant="outline" size="sm" disabled={memoryEntries.length === 0 || memoryQuery.isLoading} onClick={() => setClearMemoryOpen(true)}><Trash2 aria-hidden="true" />{t("清空记忆")}</Button>
+          <Button variant="outline" size="sm" disabled={disabled || memoryEntries.length === 0 || memoryQuery.isLoading} onClick={() => setClearMemoryOpen(true)}><Trash2 aria-hidden="true" />{t("清空记忆")}</Button>
         </div>
-        <SwitchRow id="settings-translation-memory-enabled" label={t("启用译文偏好记忆")} description={t("人工编辑过的译文会被记住；后续相同原文会直接复用，不再请求翻译服务。")} checked={value.memoryEnabled} onCheckedChange={(memoryEnabled) => void apply({ translation: { memoryEnabled } })} />
+        <SwitchRow id="settings-translation-memory-enabled" label={t("启用译文偏好记忆")} description={t("人工编辑过的译文会被记住；后续相同原文会直接复用，不再请求翻译服务。")} checked={value.memoryEnabled} disabled={disabled} onCheckedChange={(memoryEnabled) => void apply({ translation: { memoryEnabled } })} />
         {memoryQuery.isLoading ? <p className="flex items-center gap-1.5 text-[11.5px] text-ink-faint"><LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />{t("正在加载译文记忆…")}</p>
           : memoryQuery.isError ? <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-destructive-text"><span>{t("加载译文记忆失败：{error}", { error: toErrorMessage(memoryQuery.error) })}</span><Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => void memoryQuery.refetch()} disabled={memoryQuery.isFetching} aria-busy={memoryQuery.isFetching}><RefreshCw className={cn("h-3 w-3", memoryQuery.isFetching && "animate-spin")} aria-hidden="true" />{t("重试")}</Button></div>
             : memoryEntries.length === 0 ? <p className="text-xs leading-relaxed text-ink-muted">{t("还没有译文偏好记忆。人工编辑译文后会记录在这里。")}</p>
@@ -300,12 +303,12 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
                       <li key={entry.id} className="flex items-start justify-between gap-2 rounded-lg border border-line px-3 py-2">
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge variant="outline">{entry.targetLang}</Badge>
+                            <Badge variant="outline">{t(languageLabel(entry.targetLang))}</Badge>
                             <span className="text-[10.5px] text-ink-faint">{formatMemoryTime(entry.updatedAt)}</span>
                           </div>
                           <p className="break-words text-[12.5px] text-ink">{entry.source}<span className="mx-1.5 text-ink-faint" aria-hidden="true">→</span><span className="text-ink-muted">{entry.translated}</span></p>
                         </div>
-                        <Button variant="ghost" size="icon-sm" aria-label={t("删除译文记忆")} disabled={deletingMemoryId === entry.id} onClick={() => void handleDeleteMemory(entry)} className="shrink-0 text-ink-faint hover:bg-destructive/10 hover:text-destructive-text">{deletingMemoryId === entry.id ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Trash2 aria-hidden="true" />}</Button>
+                        <Button variant="ghost" size="icon-sm" aria-label={t("删除译文记忆")} disabled={disabled || deletingMemoryId === entry.id} onClick={() => void handleDeleteMemory(entry)} className="shrink-0 text-ink-faint hover:bg-destructive/10 hover:text-destructive-text">{deletingMemoryId === entry.id ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Trash2 aria-hidden="true" />}</Button>
                       </li>
                     ))}
                   </ul>
@@ -317,16 +320,16 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
         <div role="group" aria-labelledby="settings-translation-fallback-label" className="flex flex-wrap gap-2">
           {fallbackOptions.map((option) => {
             const active = value.fallbackProviders.includes(option.value);
-            return <button key={option.value} type="button" aria-pressed={active} onClick={() => toggleFallback(option.value, !active)} className={cn("rounded-lg border px-3 py-1.5 text-[12.5px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60", active ? "border-primary/35 bg-accent-soft text-ink" : "border-line text-ink-muted hover:bg-[var(--surface-2)] hover:text-ink")}>{t(option.label)}</button>;
+            return <button key={option.value} type="button" aria-pressed={active} disabled={disabled} onClick={() => toggleFallback(option.value, !active)} className={cn("rounded-lg border px-3 py-1.5 text-[12.5px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-50", active ? "border-primary/35 bg-accent-soft text-ink" : "border-line text-ink-muted hover:bg-[var(--surface-2)] hover:text-ink")}>{t(option.label)}</button>;
           })}
         </div>
         <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("主服务失败时按顺序尝试已启用的备用服务。")}</p>
       </div>
       <div className="grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
-        <SwitchRow id="settings-translation-bidirectional" label={t("双向翻译")} description={t("同时翻译为主目标语言与次要目标语言，适合中英互译。")} checked={value.bidirectional} onCheckedChange={handleBidirectionalChange} />
+        <SwitchRow id="settings-translation-bidirectional" label={t("双向翻译")} description={t("同时翻译为主目标语言与次要目标语言，适合中英互译。")} checked={value.bidirectional} disabled={disabled} onCheckedChange={handleBidirectionalChange} />
         {value.bidirectional ? (
           <Field id="settings-translation-secondary-target" label={t("次要目标语言")}>
-            <Select value={value.secondaryTargetLanguage} onValueChange={handleSecondaryLanguageChange}>
+            <Select value={value.secondaryTargetLanguage} onValueChange={handleSecondaryLanguageChange} disabled={disabled}>
               <SelectTrigger id="settings-translation-secondary-target" aria-label={t("次要目标语言")}><SelectValue placeholder={t("选择语言")} /></SelectTrigger>
               <SelectContent>{secondaryOptions.map((option) => <SelectItem key={option.code} value={option.code}>{option.name}</SelectItem>)}</SelectContent>
             </Select>
@@ -339,7 +342,7 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
         <div role="group" aria-labelledby="settings-translation-extra-label" className="flex flex-wrap gap-2">
           {extraLanguageOptions.map((language) => {
             const active = value.extraTargetLanguages.includes(language.code);
-            return <button key={language.code} type="button" aria-pressed={active} onClick={() => toggleExtraLanguage(language.code, !active)} className={cn("rounded-lg border px-3 py-1.5 text-[12.5px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60", active ? "border-primary/35 bg-accent-soft text-ink" : "border-line text-ink-muted hover:bg-[var(--surface-2)] hover:text-ink")}>{language.name}</button>;
+            return <button key={language.code} type="button" aria-pressed={active} disabled={disabled} onClick={() => toggleExtraLanguage(language.code, !active)} className={cn("rounded-lg border px-3 py-1.5 text-[12.5px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-50", active ? "border-primary/35 bg-accent-soft text-ink" : "border-line text-ink-muted hover:bg-[var(--surface-2)] hover:text-ink")}>{language.name}</button>;
           })}
         </div>
         <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("在目标语言与次要目标语言之外，同时把每条字幕翻译为这些语言。")}</p>
@@ -350,16 +353,17 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
           <div className="min-w-0 space-y-1">
             <span className="text-xs font-medium text-ink-muted">{t("说话人语言映射")}</span>
             <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("为指定说话人单独设置目标语言；未映射的说话人使用默认目标语言。")}</p>
+            <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("需要先在「语音识别」中启用说话人分离，映射才会生效。")}</p>
           </div>
-          <Button type="button" variant="outline" size="sm" onClick={addSpeakerLanguage}><Plus aria-hidden="true" />{t("添加说话人")}</Button>
+          <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={addSpeakerLanguage}><Plus aria-hidden="true" />{t("添加说话人")}</Button>
         </div>
         {speakerEntries.length === 0 ? <p className="text-xs leading-relaxed text-ink-muted">{t("还没有说话人语言映射。")}</p> : (
           <ul aria-label={t("说话人语言映射")} className="flex flex-col gap-2">
             {speakerEntries.map(([label, lang]) => (
               <li key={label} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-2">
-                <SettingTextInput id={`settings-translation-speaker-${label}`} ariaLabel={t("说话人名称")} value={label} placeholder={t("例如：说话人 1")} onCommit={(next) => renameSpeakerLanguage(label, next)} />
-                <LanguageSelect id={`settings-translation-speaker-lang-${label}`} ariaLabel={t("说话人目标语言")} value={lang} onChange={(next) => setSpeakerLanguage(label, next)} />
-                <Button type="button" variant="ghost" size="icon-sm" aria-label={t("删除说话人映射 {name}", { name: label })} onClick={() => removeSpeakerLanguage(label)} className="text-ink-faint hover:bg-destructive/10 hover:text-destructive-text"><Trash2 aria-hidden="true" /></Button>
+                <SettingTextInput id={`settings-translation-speaker-${label}`} ariaLabel={t("说话人名称")} value={label} placeholder={t("例如：说话人 1")} disabled={disabled} onCommit={(next) => renameSpeakerLanguage(label, next)} />
+                <LanguageSelect id={`settings-translation-speaker-lang-${label}`} ariaLabel={t("说话人目标语言")} value={lang} onChange={(next) => setSpeakerLanguage(label, next)} disabled={disabled} />
+                <Button type="button" variant="ghost" size="icon-sm" aria-label={t("删除说话人映射 {name}", { name: label })} disabled={disabled} onClick={() => removeSpeakerLanguage(label)} className="text-ink-faint hover:bg-destructive/10 hover:text-destructive-text"><Trash2 aria-hidden="true" /></Button>
               </li>
             ))}
           </ul>
@@ -384,6 +388,7 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
       </Dialog>
       <ConfirmDialog open={deleteProfile !== null} title={t("删除术语表")} description={t("确定删除术语表「{name}」吗？已写入文本框的内容不会改变。", { name: deleteProfile?.name ?? "" })} confirmLabel={t("确认删除")} icon={Trash2} busy={deletingProfile} onCancel={() => setDeleteProfile(null)} onConfirm={handleDeleteProfile} />
       <ConfirmDialog open={clearMemoryOpen} title={t("清空译文记忆")} description={t("确定清空全部 {count} 条译文偏好记忆吗？此操作无法撤销。", { count: memoryEntries.length })} confirmLabel={t("确认清空")} icon={Trash2} busy={clearingMemory} onCancel={() => setClearMemoryOpen(false)} onConfirm={handleClearMemory} />
+      <ConfirmDialog open={clearCacheOpen} title={t("清空翻译缓存")} description={t("确定清空翻译缓存吗？清空后相同原文会重新请求翻译服务。")} confirmLabel={t("确认清空")} icon={Trash2} busy={clearingCache} disabled={!value.cacheEnabled} error={clearCacheError} onCancel={() => { if (!clearingCache) { setClearCacheOpen(false); setClearCacheError(null); } }} onConfirm={handleClearCache} />
     </div>
   );
 }

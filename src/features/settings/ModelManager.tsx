@@ -47,10 +47,13 @@ export interface ModelManagerProps {
   downloadSource: ModelDownloadSource;
   onDownloadSourceChange?: (source: ModelDownloadSource) => void;
   onSelectModel?: (model: SpeechModelStatus) => void;
-  selectDisabled?: boolean;
+  /** 禁用模型选择与下载操作。 */
+  disabled?: boolean;
+  /** 隐藏模型下载源选择器（由外层提供统一下载源控件时使用）。 */
+  hideDownloadSource?: boolean;
 }
 /** 统一语音模型管理：按类型分组展示本地 Whisper、Sherpa 流式、说话人嵌入与自定义模型，支持推荐、导入、下载、切换与删除。 */
-export function ModelManager({ className, kinds, downloadSource, onDownloadSourceChange, onSelectModel, selectDisabled = false }: ModelManagerProps) {
+export function ModelManager({ className, kinds, downloadSource, onDownloadSourceChange, onSelectModel, disabled = false, hideDownloadSource = false }: ModelManagerProps) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const modelsQuery = useQuery({ queryKey: SPEECH_MODELS_QUERY_KEY, queryFn: listSpeechModels });
@@ -60,7 +63,7 @@ export function ModelManager({ className, kinds, downloadSource, onDownloadSourc
   const startingRef = useRef(false);
   const [fallbackSource, setFallbackSource] = useState(downloadSource);
   const source = onDownloadSourceChange ? downloadSource : fallbackSource;
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<{ modelId: string; message: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SpeechModelStatus | null>(null), [deleting, setDeleting] = useState(false), [deleteError, setDeleteError] = useState<string | null>(null);
   const [recommendation, setRecommendation] = useState<ModelRecommendation | null>(null), [recommending, setRecommending] = useState(false), [recommendError, setRecommendError] = useState<string | null>(null);
   const [applyingRecommendation, setApplyingRecommendation] = useState(false);
@@ -88,7 +91,7 @@ export function ModelManager({ className, kinds, downloadSource, onDownloadSourc
       toast.success(t("模型 {label} 下载完成", { label: model.label }));
     } catch (error) {
       const message = t("下载模型失败：{error}", { error: toErrorMessage(error) });
-      setDownloadError(message); clearProgress(model.id); toast.error(message);
+      setDownloadError({ modelId: model.id, message }); clearProgress(model.id); toast.error(message);
     } finally { startingRef.current = false; }
   };
   const handleDelete = async () => {
@@ -164,17 +167,15 @@ export function ModelManager({ className, kinds, downloadSource, onDownloadSourc
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[13px] font-medium text-ink">{model.label}</span>
                 {isCustomWhisperModel(model) ? <Badge variant="outline">{t("自定义")}</Badge> : null}
-                {model.downloaded ? <Badge variant="success"><Check className="h-3 w-3" aria-hidden="true" />{t("已下载")}</Badge> : null}
-                {model.active ? <Badge variant="success"><Check className="h-3 w-3" aria-hidden="true" />{t("当前使用")}</Badge> : null}
-                {isDownloading ? <Badge variant="warning">{t("该模型正在下载中")}</Badge> : null}
+                {model.active ? <Badge variant="success"><Check className="h-3 w-3" aria-hidden="true" />{t("当前使用")}</Badge> : model.downloaded ? <Badge variant="outline">{t("已下载")}</Badge> : null}
                 {model.downloaded && model.sizeBytes > 0 ? <span className="font-mono text-[10.5px] tabular-nums text-ink-faint">{formatBytes(model.sizeBytes)}</span> : null}
               </div>
               <p className="break-all text-[11px] leading-relaxed text-ink-faint">{model.downloaded ? t("已保存：{path}", { path: storedPath }) : t("尚未下载")}</p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {model.downloaded && !model.active && onSelectModel ? <BusyButton size="sm" variant="outline" className="rounded-lg" icon={HardDrive} aria-label={t("设为当前 {label}", { label: model.label })} disabled={hasActiveDownload || deleting || selectDisabled} onClick={() => onSelectModel(model)}>{t("设为当前")}</BusyButton> : null}
-            {model.downloaded ? <BusyButton size="sm" variant="outline" className="rounded-lg" icon={Trash2} aria-label={t("删除 {label}", { label: model.label })} disabled={model.active || hasActiveDownload || deleting} title={model.active ? t("当前正在使用的模型无法删除") : undefined} onClick={() => { setDeleteError(null); setDeleteTarget(model); }}>{t("删除")}</BusyButton> : <BusyButton size="sm" variant="outline" className="rounded-lg" icon={Download} aria-label={t("下载 {label}", { label: model.label })} disabled={hasActiveDownload || deleting || selectDisabled} busy={isDownloading} title={isDownloading ? t("该模型正在下载中") : hasActiveDownload ? t("请等待当前模型下载完成") : undefined} onClick={() => void handleDownload(model)}>{isDownloading ? t("下载中…") : t("下载")}</BusyButton>}
+            {model.downloaded && !model.active && onSelectModel ? <BusyButton size="sm" variant="outline" className="rounded-lg" icon={HardDrive} aria-label={t("设为当前 {label}", { label: model.label })} disabled={hasActiveDownload || deleting || disabled} onClick={() => onSelectModel(model)}>{t("设为当前")}</BusyButton> : null}
+            {model.downloaded ? <BusyButton size="sm" variant="outline" className="rounded-lg" icon={Trash2} aria-label={t("删除 {label}", { label: model.label })} disabled={model.active || hasActiveDownload || deleting} title={model.active ? t("当前正在使用的模型无法删除") : undefined} onClick={() => { setDeleteError(null); setDeleteTarget(model); }}>{t("删除")}</BusyButton> : <BusyButton size="sm" variant="outline" className="rounded-lg" icon={Download} aria-label={t("下载 {label}", { label: model.label })} disabled={hasActiveDownload || deleting || disabled || isDownloading} title={isDownloading ? t("该模型正在下载中") : hasActiveDownload ? t("请等待当前模型下载完成") : undefined} onClick={() => void handleDownload(model)}>{t("下载")}</BusyButton>}
           </div>
         </div>
         {isDownloading ? (
@@ -183,32 +184,35 @@ export function ModelManager({ className, kinds, downloadSource, onDownloadSourc
             <p className="font-mono text-[11px] tabular-nums text-ink-muted">{progress && progress.total > 0 ? `${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}` : progress ? t("已下载 {size}", { size: formatBytes(progress.downloaded) }) : t("准备下载…")}</p>
           </div>
         ) : null}
+        {downloadError?.modelId === model.id ? <p role="alert" className="mt-2 break-words text-xs text-destructive-text">{downloadError.message}</p> : null}
       </li>
     );
   };
   return (
     <div className={cn("flex flex-col gap-4", className)}>
-      <SegmentedField label={t("模型下载源")} labelId="settings-model-download-source" value={source} options={DOWNLOAD_SOURCE_OPTIONS.map((option) => ({ value: option.value, label: t(option.label) }))} hint={t("网络较慢时可切换到镜像源。")} onChange={handleSourceChange} />
-      <div className="flex flex-wrap items-center gap-2">
-        <BusyButton variant="outline" size="sm" className="rounded-lg" icon={Sparkles} busy={recommending} disabled={importing || hasActiveDownload} onClick={() => void handleRecommend()}>{t("推荐模型")}</BusyButton>
-        <BusyButton variant="outline" size="sm" className="rounded-lg" icon={Upload} busy={importing} disabled={hasActiveDownload || deleting} onClick={() => void handleImportModel()}>{t("导入本地模型")}</BusyButton>
-        <span className="text-[11px] text-ink-faint">{t("可导入本地 ggml-*.bin 模型文件。")}</span>
-      </div>
-      {recommendError ? <p role="alert" className="text-xs text-destructive-text">{recommendError}</p> : null}
-      {importError ? <p role="alert" className="text-xs text-destructive-text">{importError}</p> : null}
-      {recommendation ? (
-        <div data-testid="model-recommendation" className="panel-inset flex flex-col gap-2 p-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[12.5px] font-medium text-ink">{t("推荐模型：{label}", { label: recommendedModel?.label ?? recommendation.recommendedId })}</p>
-            <div className="flex items-center gap-1.5">
-              <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-ink-muted" onClick={() => { setRecommendation(null); setRecommendError(null); }}>{t("关闭")}</Button>
-              <BusyButton variant="outline" size="sm" className="rounded-lg" icon={Sparkles} busy={applyingRecommendation} disabled={hasActiveDownload || deleting} onClick={() => void handleApplyRecommendation()}>{t("应用推荐")}</BusyButton>
-            </div>
-          </div>
-          <p className="break-words text-[11.5px] leading-relaxed text-ink-muted">{recommendation.reason}</p>
-          {recommendation.alternatives.length > 0 ? <p className="break-words text-[11px] leading-relaxed text-ink-faint">{t("备选：{names}", { names: recommendation.alternatives.map((id) => models.find((model) => model.id === id)?.label ?? id).join("、") })}</p> : null}
+      {hideDownloadSource ? null : <SegmentedField label={t("模型下载源")} labelId="settings-model-download-source" value={source} options={DOWNLOAD_SOURCE_OPTIONS.map((option) => ({ value: option.value, label: t(option.label) }))} hint={t("网络较慢时可切换到镜像源。")} onChange={handleSourceChange} />}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <BusyButton variant="outline" size="sm" className="rounded-lg" icon={Sparkles} busy={recommending} disabled={importing || hasActiveDownload} onClick={() => void handleRecommend()}>{t("推荐模型")}</BusyButton>
+          <BusyButton variant="outline" size="sm" className="rounded-lg" icon={Upload} busy={importing} disabled={hasActiveDownload || deleting} onClick={() => void handleImportModel()}>{t("导入本地模型")}</BusyButton>
+          <span className="text-[11px] text-ink-faint">{t("可导入本地 ggml-*.bin 模型文件。")}</span>
         </div>
-      ) : null}
+        {importError ? <p role="alert" className="text-xs text-destructive-text">{importError}</p> : null}
+        {recommendation ? (
+          <div data-testid="model-recommendation" className="panel-inset flex flex-col gap-2 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[12.5px] font-medium text-ink">{t("推荐模型：{label}", { label: recommendedModel?.label ?? recommendation.recommendedId })}</p>
+              <div className="flex items-center gap-1.5">
+                <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-ink-muted" onClick={() => { setRecommendation(null); setRecommendError(null); }}>{t("关闭")}</Button>
+                <BusyButton variant="outline" size="sm" className="rounded-lg" icon={Sparkles} busy={applyingRecommendation} disabled={hasActiveDownload || deleting} onClick={() => void handleApplyRecommendation()}>{t("应用推荐")}</BusyButton>
+              </div>
+            </div>
+            <p className="break-words text-[11.5px] leading-relaxed text-ink-muted">{recommendation.reason}</p>
+            {recommendation.alternatives.length > 0 ? <p className="break-words text-[11px] leading-relaxed text-ink-faint">{t("备选：{names}", { names: recommendation.alternatives.map((id) => models.find((model) => model.id === id)?.label ?? id).join("、") })}</p> : null}
+          </div>
+        ) : null}
+        {recommendError ? <p role="alert" className="text-xs text-destructive-text">{recommendError}</p> : null}
+      </div>
       {groups.length === 0 ? <p className="text-xs text-ink-muted">{t("暂无可用模型")}</p> : null}
       {groups.map((group) => {
         const groupModels = models.filter((model) => model.kind === group.kind);
@@ -231,7 +235,6 @@ export function ModelManager({ className, kinds, downloadSource, onDownloadSourc
           </div>
         );
       })}
-      {downloadError ? <p role="alert" className="text-xs text-destructive-text">{downloadError}</p> : null}
       <ConfirmDialog open={deleteTarget !== null} title={t("删除模型")} description={t("确定删除本地模型「{label}」吗？删除后需要重新下载才能使用。", { label: deleteTarget?.label ?? "" })} confirmLabel={t("确认删除")} icon={Trash2} busy={deleting} error={deleteError} onCancel={() => setDeleteTarget(null)} onConfirm={handleDelete} />
     </div>
   );

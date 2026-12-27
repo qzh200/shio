@@ -7,7 +7,7 @@ import { useI18n } from "@/lib/i18n";
 import { languageLabel } from "@/lib/languages";
 import type { AudioCaptureTestResult, AudioSettings, AudioSourceKind } from "@/types";
 import { Badge } from "@/components/ui/badge";
-import { BusyButton, NumberSliderField, SwitchRow } from "@/components/settings/fields";
+import { BusyButton, NumberSliderField, SubHeading, SwitchRow } from "@/components/settings/fields";
 import { SegmentedField } from "@/components/settings/SegmentedField";
 import { AudioDeviceSelect, AudioProcessMultiSelect } from "@/components/settings/AudioSourceFields";
 import { usePatchSettings } from "../useSettings";
@@ -23,7 +23,8 @@ export function AudioSection({ value, running = false }: AudioSectionProps) {
   const { t } = useI18n();
   const patch = usePatchSettings();
   const [testing, setTesting] = useState(false), [testResult, setTestResult] = useState<AudioCaptureTestResult | null>(null), [testFailure, setTestFailure] = useState<string | null>(null);
-  const handleSourceChange = (source: AudioSourceKind) => { if (source !== value.source) void patch({ audio: { source } }); };
+  const clearTestFeedback = () => { setTestResult(null); setTestFailure(null); };
+  const handleSourceChange = (source: AudioSourceKind) => { if (source === value.source) return; clearTestFeedback(); void patch({ audio: { source } }); };
   const handleTestCapture = async () => {
     if (testing || running) return;
     setTesting(true); setTestFailure(null); setTestResult(null);
@@ -35,21 +36,22 @@ export function AudioSection({ value, running = false }: AudioSectionProps) {
   return (
     <div className="flex flex-col gap-5">
       <div className="grid gap-4 sm:grid-cols-2">
-        <div className="flex justify-end sm:col-span-2"><Badge variant="outline">{t("下次会话生效")}</Badge></div>
-        <SegmentedField label={t("音频来源")} labelId="settings-audio-source-label" value={value.source} options={AUDIO_SOURCE_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} onChange={handleSourceChange} className="sm:col-span-2" />
+        <SegmentedField label={t("音频来源")} labelId="settings-audio-source-label" value={value.source} options={AUDIO_SOURCE_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} onChange={handleSourceChange} className="sm:col-span-2" labelAdornment={<Badge variant="outline">{t("切换会重启会话")}</Badge>} />
         {value.source === "mix" ? (
           <>
-            <AudioDeviceSelect id="settings-audio-device" label={t("系统声音设备")} kind="loopback" value={value.deviceId} onChange={(deviceId) => void patch({ audio: { deviceId } })} />
-            <AudioDeviceSelect id="settings-audio-mic-device" label={t("麦克风设备")} kind="microphone" value={value.micDeviceId} onChange={(micDeviceId) => void patch({ audio: { micDeviceId } })} />
+            <AudioDeviceSelect id="settings-audio-device" label={t("系统声音设备")} kind="loopback" value={value.deviceId} onChange={(deviceId) => { clearTestFeedback(); void patch({ audio: { deviceId } }); }} />
+            <AudioDeviceSelect id="settings-audio-mic-device" label={t("麦克风设备")} kind="microphone" value={value.micDeviceId} onChange={(micDeviceId) => { clearTestFeedback(); void patch({ audio: { micDeviceId } }); }} />
             <NumberSliderField className="sm:col-span-2" label={t("麦克风增益")} value={value.micGain} min={0} max={2} step={0.05} decimals={2} hint={t("0 表示静音麦克风，1 为原始音量，最大可放大到 2 倍。")} onCommit={(micGain) => void patch({ audio: { micGain } })} />
           </>
         ) : value.source === "process" ? (
-          <AudioProcessMultiSelect id="settings-audio-process" label={t("目标应用")} value={value.processNames} exclude={value.excludeProcesses} onChange={(processNames) => void patch({ audio: { processNames } })} onExcludeChange={(excludeProcesses) => void patch({ audio: { excludeProcesses } })} />
+          <AudioProcessMultiSelect id="settings-audio-process" label={t("目标应用")} value={value.processNames} exclude={value.excludeProcesses} onChange={(processNames) => { clearTestFeedback(); void patch({ audio: { processNames } }); }} onExcludeChange={(excludeProcesses) => { clearTestFeedback(); void patch({ audio: { excludeProcesses } }); }} />
         ) : (
-          <AudioDeviceSelect id="settings-audio-device" label={t("输入设备")} kind={value.source} value={value.deviceId} onChange={(deviceId) => void patch({ audio: { deviceId } })} />
+          <AudioDeviceSelect id="settings-audio-device" label={t("输入设备")} kind={value.source} value={value.deviceId} onChange={(deviceId) => { clearTestFeedback(); void patch({ audio: { deviceId } }); }} />
         )}
       </div>
-      <div className="grid gap-x-8 gap-y-5 border-t border-line pt-5 sm:grid-cols-2">
+      <div className="flex flex-col gap-3 border-t border-line pt-5">
+        <SubHeading>{t("音频处理")}</SubHeading>
+        <div className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
         <SwitchRow id="settings-audio-noise-suppression" label={t("噪声抑制")} description={t("启用自适应频谱门限抑制稳态背景噪声，改善识别准确度。")} checked={value.noiseSuppression} onCheckedChange={(noiseSuppression) => void patch({ audio: { noiseSuppression } })} />
         <SwitchRow id="settings-audio-auto-gain" label={t("自动增益")} description={t("平滑调节音量到舒适区间并限制峰值，声音过小或过大时自动补偿。")} checked={value.autoGain} onCheckedChange={(autoGain) => void patch({ audio: { autoGain } })} />
         {value.source === "mix" ? (
@@ -57,13 +59,15 @@ export function AudioSection({ value, running = false }: AudioSectionProps) {
         ) : null}
         <SwitchRow id="settings-audio-record-original" label={t("原始质量录音")} description={t("保存录音时保留采集设备的原始采样率与声道混合结果，而不是 16 kHz 识别音频。")} checked={value.recordOriginalQuality} onCheckedChange={(recordOriginalQuality) => void patch({ audio: { recordOriginalQuality } })} />
         <SwitchRow id="settings-audio-auto-start" label={t("检测到语音自动开始")} description={t("待机时监听所选音频来源，检测到持续语音后自动开始翻译会话。")} checked={value.autoStartOnVoice} onCheckedChange={(autoStartOnVoice) => void patch({ audio: { autoStartOnVoice } })} />
+        </div>
       </div>
-      <div className="grid gap-x-8 gap-y-5 border-t border-line pt-5 sm:grid-cols-2">
-        <SwitchRow id="settings-audio-auto-reconnect" label={t("自动重连")} description={t("音频采集中断时自动重试连接，最多尝试约 10 次。")} checked={value.autoReconnect} onCheckedChange={(autoReconnect) => void patch({ audio: { autoReconnect } })} />
-        <NumberSliderField label={t("分段队列容量")} value={value.queueCapacity} min={2} max={32} step={1} unit={t("段")} hint={t("采集与识别之间的缓冲队列长度；溢出时会丢弃最旧的音频分段。")} onCommit={(queueCapacity) => void patch({ audio: { queueCapacity } })} />
-      </div>
-      <div className="grid gap-x-8 gap-y-5 border-t border-line pt-5 sm:grid-cols-2">
-        {VAD_FIELDS.map((field) => <NumberSliderField key={field.key} label={t(field.label)} value={value[field.key]} min={field.min} max={field.max} step={field.step} unit={field.unit} decimals={field.decimals} hint={t(field.hint)} onCommit={(next) => void patch({ audio: { [field.key]: next } as Partial<AudioSettings> })} />)}
+      <div className="flex flex-col gap-3 border-t border-line pt-5">
+        <SubHeading>{t("分段与高级")}</SubHeading>
+        <div className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
+          <SwitchRow id="settings-audio-auto-reconnect" label={t("自动重连")} description={t("音频采集中断时自动重试连接，最多尝试约 10 次。")} checked={value.autoReconnect} onCheckedChange={(autoReconnect) => void patch({ audio: { autoReconnect } })} />
+          <NumberSliderField label={t("分段队列容量")} value={value.queueCapacity} min={2} max={32} step={1} unit={t("段")} hint={t("采集与识别之间的缓冲队列长度；溢出时会丢弃最旧的音频分段。")} onCommit={(queueCapacity) => void patch({ audio: { queueCapacity } })} />
+          {VAD_FIELDS.map((field) => <NumberSliderField key={field.key} label={t(field.label)} value={value[field.key]} min={field.min} max={field.max} step={field.step} unit={field.unit} decimals={field.decimals} hint={t(field.hint)} onCommit={(next) => void patch({ audio: { [field.key]: next } as Partial<AudioSettings> })} />)}
+        </div>
       </div>
       <div className="flex flex-col gap-3 border-t border-line pt-5">
         <div className="flex flex-wrap items-center gap-3">
@@ -83,7 +87,7 @@ export function AudioSection({ value, running = false }: AudioSectionProps) {
         {testFailure ? <p role="alert" className="break-words text-xs text-destructive-text">{t("试音失败：{failure}", { failure: testFailure })}</p> : null}
       </div>
       {typeof navigator !== "undefined" && !/Windows/i.test(navigator.userAgent) ? <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("当前版本音频采集仅完整支持 Windows；Linux 为尽力实现，macOS 暂不支持。")}</p> : null}
-      <p className="border-t border-line pt-5 text-[11.5px] leading-relaxed text-ink-faint">{t("音频来源与分段参数在运行中修改即时生效（音频来源切换仍会重启会话）。")}</p>
+      <p className="border-t border-line pt-5 text-[11.5px] leading-relaxed text-ink-faint">{t("分段参数与降噪修改即时生效；音频来源切换会重启会话，在下次会话生效。")}</p>
     </div>
   );
 }

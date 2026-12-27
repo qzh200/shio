@@ -11,7 +11,7 @@ export const PAGES: ReadonlyArray<PageMeta> = [
   { key: "settings", label: "设置", shortcut: "3" },
   { key: "stats", label: "统计", shortcut: "4", description: "用量与会话统计" },
 ];
-export const SHORTCUT_PAGES: Record<string, PageKey> = { "1": "live", "2": "history", "3": "settings", "4": "stats" };
+export const SHORTCUT_PAGES: Record<string, PageKey> = Object.fromEntries(PAGES.map((page) => [page.shortcut, page.key]));
 export function isPageKey(value: string): value is PageKey {
   return PAGES.some((page) => page.key === value);
 }
@@ -21,8 +21,11 @@ export type SettingsSectionId =
   | "translation"
   | "network"
   | "overlay"
+  | "presets"
   | "appearance"
   | "shortcuts"
+  | "privacy"
+  | "sync"
   | "about";
 export const SETTINGS_SECTION_LABELS: Record<SettingsSectionId, string> = {
   audio: "音频",
@@ -30,17 +33,20 @@ export const SETTINGS_SECTION_LABELS: Record<SettingsSectionId, string> = {
   translation: "翻译服务",
   network: "网络代理",
   overlay: "悬浮窗",
+  presets: "场景预设",
   appearance: "外观与行为",
   shortcuts: "快捷键",
-  about: "关于与数据",
+  privacy: "数据与隐私",
+  sync: "备份与同步",
+  about: "关于",
 };
 export const SETTINGS_GROUPS: ReadonlyArray<{
   label: string;
   sections: ReadonlyArray<SettingsSectionId>;
 }> = [
-  { label: "识别与翻译", sections: ["audio", "asr", "translation", "network"] },
-  { label: "外观与系统", sections: ["overlay", "appearance", "shortcuts"] },
-  { label: "数据与关于", sections: ["about"] },
+  { label: "识别与翻译", sections: ["audio", "asr", "translation"] },
+  { label: "外观与系统", sections: ["overlay", "presets", "appearance", "shortcuts", "network"] },
+  { label: "数据与关于", sections: ["privacy", "sync", "about"] },
 ];
 export const DEFAULT_SETTINGS_SECTION: SettingsSectionId = "audio";
 export function isSettingsSectionId(value: string): value is SettingsSectionId {

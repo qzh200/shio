@@ -5,7 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { LLM_DOMAIN_PRESETS, LLM_PROVIDER_PRESETS } from "@/lib/providers";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Field, NumberField, NumberSliderField, SecretRow, SettingTextarea, SettingTextInput, SwitchRow, TextRow } from "./fields";
+import { Disclosure, Field, NumberField, NumberSliderField, SecretRow, SettingTextarea, SettingTextInput, SwitchRow, TextRow } from "./fields";
 type TranslationPatch = NonNullable<SettingsPatch["translation"]>;
 export interface TranslationProviderFieldsProps { idPrefix: string; value: TranslationSettings; labelPrefix?: string; disabled?: boolean; hideLibreBaseUrl?: boolean; onCommit: (patch: TranslationPatch) => Promise<unknown | null> | void }
 
@@ -61,22 +61,24 @@ function LlmFields({ idPrefix, value, labelPrefix, latinPrefix, keyLabel, disabl
     <TextRow id={`${idPrefix}-llm-base-url`} label={t(`${latinPrefix}服务地址`)} className="sm:col-span-2" value={llm.baseUrl} placeholder="http://localhost:11434/v1" disabled={disabled} onCommit={(baseUrl) => onCommit({ llm: { baseUrl } })} />
     <SecretRow id={`${idPrefix}-llm-api-key`} field="translationLlm" label={keyLabel} disabled={disabled} onCommit={(apiKey) => onCommit({ llm: { apiKey } })} />
     <TextRow id={`${idPrefix}-llm-model`} label={t(`${labelPrefix}模型`)} value={llm.model} placeholder="qwen3:4b-instruct" disabled={disabled} onCommit={(model) => onCommit({ llm: { model } })} />
-    <Field id={`${idPrefix}-llm-domain-preset`} label={t("领域预设")} className="sm:col-span-2">
-      <Select value={llm.domainPreset} onValueChange={(next) => void onCommit({ llm: { domainPreset: next as LlmDomainPreset } })} disabled={disabled}>
-        <SelectTrigger id={`${idPrefix}-llm-domain-preset`} aria-label={t("领域预设")}><SelectValue /></SelectTrigger>
-        <SelectContent>{LLM_DOMAIN_PRESETS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
-      </Select>
-      <p className="text-[11.5px] leading-relaxed text-ink-faint">{t(domainOption.hint)}</p>
-    </Field>
-    <NumberSliderField label={t("温度")} value={llm.temperature} min={0} max={2} step={0.1} decimals={1} disabled={disabled} hint={t("越低越稳定，越高越有创造性；翻译建议 0.1–0.5。")} onCommit={(temperature) => onCommit({ llm: { temperature } })} />
-    <NumberField id={`${idPrefix}-llm-max-tokens`} label={t("最大输出 Token")} value={llm.maxTokens} min={0} max={32768} step={128} unit="tokens" disabled={disabled} hint={t("0 表示不限制输出长度。")} onCommit={(maxTokens) => onCommit({ llm: { maxTokens } })} />
-    <NumberSliderField label={t("上下文条数")} value={llm.contextSize} min={0} max={20} step={1} disabled={disabled} hint={t("附带最近 N 条上下文帮助保持术语与语气一致；0 表示不附带。")} onCommit={(contextSize) => onCommit({ llm: { contextSize } })} />
-    <NumberField id={`${idPrefix}-llm-input-price`} label={t("输入价格（每百万 Token）")} value={llm.priceInputPerMillion} min={0} max={10000} step={0.1} disabled={disabled} onCommit={(priceInputPerMillion) => onCommit({ llm: { priceInputPerMillion } })} />
-    <NumberField id={`${idPrefix}-llm-output-price`} label={t("输出价格（每百万 Token）")} value={llm.priceOutputPerMillion} min={0} max={10000} step={0.1} disabled={disabled} hint={t("仅用于统计估算成本，0 表示不计费。")} onCommit={(priceOutputPerMillion) => onCommit({ llm: { priceOutputPerMillion } })} />
-    <Field id={`${idPrefix}-llm-prompt-template`} label={t("自定义提示词模板")} className="sm:col-span-2">
-      <SettingTextarea id={`${idPrefix}-llm-prompt-template`} rows={4} value={llm.promptTemplate} disabled={disabled} placeholder={"把下面的文本翻译成 {target}，遵守术语表：{glossary}；上下文：{context}\n{text}"} onCommit={(promptTemplate) => onCommit({ llm: { promptTemplate } })} />
-      <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("留空使用内置提示词。可用占位符：{target}、{glossary}、{context}、{text}；模板中需包含 {text}。")}</p>
-    </Field>
+    <Disclosure title={t("高级选项")} className="sm:col-span-2">
+      <Field id={`${idPrefix}-llm-domain-preset`} label={t("领域预设")} className="sm:col-span-2">
+        <Select value={llm.domainPreset} onValueChange={(next) => void onCommit({ llm: { domainPreset: next as LlmDomainPreset } })} disabled={disabled}>
+          <SelectTrigger id={`${idPrefix}-llm-domain-preset`} aria-label={t("领域预设")}><SelectValue /></SelectTrigger>
+          <SelectContent>{LLM_DOMAIN_PRESETS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
+        </Select>
+        <p className="text-[11.5px] leading-relaxed text-ink-faint">{t(domainOption.hint)}</p>
+      </Field>
+      <NumberSliderField label={t("温度")} value={llm.temperature} min={0} max={2} step={0.1} decimals={1} disabled={disabled} hint={t("越低越稳定，越高越有创造性；翻译建议 0.1–0.5。")} onCommit={(temperature) => onCommit({ llm: { temperature } })} />
+      <NumberField id={`${idPrefix}-llm-max-tokens`} label={t("最大输出 Token")} value={llm.maxTokens} min={0} max={32768} step={128} unit="tokens" disabled={disabled} hint={t("0 表示不限制输出长度。")} onCommit={(maxTokens) => onCommit({ llm: { maxTokens } })} />
+      <NumberSliderField label={t("上下文条数")} value={llm.contextSize} min={0} max={20} step={1} disabled={disabled} hint={t("附带最近 N 条上下文帮助保持术语与语气一致；0 表示不附带。")} onCommit={(contextSize) => onCommit({ llm: { contextSize } })} />
+      <NumberField id={`${idPrefix}-llm-input-price`} label={t("输入价格（每百万 Token）")} value={llm.priceInputPerMillion} min={0} max={10000} step={0.1} disabled={disabled} onCommit={(priceInputPerMillion) => onCommit({ llm: { priceInputPerMillion } })} />
+      <NumberField id={`${idPrefix}-llm-output-price`} label={t("输出价格（每百万 Token）")} value={llm.priceOutputPerMillion} min={0} max={10000} step={0.1} disabled={disabled} hint={t("仅用于统计估算成本，0 表示不计费。")} onCommit={(priceOutputPerMillion) => onCommit({ llm: { priceOutputPerMillion } })} />
+      <Field id={`${idPrefix}-llm-prompt-template`} label={t("自定义提示词模板")} className="sm:col-span-2">
+        <SettingTextarea id={`${idPrefix}-llm-prompt-template`} rows={4} value={llm.promptTemplate} disabled={disabled} placeholder={"把下面的文本翻译成 {target}，遵守术语表：{glossary}；上下文：{context}\n{text}"} onCommit={(promptTemplate) => onCommit({ llm: { promptTemplate } })} />
+        <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("留空使用内置提示词。可用占位符：{target}、{glossary}、{context}、{text}；模板中需包含 {text}。")}</p>
+      </Field>
+    </Disclosure>
   </>);
 }
 

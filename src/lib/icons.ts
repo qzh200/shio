@@ -6,6 +6,7 @@ import {
   Info,
   Keyboard,
   Languages,
+  LayoutTemplate,
   Layers,
   Mic,
   Blend,
@@ -16,6 +17,7 @@ import {
   RefreshCw,
   ScanText,
   Settings,
+  ShieldCheck,
   TriangleAlert,
   AppWindow,
   type LucideIcon,
@@ -29,8 +31,11 @@ export const SETTINGS_SECTION_ICONS: Record<SettingsSectionId, LucideIcon> = {
   translation: Languages,
   network: Network,
   overlay: Layers,
+  presets: LayoutTemplate,
   appearance: Palette,
   shortcuts: Keyboard,
+  privacy: ShieldCheck,
+  sync: RefreshCw,
   about: Info,
 };
 export const AUDIO_SOURCE_ICONS: Record<AudioSourceKind, LucideIcon> = {

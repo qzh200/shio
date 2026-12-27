@@ -1,24 +1,27 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Copy, Eye, LoaderCircle, RotateCcw, TriangleAlert } from "lucide-react";
+import { Copy, Eye, EyeOff, LoaderCircle, RotateCcw, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
-import { getWebOverlayInfo, resetOverlayPosition, setOverlayPreset, setOverlayWindowMode, snapOverlay, toggleOverlay } from "@/lib/api/overlay";
+import { getWebOverlayInfo, resetOverlayPosition, setOverlayWindowMode, snapOverlay, toggleOverlay } from "@/lib/api/overlay";
 import { getSettings } from "@/lib/api/settings";
 import { copyToClipboard } from "@/lib/clipboard";
 import { useI18n } from "@/lib/i18n";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import type { OverlayPreset, OverlaySettings, OverlaySnap, OverlayWindowMode, ThemeMode, WebOverlayInfo } from "@/types";
+import type { OverlaySettings, OverlaySnap, OverlayWindowMode, ThemeMode, WebOverlayInfo } from "@/types";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { BusyButton, Field, NumberField, NumberSliderField, SettingTextInput, SwitchRow, useDebouncedText } from "@/components/settings/fields";
 import { SegmentedField } from "@/components/settings/SegmentedField";
 import { backdropBlurFilter, resolveOverlayStyle, resolveOverlayTextEffects } from "@/features/overlay/overlayStyle";
-import { OVERLAY_CONTRAST_OPTIONS, OVERLAY_LAYOUT_OPTIONS, OVERLAY_SNAP_OPTIONS, OVERLAY_STYLE_PRESET_OPTIONS, OVERLAY_WINDOW_MODE_OPTIONS, overlayFontOptions } from "@/features/overlay/overlayOptions";
+import { OVERLAY_LAYOUT_OPTIONS, OVERLAY_SNAP_OPTIONS, OVERLAY_STYLE_PRESET_OPTIONS, OVERLAY_WINDOW_MODE_OPTIONS, isOverlayStyleLocked, overlayFontOptions } from "@/features/overlay/overlayOptions";
 import { SETTINGS_QUERY_KEY, usePatchSettings } from "../useSettings";
-const PRESET_OPTIONS: ReadonlyArray<{ value: OverlayPreset; label: string }> = [{ value: "top-center", label: "顶部居中" }, { value: "bottom-center", label: "底部居中" }, { value: "top-right", label: "右上角" }];
 const DEFAULT_FONT_VALUE = "__default__";
+const AUTO_FONT_HINT = "已开启自动字号，字号会根据行数与窗口高度自动计算；关闭自动字号后可手动调整。";
+const LOCKED_STYLE_HINT = "该预设使用固定的颜色与透明度，切换到自定义可调整。";
 const SLIDERS: ReadonlyArray<{ key: "opacity" | "fontSize" | "maxLines" | "width" | "height" | "lineHeight" | "textShadow" | "textStroke" | "backdropBlur"; label: string; min: number; max: number; step: number; unit?: string; decimals?: number; hint?: string }> = [
   { key: "opacity", label: "不透明度", min: 0.2, max: 1, step: 0.01, decimals: 2 },
   { key: "fontSize", label: "字号", min: 14, max: 48, step: 1, unit: "px" },
@@ -120,12 +123,15 @@ export interface OverlaySectionProps { value: OverlaySettings; theme?: ThemeMode
 export function OverlaySection({ value, theme = "system" }: OverlaySectionProps) {
   const { t } = useI18n();
   const queryClient = useQueryClient(), patch = usePatchSettings();
-  const [toggling, setToggling] = useState(false), [presetting, setPresetting] = useState<OverlayPreset | null>(null), [resettingPosition, setResettingPosition] = useState(false);
+  const [toggling, setToggling] = useState(false), [resettingPosition, setResettingPosition] = useState(false);
   const [modeBusy, setModeBusy] = useState(false), [snapping, setSnapping] = useState<OverlaySnap | null>(null);
+  const [overlayVisible, setOverlayVisible] = useState(true);
   const [webInfo, setWebInfo] = useState<WebOverlayInfo | null>(null), [webError, setWebError] = useState<string | null>(null);
+  const [webReload, setWebReload] = useState(0);
   const fontValue = value.fontFamily === "" ? DEFAULT_FONT_VALUE : value.fontFamily;
   const fontOptions = overlayFontOptions(value.fontFamily);
   const webEnabled = value.webOverlayEnabled || value.remoteControlEnabled;
+  const styleLocked = isOverlayStyleLocked(value.stylePreset);
   useEffect(() => {
     if (!webEnabled) {
       setWebInfo(null);
@@ -138,12 +144,12 @@ export function OverlaySection({ value, theme = "system" }: OverlaySectionProps)
       .then((info) => { if (!cancelled) setWebInfo(info); })
       .catch((error: unknown) => { if (!cancelled) { setWebInfo(null); setWebError(toErrorMessage(error)); } });
     return () => { cancelled = true; };
-  }, [webEnabled, value.webOverlayPort, value.webOverlayToken]);
+  }, [webEnabled, value.webOverlayPort, value.webOverlayToken, webReload]);
   const refreshSettings = async () => { queryClient.setQueryData(SETTINGS_QUERY_KEY, await getSettings()); };
   const handleToggle = async () => {
     if (toggling) return;
     setToggling(true);
-    try { await toggleOverlay(); } catch (error) { toast.error(t("{prefix}：{error}", { prefix: t("切换悬浮窗失败"), error: toErrorMessage(error) })); } finally { setToggling(false); }
+    try { await toggleOverlay(); setOverlayVisible((visible) => !visible); } catch (error) { toast.error(t("{prefix}：{error}", { prefix: t("切换悬浮窗失败"), error: toErrorMessage(error) })); } finally { setToggling(false); }
   };
   const handleMode = async (windowMode: OverlayWindowMode) => {
     if (modeBusy || windowMode === value.windowMode) return;
@@ -159,11 +165,6 @@ export function OverlaySection({ value, theme = "system" }: OverlaySectionProps)
     setSnapping(slot);
     try { await snapOverlay(slot); await refreshSettings(); } catch (error) { toast.error(t("{prefix}：{error}", { prefix: t("调整悬浮窗位置失败"), error: toErrorMessage(error) })); } finally { setSnapping(null); }
   };
-  const handlePreset = async (preset: OverlayPreset) => {
-    if (presetting !== null) return;
-    setPresetting(preset);
-    try { queryClient.setQueryData(SETTINGS_QUERY_KEY, await setOverlayPreset(preset)); } catch (error) { toast.error(t("调整悬浮窗位置失败：{error}", { error: toErrorMessage(error) })); } finally { setPresetting(null); }
-  };
   const handleResetPosition = async () => {
     if (resettingPosition) return;
     setResettingPosition(true);
@@ -178,7 +179,11 @@ export function OverlaySection({ value, theme = "system" }: OverlaySectionProps)
       </div>
       <SegmentedField label={t("样式预设")} labelId="settings-overlay-style-label" value={value.stylePreset} options={OVERLAY_STYLE_PRESET_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} hint={t("预设样式会统一调整颜色与排版；选择「自定义」可手动设置颜色。")} onChange={(stylePreset) => void patch({ overlay: { stylePreset } })} />
       <div className="grid gap-x-8 gap-y-5 border-t border-line pt-5 sm:grid-cols-2 lg:grid-cols-3">
-        {SLIDERS.map((field) => <NumberSliderField key={field.key} label={t(field.label)} value={value[field.key]} min={field.min} max={field.max} step={field.step} unit={field.unit === "行" ? t("行") : field.unit} decimals={field.decimals} hint={field.hint ? t(field.hint) : undefined} onCommit={(next) => void patch({ overlay: { [field.key]: next } as Partial<OverlaySettings> })} />)}
+        {SLIDERS.map((field) => {
+          const disabled = (field.key === "opacity" && styleLocked) || (field.key === "fontSize" && value.autoFont);
+          const hint = field.key === "opacity" && styleLocked ? t(LOCKED_STYLE_HINT) : field.key === "fontSize" && value.autoFont ? t(AUTO_FONT_HINT) : field.hint ? t(field.hint) : undefined;
+          return <NumberSliderField key={field.key} label={t(field.label)} value={value[field.key]} min={field.min} max={field.max} step={field.step} unit={field.unit === "行" ? t("行") : field.unit} decimals={field.decimals} disabled={disabled} hint={hint} onCommit={(next) => void patch({ overlay: { [field.key]: next } as Partial<OverlaySettings> })} />;
+        })}
       </div>
       <div className="grid gap-5 border-t border-line pt-5 sm:grid-cols-2">
         <Field id="settings-overlay-font-family" label={t("字体")}>
@@ -191,7 +196,6 @@ export function OverlaySection({ value, theme = "system" }: OverlaySectionProps)
           </Select>
           <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("字体需要已安装在系统中，否则会回退到系统默认字体。")}</p>
         </Field>
-        <SegmentedField label={t("对比度")} labelId="settings-overlay-contrast-label" value={value.contrast} options={OVERLAY_CONTRAST_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} hint={t("提高字幕与背景的区分度。")} onChange={(contrast) => void patch({ overlay: { contrast } })} />
       </div>
       {value.stylePreset === "custom" ? (
         <div className="grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
@@ -204,26 +208,20 @@ export function OverlaySection({ value, theme = "system" }: OverlaySectionProps)
       </div>
       <div className="flex flex-col gap-5 border-t border-line pt-5">
         <div className="flex flex-col gap-2">
-          <span id="settings-overlay-snap-label" className="text-xs font-medium text-ink-muted">{t("贴靠位置")}</span>
+          <Label id="settings-overlay-snap-label" htmlFor="settings-overlay-snap">{t("贴靠位置")}</Label>
           <div className="flex flex-wrap items-center gap-2">
             <Select value={value.snapPosition} onValueChange={(next) => void handleSnap(next as OverlaySnap)}>
-              <SelectTrigger aria-label={t("贴靠位置")} className="w-[168px]"><SelectValue /></SelectTrigger>
+              <SelectTrigger id="settings-overlay-snap" aria-labelledby="settings-overlay-snap-label" className="w-[168px]"><SelectValue /></SelectTrigger>
               <SelectContent>{OVERLAY_SNAP_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
             </Select>
+            <BusyButton variant="outline" size="sm" icon={RotateCcw} busy={resettingPosition} onClick={() => void handleResetPosition()}>{t("重置悬浮窗位置")}</BusyButton>
             {snapping !== null ? <span className="flex items-center gap-1.5 text-[11.5px] text-ink-muted"><LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />{t("正在贴靠…")}</span> : null}
           </div>
           <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("把悬浮窗贴靠到显示器工作区边缘；开启「跟随活动显示器」时会贴靠到鼠标所在的显示器。")}</p>
         </div>
-        <div className="flex flex-col gap-2">
-          <span id="settings-overlay-preset-label" className="text-xs font-medium text-ink-muted">{t("位置预设")}</span>
-          <div role="group" aria-labelledby="settings-overlay-preset-label" className="flex flex-wrap items-center gap-2">
-            {PRESET_OPTIONS.map((option) => <BusyButton key={option.value} variant="outline" size="sm" className="rounded-lg" disabled={presetting !== null} busy={presetting === option.value} onClick={() => void handlePreset(option.value)}>{t(option.label)}</BusyButton>)}
-            <BusyButton variant="outline" size="sm" className="rounded-lg" icon={RotateCcw} busy={resettingPosition} disabled={presetting !== null} onClick={() => void handleResetPosition()}>{t("重置悬浮窗位置")}</BusyButton>
-          </div>
-          <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("把悬浮窗贴靠到当前显示器的预设位置；重置会清除所有显示器上单独保存的位置。")}</p>
-        </div>
         <div className="flex flex-wrap items-center gap-3">
-          <BusyButton variant="outline" icon={Eye} busy={toggling} onClick={() => void handleToggle()}>{t("显示/隐藏悬浮窗")}</BusyButton>
+          <BusyButton variant="outline" icon={overlayVisible ? EyeOff : Eye} busy={toggling} onClick={() => void handleToggle()}>{overlayVisible ? t("隐藏悬浮窗") : t("显示悬浮窗")}</BusyButton>
+          <Badge variant={overlayVisible ? "success" : "outline"} role="status">{overlayVisible ? t("显示中") : t("已隐藏")}</Badge>
         </div>
       </div>
       <div className="flex flex-col gap-4 border-t border-line pt-5">
@@ -231,9 +229,9 @@ export function OverlaySection({ value, theme = "system" }: OverlaySectionProps)
           <SwitchRow id="settings-overlay-web-overlay" label={t("Web 悬浮窗")} description={t("启动本地 Web 服务，在 OBS 浏览器源或手机浏览器中显示实时字幕。")} checked={value.webOverlayEnabled} onCheckedChange={(webOverlayEnabled) => void patch({ overlay: { webOverlayEnabled } })} />
           <SwitchRow id="settings-overlay-remote-control" label={t("远程控制")} description={t("在局域网内用手机打开远程控制页，查看状态并开始、暂停或停止会话。")} checked={value.remoteControlEnabled} onCheckedChange={(remoteControlEnabled) => void patch({ overlay: { remoteControlEnabled } })} />
         </div>
-        <div className="grid gap-5 sm:grid-cols-2">
-          <NumberField id="settings-overlay-web-port" label={t("Web 悬浮窗端口")} value={value.webOverlayPort} min={1024} max={65535} step={1} onCommit={(webOverlayPort) => patch({ overlay: { webOverlayPort } })} hint={t("修改端口后服务会自动重启；端口被占用时请更换。")} />
-          {webEnabled ? (
+        {webEnabled ? (
+          <div className="grid gap-5 sm:grid-cols-2">
+            <NumberField id="settings-overlay-web-port" label={t("Web 悬浮窗端口")} value={value.webOverlayPort} min={1024} max={65535} step={1} onCommit={(webOverlayPort) => patch({ overlay: { webOverlayPort } })} hint={t("修改端口后服务会自动重启；端口被占用时请更换。")} />
             <Field id="settings-overlay-web-token" label={t("访问令牌")}>
               {webInfo ? (
                 <div className="flex flex-col gap-2">
@@ -255,15 +253,18 @@ export function OverlaySection({ value, theme = "system" }: OverlaySectionProps)
                   <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("任何拿到令牌的人都能访问字幕与控制接口，请勿将地址分享给不可信的人。")}</p>
                 </div>
               ) : webError ? (
-                <p className="flex items-center gap-2 text-[12px] text-destructive-text"><TriangleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{t("{prefix}：{error}", { prefix: t("读取 Web 悬浮窗信息失败"), error: webError })}</p>
+                <div className="flex flex-col items-start gap-2">
+                  <p className="flex items-center gap-2 text-[12px] text-destructive-text"><TriangleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{t("{prefix}：{error}", { prefix: t("读取 Web 悬浮窗信息失败"), error: webError })}</p>
+                  <Button variant="outline" size="sm" onClick={() => setWebReload((count) => count + 1)}>{t("重试")}</Button>
+                </div>
               ) : (
                 <p className="flex items-center gap-2 text-[12px] text-ink-muted"><LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />{t("正在启动 Web 悬浮窗服务…")}</p>
               )}
             </Field>
-          ) : (
-            <div className="flex items-end"><p className="text-[11.5px] leading-relaxed text-ink-faint">{t("开启后会自动生成访问令牌，并显示浏览器源与远程控制地址。")}</p></div>
-          )}
-        </div>
+          </div>
+        ) : (
+          <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("开启后会自动生成访问令牌，并显示浏览器源与远程控制地址。")}</p>
+        )}
       </div>
     </div>
   );
