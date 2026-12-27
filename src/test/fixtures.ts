@@ -9,12 +9,12 @@ const preset = (id: string, name: string, audioSource: ScenePreset["audioSource"
 export function makeSettings(overrides: Partial<Settings> = {}): Settings {
   const base: Settings = {
     audio: {
-      source: "loopback", deviceId: null, micDeviceId: null, processNames: [], excludeProcesses: [], silenceMs: 450, minSpeechMs: 600, maxSegmentMs: 6000, threshold: 0.012, autoReconnect: true, queueCapacity: 8, micGain: 1,
+      source: "loopback", deviceId: null, micDeviceId: null, processNames: [], excludeProcesses: [], silenceMs: 450, minSpeechMs: 600, maxSegmentMs: 10000, threshold: 0.012, autoReconnect: true, queueCapacity: 8, micGain: 1,
       noiseSuppression: true, autoGain: false, echoCancel: false, recordOriginalQuality: false, autoStartOnVoice: false,
     },
     asr: {
-      provider: "whisper_local", openai: { baseUrl: "https://api.openai.com/v1", apiKey: "", model: "whisper-1" }, local: { modelPath: "~/.shio/models/ggml-base.bin", downloadSource: "official", useGpu: false },
-      sherpa: { modelDir: "~/.shio/models/sherpa/streaming-zipformer-bilingual-zh-en", downloadSource: "official", numThreads: 4 }, diarization: { enabled: false, embeddingModelId: "3dspeaker-embedding", maxSpeakers: 4, threshold: 0.55, voiceprintEnabled: false },
+      provider: "whisper_local", openai: { baseUrl: "https://api.openai.com/v1", apiKey: "", model: "whisper-1" }, local: { modelPath: "~/.shio/models/ggml-base.bin", downloadSource: "official", useGpu: false, numThreads: 0 },
+      sherpa: { modelDir: "~/.shio/models/sherpa/sense-voice", downloadSource: "official", numThreads: 8 }, diarization: { enabled: false, embeddingModelId: "3dspeaker-embedding", maxSpeakers: 4, threshold: 0.55, voiceprintEnabled: false },
     },
     translation: {
       provider: "google", sourceLanguage: "auto", targetLanguage: "zh-CN", glossary: "", deepl: { apiKey: "", pro: false }, microsoft: { apiKey: "", region: "" },
@@ -26,7 +26,7 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
     proxy: { mode: "auto", url: "" },
     overlay: {
       opacity: 0.86, fontSize: 22, showOriginal: true, maxLines: 3, width: 760, height: 260, x: 100, y: 100, clickThrough: false, locked: false, contrast: "normal", backgroundColor: "", textColor: "", showTranslation: true, autoFont: false, fontFamily: "",
-      stylePreset: "classic", highlightTerms: false, speakerLabels: true, directionLabels: false, perMonitorPositions: {}, windowMode: "single", layout: "stacked", lineHeight: 1.35, textShadow: 50, textStroke: 0, backdropBlur: 0, highlightCurrent: true, snapPosition: "none",
+      stylePreset: "classic", highlightTerms: false, speakerLabels: true, directionLabels: false, perMonitorPositions: {}, windowMode: "single", layout: "stacked", textShadow: 50, textStroke: 0, highlightCurrent: true, snapPosition: "none",
       followActiveMonitor: true, autoDirection: true, secondaryPositions: {}, webOverlayEnabled: false, webOverlayPort: 17890, webOverlayToken: "", remoteControlEnabled: false,
     },
     general: {

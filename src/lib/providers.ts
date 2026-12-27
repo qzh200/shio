@@ -1,5 +1,5 @@
 import type { AsrProviderKind, LlmDomainPreset, TranslationProviderKind } from "@/types";
-export const ASR_LABELS: Record<AsrProviderKind, string> = { whisper_local: "本地 Whisper", openai: "OpenAI 兼容", sherpa: "Sherpa 流式" };
+export const ASR_LABELS: Record<AsrProviderKind, string> = { whisper_local: "本地 Whisper", openai: "OpenAI 兼容", sherpa: "Sherpa 本地" };
 export const TRANSLATION_LABELS: Record<TranslationProviderKind, string> = {
   google: "Google 翻译", deepl: "DeepL", microsoft: "Microsoft Translator", llm: "LLM (OpenAI 兼容)", libretranslate: "LibreTranslate",
   baidu: "百度翻译", youdao: "有道翻译", tencent: "腾讯翻译", azure: "Azure 翻译", volcengine: "火山翻译", custom: "自定义 HTTP",

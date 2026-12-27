@@ -1,13 +1,15 @@
-//! 语音模型目录：Whisper、Sherpa 流式识别与说话人声纹嵌入模型的清单一览。
+//! 语音模型目录：Whisper、Sherpa 流式/离线识别与说话人声纹嵌入模型的清单一览。
 use crate::domain::model::{ModelFileSpec, SpeechModelKind, SpeechModelSpec};
 use crate::domain::settings::ModelDownloadSource;
 use crate::paths;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 pub const SHERPA_MODEL_ID: &str = "streaming-zipformer-bilingual-zh-en";
+pub const SENSE_VOICE_MODEL_ID: &str = "sense-voice";
 pub const SPEAKER_MODEL_ID: &str = "3dspeaker-embedding";
 pub const WHISPER_REPO: &str = "ggerganov/whisper.cpp";
 const SHERPA_REPO: &str = "csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20";
+const SENSE_VOICE_REPO: &str = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17";
 const SPEAKER_MODEL_FILE: &str = "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx";
 const SPEAKER_MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx";
 const WHISPER_MODELS: [(&str, &str, &str, u32, Option<&str>); 5] = [
@@ -26,12 +28,17 @@ fn whisper(id: &str, label: &str, file_name: &str, size_mb: u32, sha256: Option<
 fn build_specs() -> Vec<SpeechModelSpec> {
     let sherpa_files = vec![
         file("encoder-epoch-99-avg-1.int8.onnx", 173, None), file("decoder-epoch-99-avg-1.onnx", 13, None),
-        file("joiner-epoch-99-avg-1.int8.onnx", 3, None), file("tokens.txt", 0, None),
+        file("joiner-epoch-99-avg-1.int8.onnx", 3, None), file("tokens.txt", 0, None), file("bpe.vocab", 0, None),
     ];
     let sherpa_size_mb: u32 = sherpa_files.iter().map(|f| f.size_mb).sum();
+    let sense_voice_files = vec![file("model.int8.onnx", 228, None), file("tokens.txt", 0, None)];
+    let sense_voice_size_mb: u32 = sense_voice_files.iter().map(|f| f.size_mb).sum();
     let mut specs: Vec<SpeechModelSpec> = WHISPER_MODELS.iter().map(|&(id, label, file_name, size_mb, sha256)| whisper(id, label, file_name, size_mb, sha256)).collect();
     specs.push(SpeechModelSpec {
-        id: SHERPA_MODEL_ID.to_string(), kind: SpeechModelKind::SherpaStreaming, label: format!("Zipformer 流式双语（中英）· {sherpa_size_mb} MB"), size_mb: sherpa_size_mb, files: sherpa_files,
+        id: SHERPA_MODEL_ID.to_string(), kind: SpeechModelKind::SherpaStreaming, label: format!("Zipformer 流式（中英）· 旧版 · {sherpa_size_mb} MB"), size_mb: sherpa_size_mb, files: sherpa_files,
+    });
+    specs.push(SpeechModelSpec {
+        id: SENSE_VOICE_MODEL_ID.to_string(), kind: SpeechModelKind::SherpaOffline, label: format!("SenseVoice 实时（中英日韩粤）· 推荐 · {sense_voice_size_mb} MB"), size_mb: sense_voice_size_mb, files: sense_voice_files,
     });
     specs.push(SpeechModelSpec {
         id: SPEAKER_MODEL_ID.to_string(), kind: SpeechModelKind::SpeakerEmbedding, label: "3D-Speaker 声纹嵌入 · 38 MB".to_string(), size_mb: 38,
@@ -42,14 +49,15 @@ fn build_specs() -> Vec<SpeechModelSpec> {
 static SPECS: LazyLock<Vec<SpeechModelSpec>> = LazyLock::new(build_specs);
 pub fn specs() -> &'static [SpeechModelSpec] { SPECS.as_slice() }
 pub fn find_spec(id: &str) -> Option<&'static SpeechModelSpec> { specs().iter().find(|spec| spec.id == id) }
-pub fn model_dir(spec: &SpeechModelSpec) -> PathBuf {
-    let root = paths::models_dir();
+pub fn model_dir_in(root: &std::path::Path, spec: &SpeechModelSpec) -> PathBuf {
     match spec.kind {
-        SpeechModelKind::Whisper => root,
-        SpeechModelKind::SherpaStreaming => root.join("sherpa").join(&spec.id),
+        SpeechModelKind::Whisper => root.to_path_buf(),
+        SpeechModelKind::SherpaStreaming | SpeechModelKind::SherpaOffline => root.join("sherpa").join(&spec.id),
         SpeechModelKind::SpeakerEmbedding => root.join("speaker").join(&spec.id),
     }
 }
+pub fn model_dir(spec: &SpeechModelSpec) -> PathBuf { model_dir_in(&paths::models_dir(), spec) }
+pub fn model_file_path_in(root: &std::path::Path, spec: &SpeechModelSpec, file_name: &str) -> PathBuf { model_dir_in(root, spec).join(file_name) }
 pub fn model_file_path(spec: &SpeechModelSpec, file_name: &str) -> PathBuf { model_dir(spec).join(file_name) }
 /// 校验文件大小是否落在预期兆字节数的 95%–105% 区间内；预期为 0（极小文件）时只要求非空。
 pub fn size_within_tolerance(actual_bytes: u64, expected_mb: u32) -> bool {
@@ -57,12 +65,13 @@ pub fn size_within_tolerance(actual_bytes: u64, expected_mb: u32) -> bool {
     let expected = u64::from(expected_mb) * 1024 * 1024;
     (expected * 95 / 100..=expected * 105 / 100).contains(&actual_bytes)
 }
-pub fn is_downloaded(spec: &SpeechModelSpec) -> bool {
+pub fn is_downloaded_in(root: &std::path::Path, spec: &SpeechModelSpec) -> bool {
     spec.files.iter().all(|file| {
-        let path = model_file_path(spec, &file.file_name);
+        let path = model_file_path_in(root, spec, &file.file_name);
         std::fs::metadata(&path).map(|meta| meta.is_file() && size_within_tolerance(meta.len(), file.size_mb)).unwrap_or(false)
     })
 }
+pub fn is_downloaded(spec: &SpeechModelSpec) -> bool { is_downloaded_in(&paths::models_dir(), spec) }
 pub fn hf_url(repo: &str, file_name: &str, source: ModelDownloadSource) -> String {
     let host = match source { ModelDownloadSource::Official => "https://huggingface.co", ModelDownloadSource::Mirror => "https://hf-mirror.com" };
     format!("{host}/{repo}/resolve/main/{file_name}")
@@ -72,6 +81,7 @@ pub fn file_url(spec: &SpeechModelSpec, file: &ModelFileSpec, source: ModelDownl
     match spec.kind {
         SpeechModelKind::Whisper => hf_url(WHISPER_REPO, &file.url_name, source),
         SpeechModelKind::SherpaStreaming => hf_url(SHERPA_REPO, &file.url_name, source),
+        SpeechModelKind::SherpaOffline => hf_url(SENSE_VOICE_REPO, &file.url_name, source),
         SpeechModelKind::SpeakerEmbedding => file.url_name.clone(),
     }
 }
@@ -81,7 +91,7 @@ mod tests {
     #[test]
     fn specs_paths_urls_and_tolerance_match_contract() {
         let specs = specs();
-        assert_eq!((specs.iter().map(|s| s.id.as_str()).collect::<HashSet<_>>().len(), specs.len()), (7, 7));
+        assert_eq!((specs.iter().map(|s| s.id.as_str()).collect::<HashSet<_>>().len(), specs.len()), (8, 8));
         for spec in specs {
             assert!(spec.size_mb > 0 && !spec.files.is_empty() && !spec.label.trim().is_empty() && spec.files.iter().all(|f| !f.file_name.is_empty() && !f.url_name.is_empty()) && spec.size_mb == spec.files.iter().map(|f| f.size_mb).sum::<u32>(), "{}", spec.id);
         }
@@ -89,9 +99,13 @@ mod tests {
             let spec = find_spec(id).unwrap_or_else(|| panic!("缺少 Whisper 模型 {id}")); assert!(spec.kind == SpeechModelKind::Whisper && spec.files.len() == 1 && spec.files[0].file_name.starts_with("ggml-") && spec.files[0].file_name.ends_with(".bin"));
         }
         let (sherpa, speaker, base, tiny) = (find_spec(SHERPA_MODEL_ID).unwrap(), find_spec(SPEAKER_MODEL_ID).unwrap(), find_spec("base").unwrap(), find_spec("tiny").unwrap());
-        assert!(sherpa.kind == SpeechModelKind::SherpaStreaming && sherpa.files.len() == 4 && sherpa.files.iter().any(|f| f.file_name == "tokens.txt"));
-        assert!(speaker.kind == SpeechModelKind::SpeakerEmbedding && speaker.files[0].file_name == SPEAKER_MODEL_FILE && find_spec("no-such-model").is_none());
+        assert!(sherpa.kind == SpeechModelKind::SherpaStreaming && sherpa.files.len() == 5 && sherpa.files.iter().any(|f| f.file_name == "tokens.txt") && sherpa.files.iter().any(|f| f.file_name == "bpe.vocab"));
+        let sense_voice = find_spec(SENSE_VOICE_MODEL_ID).unwrap();
         let root = paths::models_dir();
+        assert!(sense_voice.kind == SpeechModelKind::SherpaOffline && sense_voice.files.len() == 2 && sense_voice.files.iter().any(|f| f.file_name == "model.int8.onnx" && f.size_mb == 228) && sense_voice.files.iter().any(|f| f.file_name == "tokens.txt"));
+        assert_eq!((model_dir(sense_voice), file_url(sense_voice, &sense_voice.files[0], ModelDownloadSource::Mirror)), (root.join("sherpa").join(SENSE_VOICE_MODEL_ID), format!("https://hf-mirror.com/{SENSE_VOICE_REPO}/resolve/main/model.int8.onnx")));
+        assert_eq!(serde_json::to_value(SpeechModelKind::SherpaOffline).unwrap(), "sherpa_offline");
+        assert!(speaker.kind == SpeechModelKind::SpeakerEmbedding && speaker.files[0].file_name == SPEAKER_MODEL_FILE && find_spec("no-such-model").is_none());
         assert_eq!((model_dir(base).as_path(), model_file_path(base, "ggml-base.bin")), (root.as_path(), root.join("ggml-base.bin")));
         assert_eq!((model_dir(sherpa), model_file_path(sherpa, "tokens.txt"), model_dir(speaker)), (root.join("sherpa").join(SHERPA_MODEL_ID), root.join("sherpa").join(SHERPA_MODEL_ID).join("tokens.txt"), root.join("speaker").join(SPEAKER_MODEL_ID)));
         assert_eq!((hf_url("repo/x", "file.bin", ModelDownloadSource::Official), hf_url("repo/x", "file.bin", ModelDownloadSource::Mirror)), ("https://huggingface.co/repo/x/resolve/main/file.bin".into(), "https://hf-mirror.com/repo/x/resolve/main/file.bin".into()));

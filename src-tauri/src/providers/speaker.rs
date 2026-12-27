@@ -87,5 +87,16 @@ impl SpeakerTracker {
         let (mut capped, e) = (SpeakerClusterer::new(2, 0.9), [unit(vec![1.0, 0.0, 0.0]), unit(vec![0.0, 1.0, 0.0]), unit(vec![0.0, 0.0, 1.0])]);
         assert_eq!((capped.assign(&e[0]), capped.assign(&e[1])), ("说话人 1".into(), "说话人 2".into()));
         let third = capped.assign(&e[2]); assert!((third == "说话人 1" || third == "说话人 2") && capped.clusters.len() == 2);
+        let mut one = SpeakerClusterer::new(0, 2.0); assert_eq!(one.assign(&a), "说话人 1"); assert_eq!(one.assign(&b), "说话人 1");
+        let mut empty_cluster = SpeakerClusterer::new(1, 0.5); empty_cluster.clusters.push(SpeakerCluster { centroid: vec![], count: 1 }); assert_eq!(empty_cluster.assign(&[]), "说话人 1");
+    }
+    #[test] fn tracker_load_handles_disabled_unknown_and_missing_models() {
+        let mut cfg = DiarizationSettings { enabled: false, ..Default::default() };
+        assert!(SpeakerTracker::load(&cfg).is_none());
+        cfg.enabled = true;
+        cfg.embedding_model_id = "no-such-model".into();
+        assert!(SpeakerTracker::load(&cfg).is_none());
+        cfg.embedding_model_id = model_catalog::specs().iter().find(|spec| spec.kind == crate::domain::model::SpeechModelKind::SpeakerEmbedding).map(|spec| spec.id.clone()).unwrap_or_else(|| "3dspeaker-embedding".into());
+        let _ = SpeakerTracker::load(&cfg);
     }
 }

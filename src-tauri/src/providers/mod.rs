@@ -1,5 +1,5 @@
 //! 翻译与语音识别服务商抽象与工厂。
-pub mod asr_openai; pub mod asr_sherpa; pub mod asr_whisper; pub mod cache; pub mod glossary; pub mod llm_summary; pub mod model_catalog;
+pub mod asr_openai; pub mod asr_sensevoice; pub mod asr_sherpa; pub mod asr_whisper; pub mod cache; pub mod glossary; pub mod llm_summary; pub mod model_catalog;
 pub mod resilience; pub mod speaker; pub mod translate_azure; pub mod translate_baidu; pub mod translate_custom; pub mod translate_deepl;
 pub mod translate_google; pub mod translate_libretranslate; pub mod translate_llm; pub mod translate_microsoft; pub mod translate_tencent;
 pub mod translate_volcengine; pub mod translate_youdao; pub mod whisper_models;
@@ -36,14 +36,46 @@ pub trait AsrProvider: Send + Sync {
     fn name(&self) -> &'static str;
     async fn transcribe(&self, input: AsrInput) -> AppResult<AsrOutput>;
     fn streaming(&self) -> Option<Arc<dyn StreamingRecognizer>> { None }
+    fn prepare(&self) -> AppResult<()> { Ok(()) }
 }
-pub trait StreamingRecognizer: Send + Sync { fn create_stream(&self) -> AppResult<Box<dyn StreamingStream + Send>>; }
+/// 流式识别可用的分段参数（来自音频设置）；离线模型按此自行切分语音段，流式模型可忽略。
+#[derive(Clone, Debug, PartialEq)]
+pub struct StreamConfig { pub silence_ms: u32, pub max_segment_ms: u32, pub threshold: f32 }
+impl Default for StreamConfig {
+    fn default() -> Self {
+        let audio = crate::domain::settings::AudioSettings::default();
+        Self { silence_ms: audio.silence_ms, max_segment_ms: audio.max_segment_ms, threshold: audio.threshold }
+    }
+}
+impl From<crate::audio::segmenter::SegmenterConfig> for StreamConfig {
+    fn from(config: crate::audio::segmenter::SegmenterConfig) -> Self { Self { silence_ms: config.silence_ms, max_segment_ms: config.max_segment_ms, threshold: config.threshold } }
+}
+pub trait StreamingRecognizer: Send + Sync {
+    fn create_stream(&self) -> AppResult<Box<dyn StreamingStream + Send>>;
+    fn create_stream_with_hotwords(&self, glossary: Option<&str>) -> AppResult<Box<dyn StreamingStream + Send>> {
+        let _ = glossary;
+        self.create_stream()
+    }
+    fn create_stream_with_config(&self, glossary: Option<&str>, config: &StreamConfig) -> AppResult<Box<dyn StreamingStream + Send>> {
+        let _ = config;
+        self.create_stream_with_hotwords(glossary)
+    }
+}
+/// 一个已收束的识别段：文本与该段实际音频（16 kHz 单声道采样，由识别流负责切分）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FinishedSegment { pub text: String, pub samples: Vec<f32> }
 pub trait StreamingStream: Send {
     fn accept_samples(&mut self, samples: &[f32]) -> AppResult<()>;
     fn partial(&mut self) -> AppResult<String>;
     fn is_endpoint(&self) -> bool;
-    fn finish_segment(&mut self) -> AppResult<String>;
+    fn finish_segment(&mut self) -> AppResult<FinishedSegment>;
     fn reset(&mut self) -> AppResult<()>;
+    fn take_decode_ms(&mut self) -> u32 { 0 }
+    fn detected_language(&self) -> Option<String> { None }
+    /// 当前未收束语音段的音频时长（毫秒），用于 interim 事件。
+    fn segment_duration_ms(&self) -> u32 { 0 }
+    /// 刚收束段的尾随静音时长（毫秒）；识别流自行做端点检测时提供，供延迟统计使用。
+    fn endpoint_wait_ms(&self) -> Option<u32> { None }
 }
 pub const TEST_SPEECH_WAV: &[u8] = include_bytes!("../../assets/test_speech.wav");
 pub fn glossary_lines(glossary: &str) -> Vec<&str> { glossary.lines().map(str::trim).filter(|l| !l.is_empty()).collect() }
@@ -71,12 +103,19 @@ pub fn apply_proxy(builder: reqwest::ClientBuilder, proxy: &ProxySettings) -> Ap
 }
 pub fn build_asr_provider(cfg: &AsrSettings, proxy: &ProxySettings) -> AppResult<Arc<dyn AsrProvider>> {
     match cfg.provider {
-        AsrProviderKind::WhisperLocal => Ok(Arc::new(WhisperLocalAsr::new(expand_tilde(&cfg.local.model_path), cfg.local.use_gpu))),
+        AsrProviderKind::WhisperLocal => Ok(Arc::new(WhisperLocalAsr::new(expand_tilde(&cfg.local.model_path), cfg.local.use_gpu, cfg.local.num_threads))),
         AsrProviderKind::OpenAi => {
             let c = &cfg.openai;
             Ok(Arc::new(OpenAiAsr::new(http_client(proxy)?, c.base_url.clone(), c.api_key.clone(), c.model.clone())))
         }
-        AsrProviderKind::Sherpa => Ok(Arc::new(asr_sherpa::SherpaProvider::load(&cfg.sherpa)?)),
+        AsrProviderKind::Sherpa => {
+            let dir = expand_tilde(&cfg.sherpa.model_dir);
+            if asr_sensevoice::looks_like_sense_voice(&dir) {
+                Ok(Arc::new(asr_sensevoice::SenseVoiceProvider::load(&cfg.sherpa)?))
+            } else {
+                Ok(Arc::new(asr_sherpa::SherpaProvider::load(&cfg.sherpa)?))
+            }
+        }
     }
 }
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";

@@ -17,7 +17,7 @@ import { ModelManager } from "../ModelManager";
 import { SPEECH_MODELS_QUERY_KEY, useProviderTest } from "../useSettings";
 const PROVIDER_ICONS: Record<AsrProviderKind, LucideIcon> = { whisper_local: HardDrive, openai: Cloud, sherpa: AudioLines };
 export interface AsrSectionProps { settings: Settings }
-/** 语音识别配置：本地 Whisper / OpenAI 兼容 / Sherpa 流式与说话人分离，修改自动保存。 */
+/** 语音识别配置：本地 Whisper / OpenAI 兼容 / Sherpa 流式与离线、说话人分离，修改自动保存。 */
 export function AsrSection({ settings }: AsrSectionProps) {
   const { t } = useI18n(), value = settings.asr;
   const { apply, reset, test, testing, result, failure } = useProviderTest<AsrTestOutput>(settings, testAsr, (output) => toast.success(output.text.trim() ? t("识别成功：{text}", { text: output.text }) : t("识别完成，但未识别到文本")), "测试识别失败");

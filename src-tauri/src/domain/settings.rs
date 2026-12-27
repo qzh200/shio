@@ -22,8 +22,8 @@ impl Settings {
         let (o, a, t) = (&self.overlay, &self.audio, &self.translation);
         ensure_ranges! {
             o.opacity => 0.2..=1.0, "悬浮窗透明度", ""; o.font_size => 14..=48, "悬浮窗字号", ""; o.max_lines => 1..=8, "悬浮窗最大行数", "";
-            o.width => 320..=2400, "悬浮窗宽度", ""; o.height => 120..=1200, "悬浮窗高度", ""; o.line_height => 1.0..=2.5, "悬浮窗行高", "";
-            o.text_shadow => 0..=100, "文字阴影强度", ""; o.text_stroke => 0..=100, "文字描边强度", ""; o.backdrop_blur => 0..=40, "背景模糊半径", "";
+            o.width => 320..=2400, "悬浮窗宽度", ""; o.height => 120..=1200, "悬浮窗高度", "";
+            o.text_shadow => 0..=100, "文字阴影强度", ""; o.text_stroke => 0..=100, "文字描边强度", "";
         }
         if o.web_overlay_port < 1024 { return Err(AppError::Validation(format!("Web 悬浮窗端口必须在 1024 到 65535 之间，当前为 {}", o.web_overlay_port))); }
         ensure_hex_color(&o.background_color, "悬浮窗背景颜色")?;
@@ -43,6 +43,7 @@ impl Settings {
         if t.glossary.chars().count() > MAX_GLOSSARY_CHARS { return Err(AppError::Validation(format!("术语表不能超过 {MAX_GLOSSARY_CHARS} 个字符"))); }
         ensure_ranges! {
             a.queue_capacity => 2..=32, "分段队列容量", ""; a.mic_gain => 0.0..=2.0, "麦克风增益", ""; self.asr.sherpa.num_threads => 1..=16, "Sherpa 线程数", "";
+            self.asr.local.num_threads => 0..=32, "Whisper 线程数", "";
             self.asr.diarization.max_speakers => 1..=8, "最大说话人数", ""; self.asr.diarization.threshold => 0.3..=0.95, "说话人聚类阈值", ""; t.retry_max_attempts => 1..=5, "翻译重试次数", "";
             t.llm.temperature => 0.0..=2.0, "LLM 温度", ""; t.llm.max_tokens => 0..=32768, "LLM 最大输出长度", ""; t.llm.context_size => 0..=20, "LLM 上下文条数", "";
             t.llm.price_input_per_million => 0.0..=10000.0, "LLM 输入价格", ""; t.llm.price_output_per_million => 0.0..=10000.0, "LLM 输出价格", "";
@@ -119,21 +120,21 @@ pub struct AudioSettings {
 }
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { source: AudioSourceKind::Loopback, device_id: None, mic_device_id: None, process_names: Vec::new(), exclude_processes: Vec::new(), silence_ms: 450, min_speech_ms: 600, max_segment_ms: 6000, threshold: 0.012, auto_reconnect: true, queue_capacity: 8, mic_gain: 1.0, noise_suppression: true, auto_gain: false, echo_cancel: false, record_original_quality: false, auto_start_on_voice: false }
+        Self { source: AudioSourceKind::Loopback, device_id: None, mic_device_id: None, process_names: Vec::new(), exclude_processes: Vec::new(), silence_ms: 450, min_speech_ms: 600, max_segment_ms: 10000, threshold: 0.012, auto_reconnect: true, queue_capacity: 8, mic_gain: 1.0, noise_suppression: true, auto_gain: false, echo_cancel: false, record_original_quality: false, auto_start_on_voice: false }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum AudioSourceKind { #[default] Loopback, Microphone, Mix, Process }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct AsrSettings { pub provider: AsrProviderKind, pub openai: OpenAiAsrConfig, pub local: LocalWhisperConfig, pub sherpa: SherpaConfig, pub diarization: DiarizationSettings }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "snake_case")] pub enum AsrProviderKind { #[default] WhisperLocal, #[serde(rename = "openai")] OpenAi, Sherpa }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct SherpaConfig { pub model_dir: String, pub download_source: ModelDownloadSource, pub num_threads: u32 }
-impl Default for SherpaConfig { fn default() -> Self { Self { model_dir: "~/.shio/models/sherpa/streaming-zipformer-bilingual-zh-en".into(), download_source: ModelDownloadSource::Official, num_threads: 4 } } }
+impl Default for SherpaConfig { fn default() -> Self { Self { model_dir: "~/.shio/models/sherpa/sense-voice".into(), download_source: ModelDownloadSource::Official, num_threads: 8 } } }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct DiarizationSettings { pub enabled: bool, pub embedding_model_id: String, pub max_speakers: u32, pub threshold: f32, pub voiceprint_enabled: bool }
 impl Default for DiarizationSettings { fn default() -> Self { Self { enabled: false, embedding_model_id: "3dspeaker-embedding".into(), max_speakers: 4, threshold: 0.55, voiceprint_enabled: false } } }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct OpenAiAsrConfig { pub base_url: String, pub api_key: String, pub model: String }
 impl Default for OpenAiAsrConfig { fn default() -> Self { Self { base_url: "https://api.openai.com/v1".into(), api_key: String::new(), model: "whisper-1".into() } } }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum ModelDownloadSource { #[default] Official, Mirror }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct LocalWhisperConfig { pub model_path: String, pub download_source: ModelDownloadSource, pub use_gpu: bool }
-impl Default for LocalWhisperConfig { fn default() -> Self { Self { model_path: "~/.shio/models/ggml-base.bin".into(), download_source: ModelDownloadSource::Official, use_gpu: false } } }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct LocalWhisperConfig { pub model_path: String, pub download_source: ModelDownloadSource, pub use_gpu: bool, pub num_threads: u32 }
+impl Default for LocalWhisperConfig { fn default() -> Self { Self { model_path: "~/.shio/models/ggml-base.bin".into(), download_source: ModelDownloadSource::Official, use_gpu: false, num_threads: 0 } } }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)]
 pub struct TranslationSettings {
     pub provider: TranslationProviderKind, pub source_language: String, pub target_language: String, pub glossary: String, pub deepl: DeepLConfig, pub microsoft: MicrosoftConfig, pub llm: LlmConfig,
@@ -208,7 +209,7 @@ pub struct OverlaySettings {
     pub opacity: f32, pub font_size: u32, pub show_original: bool, pub max_lines: u32, pub width: u32, pub height: u32, pub x: i32, pub y: i32, pub click_through: bool, pub locked: bool,
     pub contrast: OverlayContrast, pub background_color: String, pub text_color: String, pub show_translation: bool, pub auto_font: bool, pub font_family: String, pub style_preset: OverlayStylePreset,
     pub highlight_terms: bool, pub speaker_labels: bool, pub direction_labels: bool, pub per_monitor_positions: std::collections::BTreeMap<String, OverlayPosition>, pub window_mode: OverlayWindowMode,
-    pub layout: OverlayLayout, pub line_height: f32, pub text_shadow: u32, pub text_stroke: u32, pub backdrop_blur: u32, pub highlight_current: bool, pub snap_position: OverlaySnap,
+    pub layout: OverlayLayout, pub text_shadow: u32, pub text_stroke: u32, pub highlight_current: bool, pub snap_position: OverlaySnap,
     pub follow_active_monitor: bool, pub auto_direction: bool, pub secondary_positions: std::collections::BTreeMap<String, OverlayPosition>, pub web_overlay_enabled: bool,
     pub web_overlay_port: u16, pub web_overlay_token: String, pub remote_control_enabled: bool,
 }
@@ -217,8 +218,8 @@ impl Default for OverlaySettings {
         Self {
             opacity: 0.86, font_size: 22, show_original: true, max_lines: 3, width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false, contrast: OverlayContrast::Normal,
             background_color: String::new(), text_color: String::new(), show_translation: true, auto_font: false, font_family: String::new(), style_preset: OverlayStylePreset::Classic, highlight_terms: false,
-            speaker_labels: true, direction_labels: false, per_monitor_positions: std::collections::BTreeMap::new(), window_mode: OverlayWindowMode::Single, layout: OverlayLayout::Stacked, line_height: 1.35,
-            text_shadow: 50, text_stroke: 0, backdrop_blur: 0, highlight_current: true, snap_position: OverlaySnap::None, follow_active_monitor: true, auto_direction: true, secondary_positions: std::collections::BTreeMap::new(),
+            speaker_labels: true, direction_labels: false, per_monitor_positions: std::collections::BTreeMap::new(), window_mode: OverlayWindowMode::Single, layout: OverlayLayout::Stacked,
+            text_shadow: 50, text_stroke: 0, highlight_current: true, snap_position: OverlaySnap::None, follow_active_monitor: true, auto_direction: true, secondary_positions: std::collections::BTreeMap::new(),
             web_overlay_enabled: false, web_overlay_port: 17890, web_overlay_token: String::new(), remote_control_enabled: false,
         }
     }
@@ -337,8 +338,8 @@ mod tests {
     #[test]
     fn defaults_roundtrip_and_legacy_load() {
         let s = Settings::default();
-        assert_eq!((s.audio.silence_ms, s.audio.min_speech_ms, s.audio.max_segment_ms, s.audio.queue_capacity, s.audio.auto_reconnect, s.asr.sherpa.num_threads), (450, 600, 6000, 8, true, 4));
-        assert_eq!((s.asr.sherpa.model_dir.as_str(), s.asr.diarization.embedding_model_id.as_str(), s.translation.source_language.as_str(), s.translation.target_language.as_str(), s.translation.secondary_target_language.as_str(), s.translation.retry_max_attempts), ("~/.shio/models/sherpa/streaming-zipformer-bilingual-zh-en", "3dspeaker-embedding", "auto", "zh-CN", "en", 3));
+        assert_eq!((s.audio.silence_ms, s.audio.min_speech_ms, s.audio.max_segment_ms, s.audio.queue_capacity, s.audio.auto_reconnect, s.asr.sherpa.num_threads, s.asr.local.num_threads), (450, 600, 10000, 8, true, 8, 0));
+        assert_eq!((s.asr.sherpa.model_dir.as_str(), s.asr.diarization.embedding_model_id.as_str(), s.translation.source_language.as_str(), s.translation.target_language.as_str(), s.translation.secondary_target_language.as_str(), s.translation.retry_max_attempts), ("~/.shio/models/sherpa/sense-voice", "3dspeaker-embedding", "auto", "zh-CN", "en", 3));
         assert_eq!((s.general.main_window_width, s.general.main_window_height, s.general.presets.len(), s.general.theme, s.general.shortcuts.toggle_mic_mute.as_str(), s.general.shortcuts.cycle_preset.as_str()), (980, 680, 3, ThemeMode::System, "Ctrl+Shift+M", ""));
         assert!(s.general.presets.iter().all(|p| p.builtin));
         assert_eq!((s.history.enabled, s.history.retention_days, s.history.encrypt, s.overlay.style_preset), (true, 0, false, OverlayStylePreset::Classic));
@@ -346,7 +347,7 @@ mod tests {
         let mut m = Settings::default();
         m.translation.bidirectional = true; m.history.retention_days = 30; m.overlay.style_preset = OverlayStylePreset::HighContrast; m.overlay.per_monitor_positions.insert("DISPLAY1".into(), OverlayPosition { x: 12, y: 34 });
         let json = serde_json::to_string(&m).unwrap();
-        for expected in ["\"maxSegmentMs\":6000", "\"queueCapacity\":8", "\"micGain\":1.0", "\"retryMaxAttempts\":3", "\"secondaryTargetLanguage\":\"en\"", "\"bidirectional\":true", "\"retentionDays\":30", "\"stylePreset\":\"high-contrast\"", "\"perMonitorPositions\":{\"DISPLAY1\":{\"x\":12,\"y\":34}}", "\"provider\":\"whisper_local\""] { assert!(json.contains(expected), "JSON 缺少 {expected}：{json}"); }
+        for expected in ["\"maxSegmentMs\":10000", "\"numThreads\":8", "\"queueCapacity\":8", "\"micGain\":1.0", "\"retryMaxAttempts\":3", "\"secondaryTargetLanguage\":\"en\"", "\"bidirectional\":true", "\"retentionDays\":30", "\"stylePreset\":\"high-contrast\"", "\"perMonitorPositions\":{\"DISPLAY1\":{\"x\":12,\"y\":34}}", "\"provider\":\"whisper_local\""] { assert!(json.contains(expected), "JSON 缺少 {expected}：{json}"); }
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), m);
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap(), Settings::default());
         let legacy = r#"{"audio":{"source":"microphone","silenceMs":500},"asr":{"local":{"modelPath":"C:/models/base.bin"}},"translation":{"targetLanguage":"en","provider":"deepl"},"overlay":{"opacity":0.5,"showOriginal":false},"general":{"theme":"dark"}}"#;
@@ -363,7 +364,7 @@ mod tests {
         for (opacity, ok) in [(0.19, false), (0.2, true), (1.0, true), (1.01, false)] { s.overlay.opacity = opacity; assert_eq!(s.validate().is_ok(), ok, "opacity={opacity}"); }
         s.overlay.opacity = 0.86;
         #[allow(clippy::type_complexity)]
-        let cases: [(&str, fn(&mut Settings)); 28] = [
+        let cases: [(&str, fn(&mut Settings)); 29] = [
             ("悬浮窗字号", |s| s.overlay.font_size = 13), ("悬浮窗最大行数", |s| s.overlay.max_lines = 0), ("悬浮窗最大行数", |s| s.overlay.max_lines = 9), ("悬浮窗宽度", |s| s.overlay.width = 319),
             ("悬浮窗高度", |s| s.overlay.height = 1201), ("悬浮窗背景颜色", |s| s.overlay.background_color = "#12345".into()), ("悬浮窗背景颜色", |s| s.overlay.background_color = "123456".into()),
             ("悬浮窗文字颜色", |s| s.overlay.text_color = "#12345g".into()), ("主窗口宽度", |s| s.general.main_window_width = 719), ("主窗口高度", |s| s.general.main_window_height = 479),
@@ -372,6 +373,7 @@ mod tests {
             ("不支持的目标语言", |s| s.translation.target_language = "auto".into()), ("不支持的源语言", |s| s.translation.source_language = "nope".into()),
             ("不支持的次要目标语言", |s| s.translation.secondary_target_language = "auto".into()), ("翻译重试次数", |s| s.translation.retry_max_attempts = 0), ("重试基础间隔", |s| s.translation.retry_base_delay_ms = 99),
             ("历史保留天数", |s| s.history.retention_days = 3651), ("历史保留会话数", |s| s.history.retention_max_sessions = 100_001), ("Sherpa 线程数", |s| s.asr.sherpa.num_threads = 0),
+            ("Whisper 线程数", |s| s.asr.local.num_threads = 33),
             ("最大说话人数", |s| s.asr.diarization.max_speakers = 9), ("术语表不能超过", |s| s.translation.glossary = "术".repeat(MAX_GLOSSARY_CHARS + 1)),
             ("超长术语表", |s| s.translation.glossary_profiles = vec![GlossaryProfile { id: "b".into(), name: "超长术语表".into(), content: "术".repeat(MAX_GLOSSARY_CHARS + 1) }]),
         ];
@@ -381,6 +383,9 @@ mod tests {
         s.translation.bidirectional = false; s.translation.glossary = "术".repeat(MAX_GLOSSARY_CHARS);
         assert!(s.validate().is_ok(), "关闭双向翻译时允许次要语言与主语言相同");
         s.overlay.background_color = "#aAbBcC".into(); s.overlay.text_color = String::new(); s.general.main_window_width = 2400; s.general.main_window_height = 1600; s.audio.max_segment_ms = 6000; s.audio.queue_capacity = 32; s.audio.mic_gain = 2.0;
+        s.asr.local.num_threads = 32;
+        assert!(s.validate().is_ok());
+        s.asr.local.num_threads = 0;
         assert!(s.validate().is_ok());
     }
     #[test]
