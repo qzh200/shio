@@ -20,7 +20,7 @@ use std::future::Future;
 use std::net::{SocketAddr, TcpListener as StdTcpListener, UdpSocket};
 use std::pin::Pin;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 use tokio::sync::broadcast;
 type ActionFuture = Pin<Box<dyn Future<Output = AppResult<PipelineState>> + Send>>;
 const LAN_PROBE_ADDR: &str = "8.8.8.8:80";
@@ -35,13 +35,13 @@ pub trait WebBackend: Send + Sync + 'static {
     fn resume(&self) -> ActionFuture;
     fn subscribe(&self) -> broadcast::Receiver<String>;
 }
-struct AppBackend { app: AppHandle }
-impl WebBackend for AppBackend {
+struct AppBackend<R: Runtime> { app: AppHandle<R> }
+impl<R: Runtime> WebBackend for AppBackend<R> {
     fn settings(&self) -> Settings { self.app.state::<AppState>().settings.read().unwrap().clone() }
     fn pipeline_state(&self) -> PipelineState { self.app.state::<AppState>().pipeline.state() }
     fn start(&self) -> ActionFuture {
         let app = self.app.clone();
-        Box::pin(async move { let state = app.state::<AppState>(); crate::commands::start_pipeline(&app, &state, false).await })
+        Box::pin(async move { let state = app.state::<AppState>(); crate::commands::start_pipeline_generic(&app, &state, false).await })
     }
     fn stop(&self) -> ActionFuture {
         let app = self.app.clone();
@@ -98,7 +98,10 @@ fn local_ip() -> Option<String> {
 }
 /// 幂等地启动/停止/重启 Web overlay 服务：`web_overlay_enabled || remote_control_enabled` 变化时同步。
 /// 首次启用且令牌为空时生成 24 位十六进制令牌并持久化（发出 settings-changed 让前端拿到新令牌）。
-pub fn sync_server(app: &AppHandle, state: &AppState, settings: &Settings) -> AppResult<()> {
+pub fn sync_server<R: Runtime>(app: &AppHandle<R>, state: &AppState, settings: &Settings) -> AppResult<()> {
+    sync_server_with_backend(app, state, settings, |app| Arc::new(AppBackend { app: app.clone() }))
+}
+pub(crate) fn sync_server_with_backend<R: Runtime>(app: &AppHandle<R>, state: &AppState, settings: &Settings, backend_for: impl FnOnce(&AppHandle<R>) -> Arc<dyn WebBackend>) -> AppResult<()> {
     let overlay = &settings.overlay;
     let (want, port) = (overlay.web_overlay_enabled || overlay.remote_control_enabled, overlay.web_overlay_port);
     let mut token = overlay.web_overlay_token.trim().to_string();
@@ -126,7 +129,7 @@ pub fn sync_server(app: &AppHandle, state: &AppState, settings: &Settings) -> Ap
                     AppError::coded("overlay.bind_failed", format!("启动 Web 悬浮窗服务失败：{err}"))
                 }
             })?;
-            let backend: Arc<dyn WebBackend> = Arc::new(AppBackend { app: app.clone() });
+            let backend: Arc<dyn WebBackend> = backend_for(app);
             let (bound_port, shutdown) = spawn_server(listener, backend, token.clone())?;
             *state.web_overlay.lock().unwrap() = Some(WebOverlayHandle { port: bound_port, token, shutdown: Some(shutdown) });
             log::info!("Web 悬浮窗服务已启动：端口 {bound_port}");
@@ -274,7 +277,7 @@ fn render_overlay_html(query: &PageQuery) -> String {
     html.push_str("<!doctype html><html lang=\"zh-CN\" dir=\""); html.push_str(dir);
     html.push_str("\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Shio Overlay</title><style>");
     html.push_str(&format!(
-        "html,body{{height:100%;margin:0;background:transparent;overflow:hidden;font-family:'Segoe UI','Microsoft YaHei UI','PingFang SC','Noto Sans SC',sans-serif;color:{color};}}#app{{box-sizing:border-box;height:100%;display:flex;flex-direction:column;justify-content:flex-end;padding:12px;}}#stage{{box-sizing:border-box;max-height:100%;display:flex;flex-direction:column;gap:8px;background:{bg};border-radius:16px;padding:14px 18px;overflow:hidden;}}#status{{display:flex;align-items:center;gap:8px;font-size:12px;opacity:.85;}}#dot{{width:8px;height:8px;border-radius:999px;background:#8b95a5;flex:none;}}#dot.listening{{background:#22c55e;}}#dot.recognizing,#dot.translating,#dot.reconnecting{{background:#f59e0b;}}#dot.error{{background:#ef4444;}}#dot.paused{{background:#94a3b8;}}#level{{display:inline-flex;align-items:flex-end;gap:2px;height:12px;}}#level i{{display:block;width:2.5px;height:3px;border-radius:999px;background:#2dd4bf;transition:height .1s ease-out;}}#privacy{{margin-inline-start:auto;border:1px solid rgba(245,158,11,.55);color:#fcd34d;border-radius:999px;padding:1px 8px;font-size:11px;}}#lines{{display:flex;flex-direction:column;gap:6px;overflow-y:auto;text-align:{align};}}#lines::-webkit-scrollbar{{width:0;height:0;}}.line{{display:flex;flex-direction:column;gap:2px;opacity:.62;transition:opacity .2s ease;}}.line.latest{{opacity:1;}}.line p{{margin:0;white-space:pre-wrap;word-break:break-word;line-height:1.35;text-shadow:0 2px 10px rgba(0,0,0,.65);}}.translated{{font-size:{font_size}px;font-weight:600;letter-spacing:-.01em;}}.original{{font-size:{small}px;font-weight:400;opacity:.86;}}.extra{{font-size:{small}px;font-weight:400;opacity:.8;}}.interim{{opacity:.9;}}.interim .translated{{font-weight:500;}}.empty{{margin:0;font-size:{small}px;opacity:.8;}}@media (max-width:640px){{#app{{padding:6px;}}#stage{{padding:10px 12px;border-radius:12px;}}.translated{{font-size:{mobile}px;}}}}</style></head><body><div id=\"app\"><div id=\"stage\"><div id=\"status\"><span id=\"dot\" class=\"dot\"></span><span id=\"phase\">待机</span><span id=\"level\" aria-hidden=\"true\"><i></i><i></i><i></i><i></i></span><span id=\"privacy\" hidden>隐私模式</span></div><div id=\"lines\"></div><p id=\"empty\" class=\"empty\">等待音频…</p></div></div>",
+        "html,body{{height:100%;margin:0;background:transparent;overflow:hidden;font-family:'Segoe UI','Microsoft YaHei UI','PingFang SC','Noto Sans SC',sans-serif;color:{color};}}#app{{box-sizing:border-box;height:100%;display:flex;flex-direction:column;justify-content:flex-end;padding:12px;}}#stage{{box-sizing:border-box;max-height:100%;display:flex;flex-direction:column;gap:8px;background:{bg};border-radius:16px;padding:14px 18px;overflow:hidden;}}#status{{display:flex;align-items:center;gap:8px;font-size:12px;opacity:.85;}}#dot{{width:8px;height:8px;border-radius:999px;background:#8b95a5;flex:none;}}#dot.listening{{background:#22c55e;}}#dot.reconnecting{{background:#f59e0b;}}#dot.error{{background:#ef4444;}}#dot.paused{{background:#94a3b8;}}#level{{display:inline-flex;align-items:flex-end;gap:2px;height:12px;}}#level i{{display:block;width:2.5px;height:3px;border-radius:999px;background:#2dd4bf;transition:height .1s ease-out;}}#privacy{{margin-inline-start:auto;border:1px solid rgba(245,158,11,.55);color:#fcd34d;border-radius:999px;padding:1px 8px;font-size:11px;}}#lines{{display:flex;flex-direction:column;gap:6px;overflow-y:auto;text-align:{align};}}#lines::-webkit-scrollbar{{width:0;height:0;}}.line{{display:flex;flex-direction:column;gap:2px;opacity:.62;transition:opacity .2s ease;}}.line.latest{{opacity:1;}}.line p{{margin:0;white-space:pre-wrap;word-break:break-word;line-height:1.35;text-shadow:0 2px 10px rgba(0,0,0,.65);}}.translated{{font-size:{font_size}px;font-weight:600;letter-spacing:-.01em;}}.original{{font-size:{small}px;font-weight:400;opacity:.86;}}.extra{{font-size:{small}px;font-weight:400;opacity:.8;}}.interim{{opacity:.9;}}.interim .translated{{font-weight:500;}}.empty{{margin:0;font-size:{small}px;opacity:.8;}}@media (max-width:640px){{#app{{padding:6px;}}#stage{{padding:10px 12px;border-radius:12px;}}.translated{{font-size:{mobile}px;}}}}</style></head><body><div id=\"app\"><div id=\"stage\"><div id=\"status\"><span id=\"dot\" class=\"dot\"></span><span id=\"phase\">待机</span><span id=\"level\" aria-hidden=\"true\"><i></i><i></i><i></i><i></i></span><span id=\"privacy\" hidden>隐私模式</span></div><div id=\"lines\"></div><p id=\"empty\" class=\"empty\">等待音频…</p></div></div>",
         small = (font_size as f64 * 0.78).round().max(10.0) as u32,
         mobile = ((font_size as f64) * 0.8).round().max(12.0) as u32,
     ));
@@ -283,19 +286,19 @@ fn render_overlay_html(query: &PageQuery) -> String {
     html
 }
 const OVERLAY_SCRIPT: &str = r##"<script>(function(){
-var cfg=window.__SHIO_OVERLAY__||{maxLines:6,showOriginal:1},token=new URLSearchParams(location.search).get("token")||"",PHASES={idle:"待机",listening:"监听中",paused:"已暂停",recognizing:"识别中",translating:"翻译中",error:"错误",reconnecting:"重连中"},RTL=/^(ar|he|fa|ur)([-_]|$)/i,state={lines:[],interim:null,running:false,phase:"idle",level:0},$=function(id){return document.getElementById(id);};
+var cfg=window.__SHIO_OVERLAY__||{maxLines:6,showOriginal:1},token=new URLSearchParams(location.search).get("token")||"",PHASES={idle:"待机",listening:"监听中",paused:"已暂停",error:"错误",reconnecting:"重连中"},sessionPhase=function(p){return p==="recognizing"||p==="translating"?"listening":p||"idle";},RTL=/^(ar|he|fa|ur)([-_]|$)/i,state={lines:[],interim:null,running:false,phase:"idle",level:0},$=function(id){return document.getElementById(id);};
 var linesEl=$("lines"),emptyEl=$("empty"),phaseEl=$("phase"),dotEl=$("dot"),privacyEl=$("privacy"),bars=Array.prototype.slice.call($("level").querySelectorAll("i"));
 function isRtl(lang){return !!lang&&RTL.test(String(lang));}function make(tag,cls,text,lang){var node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined&&text!==null)node.textContent=String(text);if(isRtl(lang))node.dir="rtl";return node;}
 function lineNode(seg,cls){var wrap=make("div","line"+(cls?" "+cls:"")),showOriginal=cfg.showOriginal!==0;
 if(seg.translated){wrap.appendChild(make("p","translated",seg.translated,seg.targetLang));if(seg.translatedSecondary)wrap.appendChild(make("p","extra",seg.translatedSecondary,null));if(Array.isArray(seg.translatedExtra))seg.translatedExtra.forEach(function(text){if(text)wrap.appendChild(make("p","extra",text,null));});}
 else if(seg.translationSkipped){wrap.appendChild(make("p","translated","",null));}else if(seg.original){wrap.appendChild(make("p","translated",seg.original,seg.detectedLang));}
 if(seg.original&&(showOriginal||!seg.translated))wrap.appendChild(make("p","original",seg.original,seg.detectedLang));return wrap;}
-function render(){phaseEl.textContent=PHASES[state.phase]||state.phase||"待机";dotEl.className="dot "+(state.phase||"idle");bars.forEach(function(bar,i){var factor=[0.45,0.95,0.65,0.8][i]||0.6;bar.style.height=Math.max(3,Math.round(state.level*factor*11))+"px";});
+function render(){phaseEl.textContent=PHASES[sessionPhase(state.phase)]||"待机";dotEl.className="dot "+sessionPhase(state.phase);bars.forEach(function(bar,i){var factor=[0.45,0.95,0.65,0.8][i]||0.6;bar.style.height=Math.max(3,Math.round(state.level*factor*11))+"px";});
 linesEl.textContent="";emptyEl.hidden=state.lines.length+(state.interim?1:0)>0;state.lines.forEach(function(seg,i){linesEl.appendChild(lineNode(seg,i===state.lines.length-1&&!state.interim?"latest":""));});
 if(state.interim){var inter=state.interim,wrap=make("div","line latest interim"),partial=inter.translated&&inter.translated.trim().length>0?inter.translated:"翻译中…";wrap.appendChild(make("p","translated",partial,inter.targetLang));if(cfg.showOriginal!==0||!inter.translated)wrap.appendChild(make("p","original",inter.original||"",inter.detectedLang));linesEl.appendChild(wrap);}linesEl.scrollTop=linesEl.scrollHeight;}
 function connect(){var proto=location.protocol==="https:"?"wss://":"ws://",ws=new WebSocket(proto+location.host+"/ws?token="+encodeURIComponent(token));
 ws.onmessage=function(ev){var msg;try{msg=JSON.parse(ev.data);}catch(e){return;}var p=msg.payload||{};
-if(msg.type==="subtitle"){state.lines.push(p);if(state.lines.length>cfg.maxLines)state.lines=state.lines.slice(-cfg.maxLines);if(state.interim&&state.interim.original===p.original)state.interim=null;}
+if(msg.type==="subtitle"){state.lines.push(p);if(state.lines.length>cfg.maxLines)state.lines=state.lines.slice(-cfg.maxLines);if(state.interim&&state.interim.sessionId===p.sessionId)state.interim=null;}
 else if(msg.type==="subtitle-interim"){state.interim=p;}else if(msg.type==="pipeline-state"){state.running=!!p.running;state.phase=p.phase||"idle";if(!p.running){state.interim=null;state.level=0;}}
 else if(msg.type==="audio-level"){state.level=Math.max(0,Math.min(1,Number(p.rms)||0));}else{return;}render();};
 ws.onclose=function(){setTimeout(connect,2000);};ws.onerror=function(){try{ws.close();}catch(e){}};}
@@ -303,7 +306,7 @@ fetch("/api/status?token="+encodeURIComponent(token)).then(function(res){return 
 const REMOTE_HTML: &str = r##"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Shio 远程控制</title><style>
 :root{color-scheme:dark;--bg:#0b0f14;--card:#121821;--line:#243040;--ink:#e8eef6;--muted:#93a1b5;--accent:#2dd4bf;--danger:#f87171;--warn:#fbbf24;}
 *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--ink);font-family:'Segoe UI','Microsoft YaHei UI','PingFang SC',sans-serif;-webkit-text-size-adjust:100%;}body{min-height:100dvh;display:flex;flex-direction:column;}header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 16px 8px;}h1{margin:0;font-size:17px;font-weight:600;letter-spacing:.01em;}h2{margin:0 0 8px;font-size:13px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;}
-main{padding:8px 16px 24px;display:flex;flex-direction:column;gap:12px;max-width:720px;width:100%;margin:0 auto;}.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;}.status{display:flex;align-items:center;gap:10px;font-size:15px;font-weight:600;}.dot{width:10px;height:10px;border-radius:999px;background:#64748b;flex:none;}.dot.listening{background:#22c55e;box-shadow:0 0 0 4px rgba(34,197,94,.18);}.dot.recognizing,.dot.translating,.dot.reconnecting{background:#f59e0b;}.dot.error{background:#ef4444;}
+main{padding:8px 16px 24px;display:flex;flex-direction:column;gap:12px;max-width:720px;width:100%;margin:0 auto;}.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;}.status{display:flex;align-items:center;gap:10px;font-size:15px;font-weight:600;}.dot{width:10px;height:10px;border-radius:999px;background:#64748b;flex:none;}.dot.listening{background:#22c55e;box-shadow:0 0 0 4px rgba(34,197,94,.18);}.dot.reconnecting{background:#f59e0b;}.dot.error{background:#ef4444;}
 .badge{font-size:11px;font-weight:600;border-radius:999px;padding:3px 9px;border:1px solid var(--line);color:var(--muted);}.badge.warn{border-color:rgba(251,191,36,.5);color:var(--warn);background:rgba(251,191,36,.08);}.actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
 button{appearance:none;border:1px solid var(--line);background:#182230;color:var(--ink);border-radius:12px;min-height:48px;font-size:15px;font-weight:600;padding:10px 12px;touch-action:manipulation;transition:background .15s,border-color .15s,opacity .15s;}button:active{transform:translateY(1px);}button:disabled{opacity:.38;}button.primary{background:rgba(45,212,191,.16);border-color:rgba(45,212,191,.5);color:#99f6e4;}button.danger{background:rgba(248,113,113,.12);border-color:rgba(248,113,113,.45);color:#fecaca;}
 .error{margin:0;font-size:13px;color:#fca5a5;border:1px solid rgba(248,113,113,.4);background:rgba(248,113,113,.08);border-radius:10px;padding:10px 12px;word-break:break-word;}.lines{display:flex;flex-direction:column;gap:10px;max-height:48dvh;overflow-y:auto;}.line{display:flex;flex-direction:column;gap:2px;padding-bottom:10px;border-bottom:1px solid rgba(36,48,64,.65);}.line:last-child{border-bottom:none;padding-bottom:0;}
@@ -313,9 +316,9 @@ button{appearance:none;border:1px solid var(--line);background:#182230;color:var
 <section class="actions"><button id="start" class="primary" type="button">开始</button><button id="pause" type="button">暂停</button><button id="resume" type="button">继续</button><button id="stop" class="danger" type="button">停止</button></section>
 <section class="card"><h2>最近字幕</h2><div id="lines" class="lines"><p class="empty">暂无字幕</p></div></section></main><footer>Shio 本地远程控制 · 仅限同一局域网使用</footer>
 <script>(function(){
-var token=new URLSearchParams(location.search).get("token")||"",$=function(id){return document.getElementById(id);},phaseEl=$("phase"),dotEl=$("dot"),privacyEl=$("privacy"),linesEl=$("lines"),errorEl=$("error"),buttons={start:$("start"),pause:$("pause"),resume:$("resume"),stop:$("stop")},PHASES={idle:"待机",listening:"监听中",paused:"已暂停",recognizing:"识别中",translating:"翻译中",error:"错误",reconnecting:"重连中"},RTL=/^(ar|he|fa|ur)([-_]|$)/i,state={running:false,phase:"idle",error:null},privacy=false,lines=[],busy=false;
+var token=new URLSearchParams(location.search).get("token")||"",$=function(id){return document.getElementById(id);},phaseEl=$("phase"),dotEl=$("dot"),privacyEl=$("privacy"),linesEl=$("lines"),errorEl=$("error"),buttons={start:$("start"),pause:$("pause"),resume:$("resume"),stop:$("stop")},PHASES={idle:"待机",listening:"监听中",paused:"已暂停",error:"错误",reconnecting:"重连中"},sessionPhase=function(p){return p==="recognizing"||p==="translating"?"listening":p||"idle";},RTL=/^(ar|he|fa|ur)([-_]|$)/i,state={running:false,phase:"idle",error:null},privacy=false,lines=[],busy=false;
 function isRtl(lang){return !!lang&&RTL.test(String(lang));}
-function applyStatus(data){if(data){if(data.state)state=data.state;if(typeof data.privacyMode==="boolean")privacy=data.privacyMode;}phaseEl.textContent=PHASES[state.phase]||state.phase||"待机";dotEl.className="dot "+(state.phase||"idle");privacyEl.hidden=!privacy;buttons.start.disabled=busy||!!state.running;buttons.stop.disabled=busy||!state.running;buttons.pause.disabled=busy||!state.running||state.phase==="paused";buttons.resume.disabled=busy||!state.running||state.phase!=="paused";if(state.error){errorEl.textContent=state.error;errorEl.hidden=false;}else if(!busy){errorEl.hidden=true;}}
+function applyStatus(data){if(data){if(data.state)state=data.state;if(typeof data.privacyMode==="boolean")privacy=data.privacyMode;}phaseEl.textContent=PHASES[sessionPhase(state.phase)]||"待机";dotEl.className="dot "+sessionPhase(state.phase);privacyEl.hidden=!privacy;buttons.start.disabled=busy||!!state.running;buttons.stop.disabled=busy||!state.running;buttons.pause.disabled=busy||!state.running||state.phase==="paused";buttons.resume.disabled=busy||!state.running||state.phase!=="paused";if(state.error){errorEl.textContent=state.error;errorEl.hidden=false;}else if(!busy){errorEl.hidden=true;}}
 function api(path,method){return fetch(path+"?token="+encodeURIComponent(token),{method:method||"GET"}).then(function(res){return res.json().catch(function(){return {};}).then(function(body){if(!res.ok){throw new Error((body&&body.error&&body.error.message)||("HTTP "+res.status));}return body;});});}
 function act(path){if(busy)return;busy=true;applyStatus(null);api(path,"POST").then(function(body){busy=false;applyStatus(body);}).catch(function(err){busy=false;errorEl.textContent=err.message||String(err);errorEl.hidden=false;applyStatus(null);});}
 buttons.start.onclick=function(){act("/api/start");};buttons.stop.onclick=function(){act("/api/stop");};buttons.pause.onclick=function(){act("/api/pause");};buttons.resume.onclick=function(){act("/api/resume");};
@@ -439,6 +442,83 @@ mod tests {
         let forwarded = read_json(&mut stream).await;
         assert_eq!(forwarded["type"], "audio-level");
         assert!((forwarded["payload"]["rms"].as_f64().unwrap() - 0.42).abs() < 1e-6);
+        let _ = shutdown.send(());
+    }
+
+    #[tokio::test]
+    async fn sync_server_lifecycle_backend_and_websocket_close_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::initialize(dir.path().to_path_buf(), Arc::new(|_| {})).unwrap();
+        let app = tauri::test::mock_app(); app.manage(state);
+        let st = app.state::<AppState>();
+        let backend = TestBackend::new();
+        let backend_for = { let backend = backend.clone(); move |_: &AppHandle<tauri::test::MockRuntime>| backend.clone() as Arc<dyn WebBackend> };
+        // 未启用：保持
+        let mut settings = Settings::default();
+        sync_server_with_backend(app.handle(), &st, &settings, backend_for).unwrap();
+        assert!(st.web_overlay.lock().unwrap().is_none());
+        // 启用且无令牌：生成并持久化令牌，启动服务
+        settings.overlay.web_overlay_enabled = true; settings.overlay.web_overlay_port = 0;
+        sync_server_with_backend(app.handle(), &st, &settings, |_| backend.clone()).unwrap();
+        let handle = st.web_overlay.lock().unwrap().as_ref().map(|h| (h.port, h.token.clone())).unwrap();
+        assert_eq!(handle.1.len(), 24);
+        assert!(handle.0 > 0);
+        let persisted = st.settings.read().unwrap().overlay.web_overlay_token.clone();
+        assert_eq!(persisted, handle.1);
+        // 相同端口与令牌：保持
+        settings.overlay.web_overlay_port = handle.0; settings.overlay.web_overlay_token = handle.1.clone();
+        sync_server_with_backend(app.handle(), &st, &settings, |_| backend.clone()).unwrap();
+        assert_eq!(st.web_overlay.lock().unwrap().as_ref().unwrap().port, handle.0);
+        // 端口变化：重启
+        settings.overlay.web_overlay_port = 0;
+        sync_server_with_backend(app.handle(), &st, &settings, |_| backend.clone()).unwrap();
+        let new_port = st.web_overlay.lock().unwrap().as_ref().unwrap().port;
+        assert!(new_port > 0);
+        // 关闭：停止服务
+        settings.overlay.web_overlay_enabled = false;
+        sync_server_with_backend(app.handle(), &st, &settings, |_| backend.clone()).unwrap();
+        assert!(st.web_overlay.lock().unwrap().is_none());
+        // 端口被占用
+        let blocker = StdTcpListener::bind("0.0.0.0:0").unwrap();
+        let busy_port = blocker.local_addr().unwrap().port();
+        settings.overlay.web_overlay_enabled = true; settings.overlay.web_overlay_port = busy_port;
+        let err = sync_server_with_backend(app.handle(), &st, &settings, |_| backend.clone()).unwrap_err();
+        assert_eq!(err.code(), "overlay.port_in_use");
+        // 直接停止一个运行中的句柄
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        *st.web_overlay.lock().unwrap() = Some(WebOverlayHandle { port: 12345, token: "t".into(), shutdown: Some(tx) });
+        stop_locked(&st);
+        assert!(st.web_overlay.lock().unwrap().is_none());
+        // AppBackend 各方法
+        let app_backend = AppBackend { app: app.handle().clone() };
+        assert_eq!(app_backend.pipeline_state(), PipelineState::idle());
+        let _ = app_backend.settings();
+        let mut rx = app_backend.subscribe();
+        st.web_events.send("hello".into()).unwrap();
+        assert_eq!(rx.recv().await.unwrap(), "hello");
+        assert_eq!(app_backend.pause().await.unwrap().phase, PipelinePhase::Idle);
+        assert_eq!(app_backend.resume().await.unwrap().phase, PipelinePhase::Idle);
+        assert_eq!(app_backend.stop().await.unwrap().phase, PipelinePhase::Idle);
+        let _ = app_backend.start().await;
+        // info 命令输出
+        let info = info(&st);
+        assert!(info.url.contains("/overlay?token="));
+        // spawn_detached 在无 tokio 上下文时走 tauri 运行时
+        std::thread::spawn(|| { spawn_detached(async {}); }).join().unwrap();
+        // 客户端主动关闭与发送消息触发 socket 分支
+        let backend = TestBackend::new();
+        let (port, shutdown) = start_test_server(backend.clone(), "tok");
+        let mut stream = send_ws_upgrade(port, "/ws?token=tok").await;
+        assert!(read_http_headers(&mut stream).await.starts_with("HTTP/1.1 101"));
+        let _ = read_json(&mut stream).await;
+        // 客户端发送掩码文本帧（"hi"）触发 Some(Ok(_)) 分支
+        stream.write_all(&[0x81, 0x82, 0, 0, 0, 0, b'h', b'i']).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        // 发送大量事件触发广播 Lagged 分支后继续转发
+        for i in 0..64 { let _ = backend.events.send(json!({ "type": "audio-level", "payload": { "rms": i as f64 / 100.0 } }).to_string()); }
+        let mut saw = false;
+        for _ in 0..40 { let msg = read_json(&mut stream).await; if msg["type"] == "audio-level" { saw = true; break; } }
+        assert!(saw);
         let _ = shutdown.send(());
     }
 }

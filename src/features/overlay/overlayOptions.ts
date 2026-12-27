@@ -1,4 +1,4 @@
-import type { OverlayLayout, OverlaySettings, OverlaySnap, OverlayStylePreset, OverlayWindowMode } from "@/types";
+import type { OverlayLayout, OverlaySnap, OverlayStylePreset, OverlayWindowMode } from "@/types";
 
 export interface OverlayOption<T extends string> { value: T; label: string }
 export const OVERLAY_FONT_OPTIONS: ReadonlyArray<OverlayOption<string>> = [
@@ -19,8 +19,3 @@ export const OVERLAY_SNAP_OPTIONS: ReadonlyArray<OverlayOption<OverlaySnap>> = [
 ];
 /** 当前样式预设是否锁定颜色与透明度（与后端预设解析保持一致）。 */
 export function isOverlayStyleLocked(stylePreset: OverlayStylePreset): boolean { return stylePreset !== "classic" && stylePreset !== "custom"; }
-/** 与 Rust `OverlaySettings::default()` 的外观字段保持一致。 */
-export const OVERLAY_APPEARANCE_DEFAULTS: Partial<OverlaySettings> = {
-  opacity: 0.86, fontSize: 22, showOriginal: true, maxLines: 3, width: 760, height: 260, showTranslation: true, autoFont: false, fontFamily: "", stylePreset: "classic", highlightTerms: false,
-  speakerLabels: true, directionLabels: false, layout: "stacked", lineHeight: 1.35, textShadow: 50, textStroke: 0, backdropBlur: 0, highlightCurrent: true, autoDirection: true, contrast: "normal", backgroundColor: "", textColor: "",
-};

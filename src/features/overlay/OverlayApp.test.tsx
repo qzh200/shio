@@ -24,7 +24,7 @@ vi.mock("@/lib/api/events", () => bus.api);
 const RUNNING_STATE = { running: true, sessionId: 1, phase: "listening" as const, error: null };
 function setupInvoke(current: Settings, overrides: Record<string, unknown> = {}) {
   invokeMock.mockImplementation(handleInvoke({
-    get_settings: current, pipeline_state: IDLE_PIPELINE_STATE, start_session: RUNNING_STATE, stop_session: IDLE_PIPELINE_STATE, hide_overlay: undefined, show_main_window: undefined, get_overlay_pin: null,
+    get_settings: current, pipeline_state: IDLE_PIPELINE_STATE, start_session: RUNNING_STATE, stop_session: IDLE_PIPELINE_STATE, hide_overlay: undefined, show_main_window: undefined, open_overlay_settings: undefined, get_overlay_pin: null,
     toggle_overlay_show_original: { ...current, overlay: { ...current.overlay, showOriginal: !current.overlay.showOriginal } },
     toggle_overlay_show_translation: { ...current, overlay: { ...current.overlay, showTranslation: !current.overlay.showTranslation } },
     patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(current, args?.patch),
@@ -81,18 +81,36 @@ describe("OverlayApp", () => {
     await emit(["settings-changed", overlay({ stylePreset: "minimal", opacity: 1 })]);
     await waitFor(() => expect(screen.getByTestId("overlay-card")).toHaveStyle({ background: "transparent", opacity: "1" }));
   });
-  it("applies line height, shadow, stroke, blur and side-by-side layout from settings", async () => {
-    await ready(overlay({ layout: "side-by-side", lineHeight: 1.8, textShadow: 80, textStroke: 40, backdropBlur: 12, stylePreset: "custom", backgroundColor: "#101010" }));
+  it("applies fixed line height, shadow, stroke and side-by-side layout from settings", async () => {
+    await ready(overlay({ layout: "side-by-side", textShadow: 80, textStroke: 40, stylePreset: "custom", backgroundColor: "#101010", textColor: "#ffcc00" }));
     await emit(["subtitle", { ...SEGMENT, translatedExtra: ["bonjour"] }]);
     expect(await screen.findByTestId("overlay-line-7")).toHaveClass("grid", "grid-cols-2"); expect(screen.getByTestId("overlay-extra")).toHaveTextContent("bonjour");
     const translated = screen.getByText("你好");
-    expect(translated).toHaveStyle({ lineHeight: "1.8" }); expect(translated.style.textShadow).toContain("rgba(0, 0, 0,");
-    expect(translated.style.webkitTextStroke).toContain("px"); expect(screen.getByTestId("overlay-card").style.backdropFilter).toBe("blur(12px)");
+    expect(translated).toHaveStyle({ lineHeight: "1.35", color: "#ffcc00" }); expect(translated.style.textShadow).toContain("rgba(0, 0, 0,");
+    expect(translated.style.webkitTextStroke).toContain("px"); expect(screen.getByTestId("overlay-card").style.backdropFilter).toBeUndefined();
+  });
+  it("applies the configured font color on top of preset styles", async () => {
+    await ready(overlay({ stylePreset: "cinema", textColor: "#ffcc00" })); await emit(["subtitle", SEGMENT]);
+    expect(await screen.findByText("你好")).toHaveStyle({ color: "#ffcc00" });
+  });
+  it("keeps text shadow and stroke visible on light cards", async () => {
+    await ready(overlay({ textShadow: 80, textStroke: 40 })); await emit(["subtitle", SEGMENT]);
+    const translated = await screen.findByText("你好");
+    expect(translated.style.textShadow).toContain("rgba(0, 0, 0,"); expect(translated.style.webkitTextStroke).toContain("rgba(0, 0, 0,");
   });
   it("renders partial translated text from interim subtitles", async () => {
     await ready(); await emit(["subtitle-interim", { sessionId: 1, interimId: 3, tsMs: 0, original: "hel", detectedLang: "en", durationMs: 0, translated: "你", targetLang: "zh-CN" }]);
     const interim = await screen.findByTestId("overlay-interim");
     expect(interim).toHaveTextContent("你"); expect(interim).not.toHaveTextContent("翻译中…"); expect(interim).toHaveTextContent("hel");
+  });
+  it("clears the interim subtitle by session even when the final text differs", async () => {
+    await ready();
+    await emit(["subtitle-interim", { sessionId: 1, interimId: 3, tsMs: 0, original: "hel", detectedLang: "en", durationMs: 0 }]);
+    expect(await screen.findByTestId("overlay-interim")).toHaveTextContent("hel");
+    await emit(["subtitle", { ...SEGMENT, sessionId: 2, id: 8, original: "other", translated: "其他", translatedSecondary: null }]);
+    expect(screen.getByTestId("overlay-interim")).toBeInTheDocument();
+    await emit(["subtitle", { ...SEGMENT, id: 9, original: "hello world", translated: "你好世界", translatedSecondary: null }]);
+    await waitFor(() => expect(screen.queryByTestId("overlay-interim")).not.toBeInTheDocument());
   });
   it("uses RTL direction for RTL target languages when autoDirection is enabled", async () => {
     await ready(); await emit(["subtitle", { ...SEGMENT, id: 21, original: "hello", translated: "مرحبا", targetLang: "ar-SA", translatedSecondary: null }]);
@@ -132,17 +150,11 @@ describe("OverlayApp", () => {
     await user.click(screen.getByRole("button", { name: "继续" })); await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("resume_session"));
     expect(await screen.findByRole("button", { name: "暂停" })).toBeInTheDocument();
   });
-  it("opens the minimal quick settings panel, guards right-click, and closes with Escape restoring focus", async () => {
-    const user = userEvent.setup(); await ready(); const trigger = screen.getByRole("button", { name: "悬浮窗设置" });
-    await user.click(trigger); const panel = await screen.findByTestId("overlay-settings-panel");
-    expect(panel).toHaveAttribute("data-overlay-panel");
-    for (const name of ["显示原文", "显示译文", "锁定位置"]) expect(within(panel).getByRole("switch", { name })).toBeInTheDocument();
-    for (const name of ["字号", "不透明度"]) expect(within(panel).getByRole("spinbutton", { name })).toBeInTheDocument();
-    for (const name of ["恢复默认外观与显示", "打开主窗口"]) expect(within(panel).getByRole("button", { name })).toBeInTheDocument();
-    expect(within(panel).queryByRole("combobox")).not.toBeInTheDocument(); expect(within(panel).queryByText("Web 悬浮窗")).not.toBeInTheDocument();
-    expect(within(panel).queryByText("样式预设")).not.toBeInTheDocument(); expect(panel).toHaveFocus();
-    fireEvent.contextMenu(panel); expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    await user.keyboard("{Escape}"); await waitFor(() => expect(screen.queryByTestId("overlay-settings-panel")).not.toBeInTheDocument()); expect(trigger).toHaveFocus();
+  it("opens overlay settings in the main window from the gear button", async () => {
+    const user = userEvent.setup(); await ready();
+    await user.click(screen.getByRole("button", { name: "悬浮窗设置" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("open_overlay_settings"));
+    expect(screen.queryByTestId("overlay-settings-panel")).not.toBeInTheDocument();
   });
   it("limits the context menu to overlay-specific quick actions", async () => {
     const user = userEvent.setup(); await ready(); fireEvent.contextMenu(screen.getByTestId("overlay-frame"));

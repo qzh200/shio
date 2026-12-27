@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OverlayStylePreset } from "@/types";
 import { makeSettings } from "@/test/fixtures";
-import { backdropBlurFilter, isRtlLang, resolveOverlayStyle, resolveOverlayTextEffects, textDirection } from "./overlayStyle";
+import { isRtlLang, resolveOverlayStyle, resolveOverlayTextEffects, textDirection } from "./overlayStyle";
 
 const base = makeSettings().overlay;
 const style = (overrides: Partial<typeof base>, theme: "light" | "dark" = "light") => resolveOverlayStyle({ ...base, ...overrides }, theme);
@@ -31,6 +31,14 @@ describe("resolveOverlayStyle", () => {
     const clamped = style({ stylePreset: "custom", backgroundColor: "", textColor: "", opacity: Number.NaN, contrast: "high" });
     expect(clamped.background).toBeNull(); expect(clamped.opacity).toBe(0.86); expect(clamped.darkSurface).toBe(true);
   });
+  it("lets a configured font color override every preset's default text color", () => {
+    expect(style({ stylePreset: "classic", textColor: "#ffcc00" }).textColor).toBe("#ffcc00");
+    expect(style({ stylePreset: "cinema", textColor: "#ffcc00" }).textColor).toBe("#ffcc00");
+    expect(style({ stylePreset: "high-contrast", textColor: "#ffcc00" }).textColor).toBe("#ffcc00");
+    const minimal = style({ stylePreset: "minimal", textColor: " #00ff00 " });
+    expect(minimal.textColor).toBe("#00ff00"); expect(minimal.mutedTextColor).toBeNull();
+    expect(style({ stylePreset: "classic", textColor: "   " }).textColor).toBeNull();
+  });
   it("handles every preset without throwing", () => {
     for (const preset of ["classic", "cinema", "minimal", "high-contrast", "custom"] as OverlayStylePreset[]) {
       const s = style({ stylePreset: preset }, "dark"); expect(s.opacity).toBeGreaterThanOrEqual(0); expect(s.opacity).toBeLessThanOrEqual(1);
@@ -46,16 +54,15 @@ describe("overlay direction and typography helpers", () => {
   it("only sets direction when autoDirection is enabled", () => {
     expect(textDirection("ar-SA", true)).toBe("rtl"); expect(textDirection("zh-CN", true)).toBe("ltr"); expect(textDirection("ar-SA", false)).toBeUndefined(); expect(textDirection(null, true)).toBe("ltr");
   });
-  it("derives line height, shadow and stroke from settings and clamps invalid values", () => {
-    const dark = resolveOverlayTextEffects({ ...base, lineHeight: 1.8, textShadow: 80, textStroke: 40 }, true);
-    expect(dark.lineHeight).toBe(1.8); expect(dark.textShadow).toContain("rgba(0, 0, 0,"); expect(dark.textStroke).toBe("1.00px rgba(0, 0, 0, 0.85)");
-    const light = resolveOverlayTextEffects({ ...base, lineHeight: 9, textShadow: 0, textStroke: 0 }, false);
-    expect(light.lineHeight).toBe(2.5); expect(light.textShadow).toBe("none"); expect(light.textStroke).toBeNull();
-    const invalid = resolveOverlayTextEffects({ ...base, lineHeight: Number.NaN, textShadow: 200, textStroke: 100 }, false);
-    expect(invalid.lineHeight).toBe(1.35); expect(invalid.textShadow).toContain("rgba(255, 255, 255,"); expect(invalid.textStroke).toBe("2.50px rgba(255, 255, 255, 0.85)");
-  });
-  it("disables backdrop blur for transparent surfaces and clamps to 40px", () => {
-    expect(backdropBlurFilter({ ...base, backdropBlur: 16 }, false)).toBe("blur(16px)"); expect(backdropBlurFilter({ ...base, backdropBlur: 16 }, true)).toBeUndefined();
-    expect(backdropBlurFilter({ ...base, backdropBlur: 0 }, false)).toBeUndefined(); expect(backdropBlurFilter({ ...base, backdropBlur: 99 }, false)).toBe("blur(40px)");
+  it("derives shadow and stroke from settings and clamps invalid values", () => {
+    const dark = resolveOverlayTextEffects({ ...base, textShadow: 80, textStroke: 40 }, true);
+    expect(dark.textShadow).toContain("rgba(0, 0, 0,"); expect(dark.textStroke).toBe("1.00px rgba(0, 0, 0, 0.85)");
+    const light = resolveOverlayTextEffects({ ...base, textShadow: 0, textStroke: 0 }, false);
+    expect(light.textShadow).toBe("none"); expect(light.textStroke).toBeNull();
+    // 浅色卡片（深色文字）上的阴影与描边必须同样是深色才可见
+    const lightVisible = resolveOverlayTextEffects({ ...base, textShadow: 100, textStroke: 40 }, false);
+    expect(lightVisible.textShadow).toContain("rgba(0, 0, 0,"); expect(lightVisible.textStroke).toBe("1.00px rgba(0, 0, 0, 0.85)");
+    const invalid = resolveOverlayTextEffects({ ...base, textShadow: 200, textStroke: 100 }, false);
+    expect(invalid.textShadow).toContain("rgba(0, 0, 0,"); expect(invalid.textStroke).toBe("2.50px rgba(0, 0, 0, 0.85)");
   });
 });

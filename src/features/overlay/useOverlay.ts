@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { onAudioLevel, onOverlayPin, onPipelineState, onSettingsChanged, onSubtitle, onSubtitleInterim, type UnlistenFn } from "@/lib/api/events";
 import { toErrorMessage } from "@/lib/api/errors";
-import { cycleTargetLanguage as cycleTargetLanguageApi, getOverlayPin, hideOverlay, resetOverlayPosition, setOverlayPin, showMainWindow, toggleOverlayShowOriginal, toggleOverlayShowTranslation } from "@/lib/api/overlay";
+import { cycleTargetLanguage as cycleTargetLanguageApi, getOverlayPin, hideOverlay, openOverlaySettings as openOverlaySettingsApi, resetOverlayPosition, setOverlayPin, showMainWindow, toggleOverlayShowOriginal, toggleOverlayShowTranslation } from "@/lib/api/overlay";
 import { getPipelineState, pauseSession as pauseSessionApi, resumeSession as resumeSessionApi, startSession, stopSession } from "@/lib/api/session";
 import { getSettings, patchSettings } from "@/lib/api/settings";
 import type { InterimSubtitle, OverlaySettings, PipelineState, Settings, SubtitleSegment } from "@/types";
@@ -25,7 +25,7 @@ export function useOverlay() {
     const register = (subscription: Promise<UnlistenFn>) => void subscription.then((unlisten) => (disposed ? unlisten() : unlisteners.push(unlisten))).catch((err: unknown) => console.error("订阅悬浮窗事件失败", err));
     register(onSubtitle((segment) => {
       setLines((prev) => [...prev, segment].slice(-MAX_LINES));
-      setInterim((prev) => (prev && prev.sessionId === segment.sessionId && prev.original === segment.original ? null : prev));
+      setInterim((prev) => (prev && prev.sessionId === segment.sessionId ? null : prev));
     }));
     register(onSubtitleInterim(setInterim));
     register(onOverlayPin((payload) => setPinned(payload.segment)));
@@ -53,7 +53,7 @@ export function useOverlay() {
     const queued = (fn: () => Promise<Settings>) => () => { patchQueueRef.current = patchQueueRef.current.then(() => run(async () => updateSettings(await fn()))); };
     return {
       start: session(startSession), stop: session(stopSession), pause: session(pauseSessionApi), resume: session(resumeSessionApi),
-      hide: () => run(hideOverlay), openMain: () => run(showMainWindow),
+      hide: () => run(hideOverlay), openMain: () => run(showMainWindow), openOverlaySettings: () => run(openOverlaySettingsApi),
       cycleTargetLanguage: settingsAction(cycleTargetLanguageApi), resetPosition: settingsAction(resetOverlayPosition),
       toggleShowOriginal: queued(toggleOverlayShowOriginal), toggleShowTranslation: queued(toggleOverlayShowTranslation),
       patchOverlay: (patch: Partial<OverlaySettings>) => { patchQueueRef.current = patchQueueRef.current.then(() => run(async () => updateSettings(await patchSettings({ overlay: patch })))); },
