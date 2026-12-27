@@ -38,6 +38,7 @@ pnpm tauri signer generate -w ~/.tauri/shio.key
 ## 5. 平台与安装包
 
 - 当前 CI 仅构建 Windows x64 NSIS 安装包（`--bundles nsis`），语言为简体中文 / English，按当前用户安装。
+- **平台支持范围**：当前版本仅 Windows 完整支持音频采集（WASAPI 回环 / 麦克风 / 进程回环）与前台应用自动切换预设；Linux 为尽力实现且不支持按应用采集，macOS 仅有平台骨架。安装包描述、README 与界面（使用引导 / 音频设置）均标注该限制，不提供 Linux / macOS 正式安装包。
 - 发布前确认 `src-tauri/icons/` 为最新图标（`pnpm tauri icon src/assets/app-icon.svg` 后删除 `android`、`ios` 目录）。
 - 打包时若 `shio.exe` 仍在运行会锁定输出，请先退出应用。
 - 构建依赖 `pnpm fetch:sherpa`（sherpa-onnx win-x64 静态 MD 运行库）与 cmake（whisper-rs / aws-lc-rs）。
