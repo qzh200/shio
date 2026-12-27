@@ -225,7 +225,7 @@ pub(crate) async fn execute_translation(translator: &Arc<dyn TranslateProvider>,
         }
     };
     let primary = lookup(&plan.primary);
-    let secondary = plan.secondary.as_deref().map(&lookup);
+    let secondary = plan.secondary.as_deref().map(lookup);
     let translate_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
     TranslationOutcome { primary, secondary, translate_ms }
 }
