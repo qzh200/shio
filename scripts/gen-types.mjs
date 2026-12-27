@@ -27,9 +27,12 @@ if (!existsSync(join(outDir, "index.ts"))) {
 }
 console.log(`已生成 ${names.length} 个 TypeScript 类型到 src/types/generated/`);
 if (process.argv.includes("--check")) {
-  const status = execFileSync("git", ["status", "--porcelain", "--", "src/types/generated"], { cwd: root, encoding: "utf8" }).trim();
-  if (status.length > 0) {
-    console.error("生成类型与 Rust 定义不一致，请运行 `pnpm types:gen` 并提交 src/types/generated：\n" + status);
+  // 用内容 diff 而非 git status：Windows 上 core.autocrlf 会让未改内容的文件也显示为已修改。
+  const diff = execFileSync("git", ["diff", "HEAD", "--name-only", "--", "src/types/generated"], { cwd: root, encoding: "utf8" }).trim();
+  const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "--", "src/types/generated"], { cwd: root, encoding: "utf8" }).trim();
+  const changed = [diff, untracked].filter(Boolean).join("\n");
+  if (changed.length > 0) {
+    console.error("生成类型与 Rust 定义不一致，请运行 `pnpm types:gen` 并提交 src/types/generated：\n" + changed);
     process.exit(1);
   }
   console.log("生成类型与仓库内容一致。");
