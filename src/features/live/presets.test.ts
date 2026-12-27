@@ -36,6 +36,12 @@ describe("activePresetId", () => {
       targetLanguage: "en",
       overlayStyle: "cinema",
       builtin: false,
+      glossaryProfileId: "",
+      fallbackProviders: [],
+      diarizationEnabled: false,
+      llmDomainPreset: "general",
+      showOverlay: true,
+      snapPosition: "none",
     };
     const settings = makeSettings({
       general: { ...base.general, presets: [custom] },

@@ -1,19 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { toast } from "sonner";
-import { ChevronRight, ClipboardPaste, Copy, Download, Keyboard, LoaderCircle, PanelLeftClose, PanelLeftOpen, RotateCcw, Scissors, Search, Settings as SettingsIcon, TextSelect } from "lucide-react";
-import { checkUpdate, installUpdate, UPDATE_INFO_QUERY_KEY } from "@/lib/api/app";
+import { ChevronRight, ClipboardPaste, Copy, Download, Keyboard, LoaderCircle, PanelLeftClose, PanelLeftOpen, RotateCcw, Scissors, Search, Settings as SettingsIcon, ShieldCheck, TextSelect } from "lucide-react";
+import { checkUpdate, installUpdate, runtimeStats, UPDATE_INFO_QUERY_KEY } from "@/lib/api/app";
 import { toErrorMessage } from "@/lib/api/errors";
 import { appInfo } from "@/lib/api/session";
-import { onNavigate, type UnlistenFn } from "@/lib/api/events";
+import { onNavigate, onPresetAutoSwitched, type UnlistenFn } from "@/lib/api/events";
 import { getSettings } from "@/lib/api/settings";
 import { DEFAULT_SETTINGS_SECTION, isPageKey, isSettingsSectionId, PAGES, routeTitle, SETTINGS_GROUPS, SETTINGS_SECTION_LABELS, SHORTCUT_PAGES, type PageKey, type Route, type SettingsSectionId } from "@/lib/navigation";
 import { formatAccelerator, GLOBAL_SHORTCUT_ACTIONS, WINDOW_SHORTCUTS } from "@/lib/shortcuts";
 import { PAGE_ICONS, SETTINGS_SECTION_ICONS } from "@/lib/icons";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type { Settings, UpdateInfo } from "@/types";
+import type { RuntimeStatsSnapshot, Settings, UpdateInfo } from "@/types";
 import { HistoryPage } from "@/features/history/HistoryPage";
 import { LivePage } from "@/features/live/LivePage";
 import { PipelineProvider, usePipeline } from "@/features/live/usePipeline";
@@ -89,7 +89,7 @@ function readLayoutSize(key: string, fallback: number, min: number, max: number)
 }
 const REVEAL = "pointer-events-none opacity-0 outline-none transition-[opacity,background-color,color] duration-150 hover:bg-[var(--surface-2)] hover:text-ink focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/70 motion-reduce:transition-none";
 /** 左侧导航栏：品牌、主导航（设置分区可展开）与页脚状态；可收起为图标栏。 */
-function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version, update, updating, onInstallUpdate, width, resizing, onWidthChange, onBeginResize, onResetWidth, className }: { route: Route; onNavigate: (page: PageKey, section?: SettingsSectionId) => void; collapsed: boolean; onToggleCollapsed: () => void; version?: string; update: UpdateInfo | null; updating: boolean; onInstallUpdate?: () => void; width: number; resizing: boolean; onWidthChange: (width: number) => void; onBeginResize: (event: ReactPointerEvent<HTMLElement>) => void; onResetWidth: () => void; className?: string }) {
+function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version, update, updating, onInstallUpdate, width, resizing, onWidthChange, onBeginResize, onResetWidth, privacyMode, providerHealth, className }: { route: Route; onNavigate: (page: PageKey, section?: SettingsSectionId) => void; collapsed: boolean; onToggleCollapsed: () => void; version?: string; update: UpdateInfo | null; updating: boolean; onInstallUpdate?: () => void; width: number; resizing: boolean; onWidthChange: (width: number) => void; onBeginResize: (event: ReactPointerEvent<HTMLElement>) => void; onResetWidth: () => void; privacyMode: boolean; providerHealth?: { fallbacks: number; failures: number }; className?: string }) {
   const { t } = useI18n();
   const { state } = usePipeline();
   const [settingsExpanded, setSettingsExpanded] = useState(() => { try { return localStorage.getItem(SETTINGS_EXPANDED_STORAGE_KEY) === "1"; } catch { return false; } });
@@ -181,6 +181,7 @@ function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version,
             <span data-testid="rail-live-indicator" aria-hidden="true" className={cn("h-1.5 w-1.5 rounded-full", status.dot, status.pulse && "motion-safe:animate-pulse")} />
             <span className="sr-only">{status.label}</span>
           </span>
+          {privacyMode ? <span role="status" data-testid="privacy-badge" title={t("隐私模式：不保存历史")} className="flex h-6 w-6 items-center justify-center text-warning"><ShieldCheck className="h-4 w-4" aria-hidden="true" /><span className="sr-only">{t("隐私模式：不保存历史")}</span></span> : null}
           {update ? <button type="button" onClick={onInstallUpdate} disabled={updating} aria-label={updateTitle} title={updateTitle} className="flex h-7 w-7 items-center justify-center rounded-md text-primary outline-none transition-colors duration-150 hover:bg-[var(--surface-2)] focus-visible:ring-2 focus-visible:ring-ring/70 disabled:opacity-70">{updateIcon("h-4 w-4")}</button> : <span className="font-mono text-[10px] leading-4 tabular-nums text-ink-faint" title={brandTitle}>{versionLabel}</span>}
         </div>
       ) : (
@@ -189,6 +190,8 @@ function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version,
             <span data-testid="rail-live-indicator" aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full", status.dot, status.pulse && "motion-safe:animate-pulse")} />
             <span className="truncate">{status.label}</span>
           </div>
+          {privacyMode ? <div role="status" data-testid="privacy-badge" title={t("隐私模式：不保存历史")} className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-warning/25 bg-warning/[0.08] px-2 py-1 text-[11px] font-medium leading-4 text-warning-text"><ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span className="truncate">{t("隐私模式：不保存历史")}</span></div> : null}
+          {providerHealth && (providerHealth.fallbacks > 0 || providerHealth.failures > 0) ? <div role="status" data-testid="provider-health" title={t("回退 {fallbacks} 次 · 服务商失败 {failures} 次", { fallbacks: providerHealth.fallbacks, failures: providerHealth.failures })} className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-[var(--surface-2)] px-2 py-1 text-[11px] leading-4 text-ink-muted"><span className="truncate">{t("回退 {fallbacks} 次 · 服务商失败 {failures} 次", { fallbacks: providerHealth.fallbacks, failures: providerHealth.failures })}</span></div> : null}
           {update ? (
             <button type="button" onClick={onInstallUpdate} disabled={updating} title={updateTitle} className="flex w-full items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-center text-[11.5px] font-medium leading-4 text-primary-text outline-none transition-colors duration-150 hover:bg-[var(--surface-2)] focus-visible:ring-2 focus-visible:ring-ring/70 disabled:opacity-70">{updateIcon("h-3.5 w-3.5 shrink-0")}<span className="truncate">{updating ? t("更新中…") : t("点击更新")}</span><span className="shrink-0 font-mono text-[10px] tabular-nums text-ink-faint">v{update.version}</span></button>
           ) : (
@@ -205,6 +208,7 @@ function SidebarRail({ route, onNavigate, collapsed, onToggleCollapsed, version,
 /** 主窗口外壳：侧栏多级导航、顶栏标题、页面切换动画、更新徽标与命令面板。 */
 export function AppShell() {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
   const [route, setRoute] = useState<Route>({ page: "live" });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => { try { return localStorage.getItem(COLLAPSED_STORAGE_KEY) === "1"; } catch { return false; } });
   const toggleSidebar = useCallback(() => {
@@ -261,6 +265,8 @@ export function AppShell() {
   const { data: info } = useQuery({ queryKey: ["app-info"], queryFn: appInfo, staleTime: Infinity });
   const { data: settings } = useQuery({ queryKey: SETTINGS_QUERY_KEY, queryFn: getSettings, staleTime: 10_000 });
   const { data: availableUpdate } = useQuery({ queryKey: UPDATE_INFO_QUERY_KEY, queryFn: checkUpdate, staleTime: 30 * 60_000, refetchOnWindowFocus: false });
+  const { data: runtime } = useQuery<RuntimeStatsSnapshot>({ queryKey: ["runtime-stats"], queryFn: runtimeStats, staleTime: 10_000 });
+  const providerHealth = runtime && (runtime.fallbacks > 0 || runtime.providerFailures > 0) ? { fallbacks: runtime.fallbacks, failures: runtime.providerFailures } : undefined;
   const navigate = useCallback((nextPage: PageKey, section?: string) => {
     if (nextPage !== "settings") return setRoute({ page: nextPage });
     const target = section && isSettingsSectionId(section) ? section : lastSettingsSection.current;
@@ -319,6 +325,16 @@ export function AppShell() {
     return () => { disposed = true; unlisten?.(); };
   }, [navigate]);
   useEffect(() => {
+    let disposed = false;
+    let unlisten: UnlistenFn | undefined;
+    onPresetAutoSwitched((payload) => {
+      const presets = queryClient.getQueryData<Settings>(SETTINGS_QUERY_KEY)?.general.presets ?? [];
+      const name = presets.find((preset) => preset.id === payload.presetId)?.name ?? payload.presetId;
+      toast.message(t("已根据前台应用自动切换预设「{name}」", { name }), { description: payload.processName });
+    }).then((fn) => (disposed ? fn() : (unlisten = fn))).catch((error: unknown) => console.error("订阅 preset-auto-switched 事件失败", error));
+    return () => { disposed = true; unlisten?.(); };
+  }, [queryClient, t]);
+  useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing) return;
       if (event.key === "?" && !event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -352,7 +368,7 @@ export function AppShell() {
   return (
     <PipelineProvider>
       <div className="flex h-full w-full overflow-hidden text-ink">
-        <SidebarRail route={route} onNavigate={navigate} collapsed={sidebarCollapsed} onToggleCollapsed={toggleSidebar} version={info?.version} update={availableUpdate ?? null} updating={updating} onInstallUpdate={() => void handleInstallUpdate()} width={sidebarWidth} resizing={resizing === "sidebar"} onWidthChange={setSidebarWidth} onBeginResize={beginSidebarResize} onResetWidth={resetSidebarWidth} />
+        <SidebarRail route={route} onNavigate={navigate} collapsed={sidebarCollapsed} onToggleCollapsed={toggleSidebar} version={info?.version} update={availableUpdate ?? null} updating={updating} onInstallUpdate={() => void handleInstallUpdate()} width={sidebarWidth} resizing={resizing === "sidebar"} onWidthChange={setSidebarWidth} onBeginResize={beginSidebarResize} onResetWidth={resetSidebarWidth} privacyMode={settings?.history.enabled === false} providerHealth={providerHealth} />
         <div className="flex min-w-0 flex-1 flex-col">
           <TopBar title={t(routeTitle(route))} onOpenPalette={() => setPaletteOpen(true)} height={topBarHeight} resizing={resizing === "topbar"} onHeightChange={setTopBarHeight} onBeginResize={beginTopBarResize} onResetHeight={resetTopBarHeight} />
           <main className="relative min-h-0 flex-1 overflow-hidden">

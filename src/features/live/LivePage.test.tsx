@@ -35,6 +35,11 @@ const SEGMENT: SubtitleSegment = {
   speaker: null,
   durationMs: 900,
   latencyMs: 200,
+  translatedExtra: [],
+  edited: false,
+  translationSkipped: false,
+  asrMs: 0,
+  translateMs: 0,
 };
 
 function setupInvoke(overrides: Record<string, unknown> = {}) {
@@ -46,7 +51,11 @@ function setupInvoke(overrides: Record<string, unknown> = {}) {
       list_audio_devices: [],
       list_audio_processes: [],
       engine_readiness: READY,
-      runtime_stats: { droppedSegments: 0, retryAttempts: 0, cacheHits: 0, cacheMisses: 0, cacheEntries: 0, reconnects: 0, micMuted: false },
+      runtime_stats: { droppedSegments: 0, retryAttempts: 0, cacheHits: 0, cacheMisses: 0, cacheEntries: 0, reconnects: 0, micMuted: false, fallbacks: 0, providerFailures: 0, lastProvider: null },
+      provider_status: { asr: "whisper_local", translation: "google", lastProvider: null, fallbacks: 0, failures: 0 },
+      import_media_file: null,
+      cancel_media_import: false,
+      add_bookmark: { id: 1, sessionId: 1, tsMs: 1_700_000_000_000, label: "hello", createdAt: "2026-12-26T10:00:00+08:00" },
       start_session: RUNNING_STATE,
       stop_session: IDLE_PIPELINE_STATE,
       notify_user: undefined,
@@ -176,5 +185,60 @@ describe("LivePage", () => {
     await user.click(screen.getByRole("button", { name: "结束该会话" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("end_open_session"));
     await waitFor(() => expect(screen.queryByTestId("open-session-banner")).not.toBeInTheDocument());
+  });
+
+  it("shows transcription-only, privacy and provider health badges plus partial translation", async () => {
+    const base = makeSettings();
+    setupInvoke({
+      get_settings: makeSettings({
+        translation: { ...base.translation, enabled: false },
+        history: { ...base.history, enabled: false },
+      }),
+      provider_status: { asr: "whisper_local", translation: "off", lastProvider: "google", fallbacks: 2, failures: 3 },
+    });
+    renderWithProviders(<LivePage />, { pipeline: true });
+    await screen.findByText("等待音频");
+    await waitFor(() => expect(screen.getByTestId("transcription-only-badge")).toBeInTheDocument());
+    expect(screen.getByTestId("privacy-mode-badge")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("provider-health-badge")).toHaveTextContent("服务商降级 2 次"));
+
+    await act(async () => {
+      bus.emit("pipeline-state", RUNNING_STATE);
+      bus.emit("subtitle-interim", { sessionId: 1, interimId: 3, tsMs: Date.now(), original: "hello", detectedLang: "en", durationMs: 300, translated: "你好（推测）", targetLang: "zh-CN" });
+    });
+    expect(await screen.findByTestId("interim-translation-3")).toHaveTextContent("你好（推测）");
+    expect(screen.queryByText("翻译中…")).not.toBeInTheDocument();
+  });
+
+  it("imports offline media, shows progress and cancels running tasks", async () => {
+    const user = userEvent.setup();
+    setupInvoke({ import_media_file: { taskId: "task-1", sessionId: 5, fileName: "talk.mp3" }, cancel_media_import: true });
+    renderWithProviders(<LivePage />, { pipeline: true });
+    await screen.findByText("等待音频");
+    const importButton = screen.getByTestId("import-media-button");
+    await waitFor(() => expect(importButton).toBeEnabled());
+    await user.click(importButton);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("import_media_file"));
+    expect(await screen.findByText("talk.mp3")).toBeInTheDocument();
+
+    await act(async () => {
+      bus.emit("media-progress", { taskId: "task-1", stage: "recognize", done: 1, total: 4, finished: false });
+    });
+    expect(await screen.findByText("正在识别 1/4")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("cancel_media_import", { taskId: "task-1" }));
+  });
+
+  it("adds a bookmark for the latest subtitle while running", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LivePage />, { pipeline: true });
+    await screen.findByText("等待音频");
+    await act(async () => {
+      bus.emit("pipeline-state", RUNNING_STATE);
+      bus.emit("subtitle", SEGMENT);
+    });
+    const bookmarkButton = await screen.findByTestId("bookmark-button");
+    await user.click(bookmarkButton);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("add_bookmark", { sessionId: 1, tsMs: SEGMENT.tsMs, label: "hello" }));
   });
 });

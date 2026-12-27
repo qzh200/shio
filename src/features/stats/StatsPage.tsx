@@ -1,13 +1,14 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Activity, BarChart3, Clock, FileText, Gauge, LoaderCircle, RefreshCw, TriangleAlert } from "lucide-react";
-import { runtimeStats } from "@/lib/api/app";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Activity, BarChart3, Clock, Coins, FileDown, FileText, Gauge, LoaderCircle, RefreshCw, RotateCcw, Timer, TriangleAlert } from "lucide-react";
+import { toast } from "sonner";
+import { resetRuntimeStats, runtimeStats } from "@/lib/api/app";
 import { toErrorMessage } from "@/lib/api/errors";
-import { listSessionsPage, sessionDiagnostics, usageStats } from "@/lib/api/history";
+import { exportUsageReport, listSessionsPage, sessionDiagnostics, sessionSegments, usageReport, usageStats } from "@/lib/api/history";
 import { formatDateTime } from "@/lib/format";
 import { formatDuration, useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type { RuntimeStatsSnapshot, SessionDiagnostics, SessionSummary, UsageStats } from "@/types";
+import type { RuntimeStatsSnapshot, SessionDiagnostics, SessionSummary, UsageDay, UsageReport, UsageStats } from "@/types";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,7 +19,12 @@ const RANGE_OPTIONS: ReadonlyArray<{ days: number; label: string }> = [
   { days: 0, label: "全部" },
 ];
 const RECENT_LIMIT = 10;
+const LATENCY_SAMPLE_LIMIT = 200;
 const EMPTY_RECENT: SessionSummary[] = [];
+function formatUsd(cost: number): string {
+  const value = Number.isFinite(cost) ? cost : 0;
+  return `$${value.toFixed(4)}`;
+}
 function StatCard({ label, value, hint }: { label: string; value: string | number; hint?: string }) {
   return (
     <div className="rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_80%,transparent)] px-3.5 py-3">
@@ -45,7 +51,7 @@ function StatsLoading() {
     </div>
   );
 }
-function DiagnosticsMetrics({ diagnostics }: { diagnostics: SessionDiagnostics }) {
+function DiagnosticsMetrics({ diagnostics, asrAvgMs, translateAvgMs }: { diagnostics: SessionDiagnostics; asrAvgMs: number | null; translateAvgMs: number | null }) {
   const { t, locale } = useI18n();
   const rows: ReadonlyArray<[string, string]> = [
     [t("字幕段"), String(diagnostics.segmentCount)],
@@ -54,6 +60,8 @@ function DiagnosticsMetrics({ diagnostics }: { diagnostics: SessionDiagnostics }
     [t("P50 延迟"), `${diagnostics.p50LatencyMs} ms`],
     [t("P95 延迟"), `${diagnostics.p95LatencyMs} ms`],
     [t("最大延迟"), `${diagnostics.maxLatencyMs} ms`],
+    [t("平均识别耗时"), asrAvgMs !== null ? `${asrAvgMs} ms` : "—"],
+    [t("平均翻译耗时"), translateAvgMs !== null ? `${translateAvgMs} ms` : "—"],
     [t("会话时长"), formatDuration(locale, diagnostics.durationMs / 1000)],
     [t("识别语言"), diagnostics.detectedLanguages.length > 0 ? diagnostics.detectedLanguages.join("、") : "—"],
   ];
@@ -70,6 +78,9 @@ function RuntimeStatsGrid({ stats }: { stats: RuntimeStatsSnapshot }) {
   const rows: ReadonlyArray<[string, string]> = [
     [t("丢弃分段"), String(stats.droppedSegments)],
     [t("重试次数"), String(stats.retryAttempts)],
+    [t("回退次数"), String(stats.fallbacks ?? 0)],
+    [t("服务商失败"), String(stats.providerFailures ?? 0)],
+    [t("最近服务商"), stats.lastProvider ?? "—"],
     [t("缓存命中"), String(stats.cacheHits)],
     [t("缓存未命中"), String(stats.cacheMisses)],
     [t("缓存条目"), String(stats.cacheEntries)],
@@ -106,21 +117,140 @@ function DailyChart({ daily }: { daily: UsageStats["daily"] }) {
     </div>
   );
 }
-/** 使用统计：时间范围、汇总指标、每日柱状图、最近会话诊断与运行时指标。 */
+function DailyUsageCostChart({ daily }: { daily: UsageDay[] }) {
+  const { t } = useI18n();
+  if (daily.length === 0) return <div className="panel-inset flex h-40 items-center justify-center text-xs text-ink-muted">{t("暂无每日用量数据")}</div>;
+  const hasCost = daily.some((day) => day.cost > 0);
+  const metric = (day: UsageDay) => (hasCost ? day.cost : day.requests);
+  const max = Math.max(...daily.map(metric), 0);
+  const labelStep = Math.ceil(daily.length / 10);
+  return (
+    <div className="panel-inset h-44 overflow-x-auto px-3 py-3">
+      <div className="flex h-full min-w-full items-stretch gap-1">
+        {daily.map((day, index) => {
+          const percent = max > 0 ? Math.max(3, (metric(day) / max) * 100) : 0;
+          const showLabel = daily.length <= 16 || index === 0 || index === daily.length - 1 || index % labelStep === 0;
+          const title = t("{date}：{requests} 次请求，{chars} 字符，预估费用 {cost}", { date: day.date, requests: day.requests, chars: day.chars, cost: formatUsd(day.cost) });
+          return (
+            <div key={day.date} title={title} className="flex h-full min-w-[10px] flex-1 flex-col items-center gap-1">
+              <div className="flex w-full flex-1 items-end"><div aria-hidden="true" className="w-full rounded-t-sm bg-gradient-to-t from-warning/40 to-warning transition-[height] duration-300" style={{ height: `${percent}%` }} /></div>
+              <span className={cn("whitespace-nowrap font-mono text-[9px] tabular-nums text-ink-faint", !showLabel && "invisible")}>{day.date.slice(5)}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+function UsageCostSection({ report, loading, error, fetching, exporting, onRetry, onExport }: { report: UsageReport | undefined; loading: boolean; error: unknown; fetching: boolean; exporting: "csv" | "json" | null; onRetry: () => void; onExport: (format: "csv" | "json") => void }) {
+  const { t } = useI18n();
+  const empty = report !== undefined && report.totalRequests === 0 && report.providers.length === 0;
+  return (
+    <section className="panel flex flex-col gap-4 p-5">
+      <PanelHeading icon={Coins} title={t("用量与费用")} action={(
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-ink-muted" onClick={onRetry} disabled={fetching} aria-busy={fetching}><RefreshCw className={cn("h-3.5 w-3.5", fetching && "animate-spin")} aria-hidden="true" />{t("刷新")}</Button>
+          <Button variant="outline" size="sm" className="h-7 rounded-lg px-2 text-xs" onClick={() => onExport("csv")} disabled={exporting !== null || !report || empty} aria-busy={exporting === "csv"}>{exporting === "csv" ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <FileDown className="h-3.5 w-3.5" aria-hidden="true" />}{t("导出 CSV")}</Button>
+          <Button variant="outline" size="sm" className="h-7 rounded-lg px-2 text-xs" onClick={() => onExport("json")} disabled={exporting !== null || !report || empty} aria-busy={exporting === "json"}>{exporting === "json" ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <FileDown className="h-3.5 w-3.5" aria-hidden="true" />}{t("导出 JSON")}</Button>
+        </div>
+      )} />
+      {loading ? (
+        <div role="status" className="flex items-center gap-2 text-[13px] text-ink-muted"><LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />{t("正在读取用量报表…")}</div>
+      ) : error && !report ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-[12.5px] text-destructive-text"><TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" /><span>{t("{prefix}：{error}", { prefix: t("读取用量报表失败"), error: toErrorMessage(error) })}</span><Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={onRetry}><RefreshCw aria-hidden="true" />{t("重试")}</Button></div>
+      ) : empty ? (
+        <p className="text-xs text-ink-muted">{t("暂无用量记录")}</p>
+      ) : report ? (
+        <>
+          <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            <StatCard label={t("总请求")} value={report.totalRequests} />
+            <StatCard label={t("失败请求")} value={report.totalFailures} />
+            <StatCard label={t("总字符")} value={report.totalChars} />
+            <StatCard label={t("Tokens 输入/输出")} value={`${report.totalTokensIn} / ${report.totalTokensOut}`} />
+            <StatCard label={t("预估费用")} value={formatUsd(report.estimatedCost)} hint={t("按 LLM 价格配置估算，其他服务商按默认价格")} />
+          </div>
+          <div className="overflow-x-auto">
+            <table aria-label={t("服务商用量明细")} className="w-full min-w-[680px] border-collapse text-left text-[12px]">
+              <thead>
+                <tr className="border-b border-line text-[11px] text-ink-faint">
+                  <th scope="col" className="py-2 pr-3 font-medium">{t("服务商")}</th>
+                  <th scope="col" className="px-3 py-2 text-right font-medium">{t("请求")}</th>
+                  <th scope="col" className="px-3 py-2 text-right font-medium">{t("失败")}</th>
+                  <th scope="col" className="px-3 py-2 text-right font-medium">{t("字符数")}</th>
+                  <th scope="col" className="px-3 py-2 text-right font-medium">{t("Tokens 输入/输出")}</th>
+                  <th scope="col" className="px-3 py-2 text-right font-medium">{t("平均延迟")}</th>
+                  <th scope="col" className="py-2 pl-3 text-right font-medium">{t("预估费用")}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {report.providers.map((provider) => (
+                  <tr key={provider.provider} className="text-ink">
+                    <th scope="row" className="py-2 pr-3 font-mono text-[11.5px] font-medium text-ink">{provider.provider}</th>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">{provider.requests}</td>
+                    <td className={cn("px-3 py-2 text-right font-mono tabular-nums", provider.failures > 0 && "text-destructive-text")}>{provider.failures}</td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">{provider.chars}</td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">{provider.tokensIn} / {provider.tokensOut}</td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">{provider.avgLatencyMs} ms</td>
+                    <td className="py-2 pl-3 text-right font-mono tabular-nums">{formatUsd(provider.estimatedCost)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex flex-col gap-2">
+            <p className="text-[11px] font-medium text-ink-faint">{t("每日用量与费用")}</p>
+            <DailyUsageCostChart daily={report.daily} />
+            <p className="text-[11px] leading-relaxed text-ink-faint">{t("有费用数据时柱高表示每日预估费用，否则表示请求次数；悬停可查看明细。")}</p>
+          </div>
+        </>
+      ) : null}
+    </section>
+  );
+}
+/** 使用统计：时间范围、汇总指标、每日柱状图、用量与费用、最近会话诊断、运行时健康指标。 */
 export function StatsPage() {
   const { t, locale } = useI18n();
+  const queryClient = useQueryClient();
   const [days, setDays] = useState(30);
   const [manualSessionId, setManualSessionId] = useState<number | null>(null);
+  const [exporting, setExporting] = useState<"csv" | "json" | null>(null);
+  const [resettingRuntime, setResettingRuntime] = useState(false);
   const usageQuery = useQuery<UsageStats>({ queryKey: ["usage-stats", days], queryFn: () => usageStats(days) });
+  const reportQuery = useQuery<UsageReport>({ queryKey: ["usage-report", days], queryFn: () => usageReport(days) });
   const runtimeQuery = useQuery<RuntimeStatsSnapshot>({ queryKey: ["runtime-stats"], queryFn: runtimeStats });
   const recentQuery = useQuery({ queryKey: ["sessions", "recent"], queryFn: () => listSessionsPage(RECENT_LIMIT, 0) });
   const recent = recentQuery.data?.items ?? EMPTY_RECENT;
   const selectedId = manualSessionId !== null && recent.some((session) => session.id === manualSessionId) ? manualSessionId : (recent[0]?.id ?? null);
   const selectedSession = recent.find((session) => session.id === selectedId) ?? null;
   const diagnosticsQuery = useQuery({ queryKey: ["session-diagnostics", selectedId], queryFn: () => sessionDiagnostics(selectedId as number), enabled: selectedId !== null });
+  const segmentsQuery = useQuery({ queryKey: ["session-segments", selectedId, "latency"], queryFn: () => sessionSegments(selectedId as number, LATENCY_SAMPLE_LIMIT, 0), enabled: selectedId !== null });
   const usage = usageQuery.data;
-  const refreshing = usageQuery.isFetching || runtimeQuery.isFetching || recentQuery.isFetching;
-  const handleRefresh = () => { void Promise.all([usageQuery.refetch(), runtimeQuery.refetch(), recentQuery.refetch()]); };
+  const refreshing = usageQuery.isFetching || reportQuery.isFetching || runtimeQuery.isFetching || recentQuery.isFetching;
+  const handleRefresh = () => { void Promise.all([usageQuery.refetch(), reportQuery.refetch(), runtimeQuery.refetch(), recentQuery.refetch()]); };
+  const handleExportUsage = async (format: "csv" | "json") => {
+    if (exporting !== null) return;
+    setExporting(format);
+    try {
+      const path = await exportUsageReport(format);
+      if (path === null) toast.message(t("已取消导出用量报表")); else toast.success(t("用量报表已保存：{path}", { path }));
+    } catch (error) { toast.error(t("{prefix}：{error}", { prefix: t("导出用量报表失败"), error: toErrorMessage(error) })); }
+    finally { setExporting(null); }
+  };
+  const handleResetRuntime = async () => {
+    if (resettingRuntime) return;
+    setResettingRuntime(true);
+    try {
+      const snapshot = await resetRuntimeStats();
+      queryClient.setQueryData(["runtime-stats"], snapshot);
+      toast.success(t("运行时统计已清零"));
+    } catch (error) { toast.error(t("{prefix}：{error}", { prefix: t("清零运行时统计失败"), error: toErrorMessage(error) })); }
+    finally { setResettingRuntime(false); }
+  };
+  const segments = segmentsQuery.data ?? [];
+  const asrSamples = segments.filter((segment) => segment.asrMs > 0);
+  const translateSamples = segments.filter((segment) => segment.translateMs > 0);
+  const asrAvgMs = asrSamples.length > 0 ? Math.round(asrSamples.reduce((sum, segment) => sum + segment.asrMs, 0) / asrSamples.length) : null;
+  const translateAvgMs = translateSamples.length > 0 ? Math.round(translateSamples.reduce((sum, segment) => sum + segment.translateMs, 0) / translateSamples.length) : null;
   const isEmpty = usage !== undefined && usage.totalSessions === 0 && usage.totalSegments === 0 && usage.daily.length === 0;
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -169,6 +299,7 @@ export function StatsPage() {
                 <DailyChart daily={usage.daily} />
                 <p className="text-[11px] leading-relaxed text-ink-faint">{t("柱高表示每日字幕段数，悬停可查看当日会话与字幕段数。")}</p>
               </section>
+              <UsageCostSection report={reportQuery.data} loading={reportQuery.isLoading} error={reportQuery.error} fetching={reportQuery.isFetching} exporting={exporting} onRetry={() => void reportQuery.refetch()} onExport={(format) => void handleExportUsage(format)} />
               <div className="grid gap-4 lg:grid-cols-2">
                 <section className="panel flex min-h-[220px] flex-col gap-4 p-5">
                   <PanelHeading icon={FileText} title={t("最近会话")} />
@@ -209,12 +340,20 @@ export function StatsPage() {
                   ) : diagnosticsQuery.isError ? (
                     <div role="alert" className="flex flex-wrap items-center gap-2 text-[12.5px] text-destructive-text"><TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" /><span>{t("{prefix}：{error}", { prefix: t("读取会话诊断失败"), error: toErrorMessage(diagnosticsQuery.error) })}</span><Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => void diagnosticsQuery.refetch()}><RefreshCw aria-hidden="true" />{t("重试")}</Button></div>
                   ) : diagnosticsQuery.data ? (
-                    <DiagnosticsMetrics diagnostics={diagnosticsQuery.data} />
+                    <>
+                      <DiagnosticsMetrics diagnostics={diagnosticsQuery.data} asrAvgMs={asrAvgMs} translateAvgMs={translateAvgMs} />
+                      <p className="flex items-center gap-1.5 text-[11px] leading-relaxed text-ink-faint"><Timer className="h-3 w-3 shrink-0" aria-hidden="true" />{t("平均识别/翻译耗时基于最近 {count} 段的计时数据。", { count: LATENCY_SAMPLE_LIMIT })}</p>
+                    </>
                   ) : null}
                 </section>
               </div>
               <section className="panel flex flex-col gap-4 p-5">
-                <PanelHeading icon={Activity} title={t("运行时统计")} action={<Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-ink-muted" onClick={() => void runtimeQuery.refetch()} disabled={runtimeQuery.isFetching} aria-busy={runtimeQuery.isFetching}><RefreshCw className={cn("h-3.5 w-3.5", runtimeQuery.isFetching && "animate-spin")} aria-hidden="true" />{t("刷新")}</Button>} />
+                <PanelHeading icon={Activity} title={t("运行时健康")} action={(
+                  <div className="flex items-center gap-1">
+                    <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-ink-muted" onClick={() => void handleResetRuntime()} disabled={resettingRuntime || !runtimeQuery.data} aria-busy={resettingRuntime}>{resettingRuntime ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}{t("清零统计")}</Button>
+                    <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-ink-muted" onClick={() => void runtimeQuery.refetch()} disabled={runtimeQuery.isFetching} aria-busy={runtimeQuery.isFetching}><RefreshCw className={cn("h-3.5 w-3.5", runtimeQuery.isFetching && "animate-spin")} aria-hidden="true" />{t("刷新")}</Button>
+                  </div>
+                )} />
                 {runtimeQuery.isLoading ? (
                   <div role="status" className="flex items-center gap-2 text-[13px] text-ink-muted"><LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />{t("正在读取运行时统计…")}</div>
                 ) : runtimeQuery.isError ? (
@@ -222,7 +361,7 @@ export function StatsPage() {
                 ) : runtimeQuery.data ? (
                   <RuntimeStatsGrid stats={runtimeQuery.data} />
                 ) : null}
-                <p className="flex items-center gap-1.5 text-[11px] leading-relaxed text-ink-faint"><Clock className="h-3 w-3 shrink-0" aria-hidden="true" />{t("运行时统计自本次启动累计，重启应用后清零。")}</p>
+                <p className="flex items-center gap-1.5 text-[11px] leading-relaxed text-ink-faint"><Clock className="h-3 w-3 shrink-0" aria-hidden="true" />{t("运行时统计自本次启动累计；清零会同时重置已持久化的计数。")}</p>
               </section>
             </>
           ) : null}

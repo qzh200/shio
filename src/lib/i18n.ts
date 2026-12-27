@@ -1,12 +1,18 @@
 import { useCallback, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Settings } from "@/types";
+import { EN_MESSAGES as HISTORY_MESSAGES } from "./i18n-parts/history";
+import { EN_MESSAGES as LIVE_MESSAGES } from "./i18n-parts/live";
+import { EN_MESSAGES as OVERLAY_MESSAGES } from "./i18n-parts/overlay";
+import { EN_MESSAGES as SETTINGS_MESSAGES } from "./i18n-parts/settings";
+import { EN_MESSAGES as STATS_MESSAGES } from "./i18n-parts/stats";
+import { EN_MESSAGES as TRANSLATION_MESSAGES } from "./i18n-parts/translation";
 
 export type Locale = "zh" | "en";
 export type Translate = (text: string, params?: Record<string, string | number>) => string;
 
 /** English UI messages keyed by the exact Chinese source string. */
-export const EN_MESSAGES: Record<string, string> = {
+const BASE_MESSAGES: Record<string, string> = {
   // Common
   "取消": "Cancel",
   "重试": "Retry",
@@ -875,6 +881,16 @@ export const EN_MESSAGES: Record<string, string> = {
   "（空）": "(empty)",
   "流式 Sherpa": "Sherpa Streaming",
   "说话人分离": "Speaker Diarization",
+};
+
+export const EN_MESSAGES: Record<string, string> = {
+  ...BASE_MESSAGES,
+  ...HISTORY_MESSAGES,
+  ...LIVE_MESSAGES,
+  ...OVERLAY_MESSAGES,
+  ...SETTINGS_MESSAGES,
+  ...STATS_MESSAGES,
+  ...TRANSLATION_MESSAGES,
 };
 
 const PLACEHOLDER = /\{(\w+)\}/g;

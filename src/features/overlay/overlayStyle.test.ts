@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OverlayStylePreset } from "@/types";
 import { makeSettings } from "@/test/fixtures";
-import { resolveOverlayStyle } from "./overlayStyle";
+import { backdropBlurFilter, isRtlLang, resolveOverlayStyle, resolveOverlayTextEffects, textDirection } from "./overlayStyle";
 
 const base = makeSettings().overlay;
 
@@ -90,5 +90,47 @@ describe("resolveOverlayStyle", () => {
       expect(style.opacity).toBeGreaterThanOrEqual(0);
       expect(style.opacity).toBeLessThanOrEqual(1);
     }
+  });
+});
+
+describe("overlay direction and typography helpers", () => {
+  it("detects RTL languages by base code regardless of case or region", () => {
+    for (const lang of ["ar", "ar-SA", "AR_eg", "he", "he-IL", "fa", "fa-IR", "ur", "ur-PK"]) {
+      expect(isRtlLang(lang), lang).toBe(true);
+    }
+    for (const lang of ["", null, undefined, "zh-CN", "en", "ja", "arx", "hebrew"]) {
+      expect(isRtlLang(lang), String(lang)).toBe(false);
+    }
+  });
+
+  it("only sets direction when autoDirection is enabled", () => {
+    expect(textDirection("ar-SA", true)).toBe("rtl");
+    expect(textDirection("zh-CN", true)).toBe("ltr");
+    expect(textDirection("ar-SA", false)).toBeUndefined();
+    expect(textDirection(null, true)).toBe("ltr");
+  });
+
+  it("derives line height, shadow and stroke from settings and clamps invalid values", () => {
+    const dark = resolveOverlayTextEffects({ ...base, lineHeight: 1.8, textShadow: 80, textStroke: 40 }, true);
+    expect(dark.lineHeight).toBe(1.8);
+    expect(dark.textShadow).toContain("rgba(0, 0, 0,");
+    expect(dark.textStroke).toBe("1.00px rgba(0, 0, 0, 0.85)");
+
+    const light = resolveOverlayTextEffects({ ...base, lineHeight: 9, textShadow: 0, textStroke: 0 }, false);
+    expect(light.lineHeight).toBe(2.5);
+    expect(light.textShadow).toBe("none");
+    expect(light.textStroke).toBeNull();
+
+    const invalid = resolveOverlayTextEffects({ ...base, lineHeight: Number.NaN, textShadow: 200, textStroke: 100 }, false);
+    expect(invalid.lineHeight).toBe(1.35);
+    expect(invalid.textShadow).toContain("rgba(255, 255, 255,");
+    expect(invalid.textStroke).toBe("2.50px rgba(255, 255, 255, 0.85)");
+  });
+
+  it("disables backdrop blur for transparent surfaces and clamps to 40px", () => {
+    expect(backdropBlurFilter({ ...base, backdropBlur: 16 }, false)).toBe("blur(16px)");
+    expect(backdropBlurFilter({ ...base, backdropBlur: 16 }, true)).toBeUndefined();
+    expect(backdropBlurFilter({ ...base, backdropBlur: 0 }, false)).toBeUndefined();
+    expect(backdropBlurFilter({ ...base, backdropBlur: 99 }, false)).toBe("blur(40px)");
   });
 });

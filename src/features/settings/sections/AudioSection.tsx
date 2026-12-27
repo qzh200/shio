@@ -3,7 +3,7 @@ import { useI18n } from "@/lib/i18n";
 import type { AudioSettings, AudioSourceKind } from "@/types";
 import { NumberSliderField, SwitchRow } from "@/components/settings/fields";
 import { SegmentedField } from "@/components/settings/SegmentedField";
-import { AudioDeviceSelect, AudioProcessSelect } from "@/components/settings/AudioSourceFields";
+import { AudioDeviceSelect, AudioProcessMultiSelect } from "@/components/settings/AudioSourceFields";
 import { usePatchSettings } from "../useSettings";
 const VAD_FIELDS: ReadonlyArray<{ key: "silenceMs" | "minSpeechMs" | "maxSegmentMs" | "threshold"; label: string; min: number; max: number; step: number; unit?: string; decimals?: number; hint: string }> = [
   { key: "silenceMs", label: "静音结束时长", min: 150, max: 3000, step: 50, unit: "ms", hint: "静音持续超过该时长后，判定一段语音结束。" },
@@ -28,10 +28,19 @@ export function AudioSection({ value }: AudioSectionProps) {
             <NumberSliderField className="sm:col-span-2" label={t("麦克风增益")} value={value.micGain} min={0} max={2} step={0.05} decimals={2} hint={t("0 表示静音麦克风，1 为原始音量，最大可放大到 2 倍。")} onCommit={(micGain) => void patch({ audio: { micGain } })} />
           </>
         ) : value.source === "process" ? (
-          <AudioProcessSelect id="settings-audio-process" label={t("目标应用")} value={value.processName} onChange={(processName) => void patch({ audio: { processName } })} />
+          <AudioProcessMultiSelect id="settings-audio-process" label={t("目标应用")} value={value.processNames} exclude={value.excludeProcesses} onChange={(processNames) => void patch({ audio: { processNames } })} onExcludeChange={(excludeProcesses) => void patch({ audio: { excludeProcesses } })} />
         ) : (
           <AudioDeviceSelect id="settings-audio-device" label={t("输入设备")} kind={value.source} value={value.deviceId} onChange={(deviceId) => void patch({ audio: { deviceId } })} />
         )}
+      </div>
+      <div className="grid gap-x-8 gap-y-5 border-t border-line pt-5 sm:grid-cols-2">
+        <SwitchRow id="settings-audio-noise-suppression" label={t("噪声抑制")} description={t("启用自适应频谱门限抑制稳态背景噪声，改善识别准确度。")} checked={value.noiseSuppression} onCheckedChange={(noiseSuppression) => void patch({ audio: { noiseSuppression } })} />
+        <SwitchRow id="settings-audio-auto-gain" label={t("自动增益")} description={t("平滑调节音量到舒适区间并限制峰值，声音过小或过大时自动补偿。")} checked={value.autoGain} onCheckedChange={(autoGain) => void patch({ audio: { autoGain } })} />
+        {value.source === "mix" ? (
+          <SwitchRow id="settings-audio-echo-cancel" label={t("回声消除")} description={t("混音模式下以系统声音为参考抑制麦克风中的扬声器回声。")} checked={value.echoCancel} onCheckedChange={(echoCancel) => void patch({ audio: { echoCancel } })} />
+        ) : null}
+        <SwitchRow id="settings-audio-record-original" label={t("原始质量录音")} description={t("保存录音时保留采集设备的原始采样率与声道混合结果，而不是 16 kHz 识别音频。")} checked={value.recordOriginalQuality} onCheckedChange={(recordOriginalQuality) => void patch({ audio: { recordOriginalQuality } })} />
+        <SwitchRow id="settings-audio-auto-start" label={t("检测到语音自动开始")} description={t("待机时监听所选音频来源，检测到持续语音后自动开始翻译会话。")} checked={value.autoStartOnVoice} onCheckedChange={(autoStartOnVoice) => void patch({ audio: { autoStartOnVoice } })} />
       </div>
       <div className="grid gap-x-8 gap-y-5 border-t border-line pt-5 sm:grid-cols-2">
         <SwitchRow id="settings-audio-auto-reconnect" label={t("自动重连")} description={t("音频采集中断时自动重试连接，最多尝试约 10 次。")} checked={value.autoReconnect} onCheckedChange={(autoReconnect) => void patch({ audio: { autoReconnect } })} />

@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Activity, ArrowDown, AudioLines, Captions, History, Info, LoaderCircle, Mic, MicOff, Pause, Play, RefreshCw, Square, TriangleAlert, X } from "lucide-react";
+import { Activity, ArrowDown, AudioLines, Bookmark, Captions, FileAudio, History, Info, LoaderCircle, Lock, Mic, MicOff, Pause, Play, RefreshCw, Square, TriangleAlert, X } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { engineReadiness } from "@/lib/api/providers";
-import { applyScenePreset, listAudioDevices, listAudioProcesses, toggleMicMute } from "@/lib/api/session";
+import { applyScenePreset, cancelMediaImport, importMediaFile, listAudioDevices, listAudioProcesses, providerStatus, toggleMicMute } from "@/lib/api/session";
 import { runtimeStats } from "@/lib/api/app";
+import { onMediaProgress, type UnlistenFn } from "@/lib/api/events";
+import { addBookmark } from "@/lib/api/history";
 import { getSettings } from "@/lib/api/settings";
 import { copyToClipboard, formatSegmentForCopy } from "@/lib/clipboard";
 import { formatClock, formatElapsed } from "@/lib/format";
@@ -17,7 +19,7 @@ import { ACTIVE_PHASES, PHASE_META } from "@/lib/pipeline-status";
 import { ASR_LABELS, TRANSLATION_LABELS } from "@/lib/providers";
 import { cn } from "@/lib/utils";
 import { SETTINGS_QUERY_KEY, usePatchSettings } from "@/features/settings/useSettings";
-import type { AudioDeviceInfo, AudioProcessInfo, AudioSettings, AudioSourceKind, EngineReadiness, InterimSubtitle, PipelineState, RuntimeStatsSnapshot, Settings, SubtitleSegment } from "@/types";
+import type { AudioDeviceInfo, AudioProcessInfo, AudioSettings, AudioSourceKind, EngineReadiness, InterimSubtitle, MediaImportTask, MediaProgressPayload, PipelineState, ProviderStatus, RuntimeStatsSnapshot, Settings, SubtitleSegment } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -41,11 +43,12 @@ function readinessSettingsSection(readiness: EngineReadiness | undefined): Setti
   return /语音识别|识别|Whisper|模型|麦克风|音频/.test(issueText) ? "asr" : undefined;
 }
 /** 会话统计三宫格：大号等宽数字，单位弱化。 */
-function SessionStats({ segmentCount, averageLatency, elapsedSec, className }: { segmentCount: number; averageLatency: number | null; elapsedSec: number; className?: string }) {
+function SessionStats({ segmentCount, averageLatency, elapsedSec, averageAsrMs = null, averageTranslateMs = null, className }: { segmentCount: number; averageLatency: number | null; elapsedSec: number; averageAsrMs?: number | null; averageTranslateMs?: number | null; className?: string }) {
   const { t } = useI18n();
+  const hasBreakdown = averageAsrMs !== null || averageTranslateMs !== null;
   const stats: Array<{ id: string; label: string; value: ReactNode }> = [
     { id: "stat-segments", label: t("字幕段数"), value: segmentCount },
-    { id: "stat-latency", label: t("平均延迟"), value: averageLatency === null ? <span className="text-ink-faint">—</span> : <>{averageLatency}{" "}<span className="text-[10.5px] font-medium text-ink-faint">ms</span></> },
+    { id: "stat-latency", label: t("平均延迟"), value: averageLatency === null ? <span className="text-ink-faint">—</span> : <><span>{averageLatency}{" "}<span className="text-[10.5px] font-medium text-ink-faint">ms</span></span>{hasBreakdown ? <span data-testid="latency-breakdown" className="mt-0.5 block font-sans text-[10px] font-normal leading-3 text-ink-faint">{t("识别 {asr} · 翻译 {translate}", { asr: averageAsrMs === null ? "—" : `${averageAsrMs} ms`, translate: averageTranslateMs === null ? "—" : `${averageTranslateMs} ms` })}</span> : null}</> },
     { id: "stat-duration", label: t("会话时长"), value: formatElapsed(elapsedSec) },
   ];
   return <dl className={cn("grid grid-cols-3 gap-2", className)}>{stats.map((stat) => <div key={stat.id} data-testid={stat.id} className="min-w-0 rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_80%,transparent)] px-3 py-2.5"><dt className="text-[11px] font-medium text-ink-faint">{stat.label}</dt><dd className="mt-1 whitespace-nowrap font-mono text-[20px] font-semibold leading-6 tracking-tight text-ink">{stat.value}</dd></div>)}</dl>;
@@ -109,8 +112,10 @@ function SourceControl({ audio, loopbackDevices, loopbackLoading, micDevices, mi
     if (index < 0) processOptions.push(process);
     else if (process.active && !processOptions[index].active) processOptions[index] = process;
   }
-  const selectedProcess = audio?.processName ? (processOptions.find((process) => process.name === audio.processName) ?? null) : null;
-  const missingProcess = Boolean(audio?.processName) && selectedProcess === null && !processesLoading && processOptions.length > 0;
+  const currentProcessName = audio?.processNames[0] ?? null;
+  const extraProcessCount = audio ? Math.max(0, audio.processNames.length - 1) : 0;
+  const selectedProcess = currentProcessName ? (processOptions.find((process) => process.name === currentProcessName) ?? null) : null;
+  const missingProcess = Boolean(currentProcessName) && selectedProcess === null && !processesLoading && processOptions.length > 0;
   const processPlaceholder = processesLoading ? t("正在加载应用…") : processOptions.length === 0 ? t("未检测到正在播放音频的应用") : missingProcess ? t("原应用不可用，请重新选择") : t("选择应用");
   return (
     <div className={cn("flex min-w-0 flex-wrap items-center gap-2", className)}>
@@ -127,11 +132,12 @@ function SourceControl({ audio, loopbackDevices, loopbackLoading, micDevices, mi
         </>
       ) : audio.source === "process" ? (
         <>
-          <Select value={selectedProcess?.name ?? ""} disabled={disabled || processesLoading || processOptions.length === 0} onValueChange={(next) => { if (next && next !== audio.processName) onProcessChange(next); }}>
+          <Select value={selectedProcess?.name ?? ""} disabled={disabled || processesLoading || processOptions.length === 0} onValueChange={(next) => { if (next && next !== currentProcessName) onProcessChange(next); }}>
             <SelectTrigger aria-label={t("应用")} className="min-w-[200px] max-w-[320px] flex-1"><SelectValue placeholder={processPlaceholder}>{selectedProcess ? `${selectedProcess.name} (PID ${selectedProcess.pid})` : undefined}</SelectValue></SelectTrigger>
             <SelectContent>{processOptions.map((process) => <SelectItem key={`${process.name}-${process.pid}`} value={process.name}>{process.name} <span className="font-mono text-[11px] text-ink-faint">PID {process.pid}</span></SelectItem>)}</SelectContent>
           </Select>
           <Button type="button" variant="outline" size="icon-sm" aria-label={t("刷新应用列表")} title={t("刷新应用列表")} disabled={disabled} onClick={onRefreshProcesses}><RefreshCw className={cn("h-3.5 w-3.5", processesFetching && "animate-spin")} aria-hidden="true" /></Button>
+          {extraProcessCount > 0 ? <span data-testid="extra-process-badge" title={audio.processNames.slice(1).join("、")} className="rounded-md border border-line-strong bg-[var(--surface-2)] px-1.5 py-0.5 text-[11px] text-ink-muted">{t("另有 {count} 个应用", { count: extraProcessCount })}</span> : null}
           {!processesLoading && processOptions.length === 0 ? <span className="text-[11px] text-ink-faint">{t("未检测到正在播放音频的应用")}</span> : null}
         </>
       ) : (
@@ -148,8 +154,9 @@ function InterimItem({ interim }: { interim: InterimSubtitle }) {
     <li data-testid={`interim-line-${interim.interimId}`} className="grid grid-cols-[54px_minmax(0,1fr)] gap-4 px-5 py-4 transition-colors sm:grid-cols-[62px_minmax(0,1fr)]">
       <div className="flex flex-col gap-1 pt-0.5 font-mono text-[11px] leading-4 tabular-nums text-ink-faint"><span>{formatClock(interim.tsMs)}</span></div>
       <div className="min-w-0 space-y-1.5">
-        <div className="flex flex-wrap items-center gap-2">{interim.detectedLang ? <span className="rounded-md border border-line-strong bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] leading-4 text-ink-muted">{interim.detectedLang.toUpperCase()}</span> : null}<span className="motion-safe:animate-pulse rounded-md bg-accent-soft px-1.5 py-0.5 text-[11px] leading-4 text-primary">{t("翻译中…")}</span></div>
+        <div className="flex flex-wrap items-center gap-2">{interim.detectedLang ? <span className="rounded-md border border-line-strong bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] leading-4 text-ink-muted">{interim.detectedLang.toUpperCase()}</span> : null}{interim.translated ? <span className="rounded-md bg-accent-soft px-1.5 py-0.5 text-[10.5px] leading-4 text-primary">{t("部分译文")}</span> : <span className="motion-safe:animate-pulse rounded-md bg-accent-soft px-1.5 py-0.5 text-[11px] leading-4 text-primary">{t("翻译中…")}</span>}</div>
         <p className="text-[13px] leading-relaxed text-ink-muted">{interim.original}</p>
+        {interim.translated ? <p data-testid={`interim-translation-${interim.interimId}`} className="text-[13px] leading-relaxed text-ink">{interim.translated}</p> : null}
       </div>
     </li>
   );
@@ -237,16 +244,21 @@ interface SessionDeckProps {
   onSourceChange: (source: AudioSourceKind) => void; onDeviceChange: (deviceId: string) => void; onMicDeviceChange: (deviceId: string) => void;
   onProcessChange: (processName: string) => void; onRefreshProcesses: () => void;
   onToggle: () => void; onPause: () => void; onResume: () => void;
+  provider?: ProviderStatus; transcriptionOnly: boolean; privacyMode: boolean; averageAsrMs: number | null; averageTranslateMs: number | null;
+  canBookmark: boolean; onBookmark: () => void;
+  mediaTasks: ReadonlyArray<{ task: MediaImportTask; progress: MediaProgressPayload | null; error: string | null }>;
+  importingMedia: boolean; onImportMedia: () => void; onCancelImport: (taskId: string) => void;
 }
 /** 实时页核心控制台：相位环、引擎链路、音频输入、主操作与会话统计。 */
-function SessionDeck({ state, hasError, running, level, segmentCount, averageLatency, elapsedSec, droppedSegments, settings, audio, loopbackDevices, loopbackLoading, micDevices, micLoading, processes, processesLoading, processesFetching, settingsError, controlsDisabled, disabledHint, pending, buttonLabel, micVisible, micMuted, micPending, onToggleMicMute, presets, activePreset, presetPending, onPresetChange, onSourceChange, onDeviceChange, onMicDeviceChange, onProcessChange, onRefreshProcesses, onToggle, onPause, onResume }: SessionDeckProps) {
+function SessionDeck({ state, hasError, running, level, segmentCount, averageLatency, elapsedSec, droppedSegments, settings, audio, loopbackDevices, loopbackLoading, micDevices, micLoading, processes, processesLoading, processesFetching, settingsError, controlsDisabled, disabledHint, pending, buttonLabel, micVisible, micMuted, micPending, onToggleMicMute, presets, activePreset, presetPending, onPresetChange, onSourceChange, onDeviceChange, onMicDeviceChange, onProcessChange, onRefreshProcesses, onToggle, onPause, onResume, provider, transcriptionOnly, privacyMode, averageAsrMs, averageTranslateMs, canBookmark, onBookmark, mediaTasks, importingMedia, onImportMedia, onCancelImport }: SessionDeckProps) {
   const { t } = useI18n();
   const meta = PHASE_META[state.phase];
   const PhaseIcon = PHASE_ICONS[state.phase];
   const active = running && ACTIVE_PHASES[state.phase];
   const paused = running && state.phase === "paused";
   const controlsLocked = pending !== null || settings === undefined;
-  const chain = settings ? `${t(ASR_LABELS[settings.asr.provider])} → ${t(TRANSLATION_LABELS[settings.translation.provider])}` : t("正在读取引擎配置…");
+  const chain = settings ? `${t(ASR_LABELS[settings.asr.provider])} → ${settings.translation.enabled ? t(TRANSLATION_LABELS[settings.translation.provider]) : t("仅识别")}` : t("正在读取引擎配置…");
+  const providerDegraded = provider !== undefined && (provider.fallbacks > 0 || provider.failures > 0);
   return (
     <section aria-label={t("会话控制")} className="panel relative shrink-0 overflow-hidden p-4 md:p-5">
       <div aria-hidden="true" className={cn("pointer-events-none absolute -left-20 -top-28 h-64 w-64 rounded-full bg-[var(--accent-soft-strong)] blur-3xl transition-opacity duration-500", running ? "opacity-100" : "opacity-0")} />
@@ -261,17 +273,52 @@ function SessionDeck({ state, hasError, running, level, segmentCount, averageLat
             <Button size="lg" className={cn("min-w-[118px] shrink-0 rounded-full", running && "hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive-text")} variant={running ? "outline" : "default"} onClick={onToggle} disabled={controlsLocked} aria-busy={pending === "start" || pending === "stop"}>{pending === "start" || pending === "stop" ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : running ? <Square className="h-3 w-3 fill-current" aria-hidden="true" /> : <Play className="h-3 w-3 fill-current" aria-hidden="true" />}{buttonLabel}</Button>
           </div>
         </div>
-        {droppedSegments > 0 ? (
+        {droppedSegments > 0 || transcriptionOnly || privacyMode || providerDegraded ? (
           <div className="flex flex-wrap items-center gap-2">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span data-testid="dropped-segments-badge" tabIndex={0} className="inline-flex items-center gap-1 rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning-text">
-                  <TriangleAlert className="h-3 w-3" aria-hidden="true" />
-                  {t("已跳过 {count} 段", { count: droppedSegments })}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="max-w-[280px]">{t("音频处理过载，部分片段因来不及识别而被跳过；可关闭占用资源的程序或更换更轻量的识别模型。")}</TooltipContent>
-            </Tooltip>
+            {transcriptionOnly ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span data-testid="transcription-only-badge" tabIndex={0} className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-[var(--surface-2)] px-2 py-0.5 text-[11px] font-medium text-ink-muted">
+                    <Captions className="h-3 w-3" aria-hidden="true" />
+                    {t("仅识别 · 不翻译")}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="max-w-[280px]">{t("翻译功能已在设置中关闭，当前只输出识别原文；历史记录中可稍后批量补译。")}</TooltipContent>
+              </Tooltip>
+            ) : null}
+            {privacyMode ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span data-testid="privacy-mode-badge" tabIndex={0} className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-primary-text">
+                    <Lock className="h-3 w-3" aria-hidden="true" />
+                    {t("隐私模式 · 不保存历史")}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="max-w-[280px]">{t("历史记录已关闭，本次会话的字幕、录音与用量不会写入本地数据库。")}</TooltipContent>
+              </Tooltip>
+            ) : null}
+            {providerDegraded && provider ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span data-testid="provider-health-badge" tabIndex={0} className="inline-flex items-center gap-1 rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning-text">
+                    <TriangleAlert className="h-3 w-3" aria-hidden="true" />
+                    {t("服务商降级 {count} 次", { count: provider.fallbacks })}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="max-w-[300px]">{t("最近成功服务商：{provider} · 请求失败 {failures} 次", { provider: provider.lastProvider ?? "—", failures: provider.failures })}</TooltipContent>
+              </Tooltip>
+            ) : null}
+            {droppedSegments > 0 ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span data-testid="dropped-segments-badge" tabIndex={0} className="inline-flex items-center gap-1 rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning-text">
+                    <TriangleAlert className="h-3 w-3" aria-hidden="true" />
+                    {t("已跳过 {count} 段", { count: droppedSegments })}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="max-w-[280px]">{t("音频处理过载，部分片段因来不及识别而被跳过；可关闭占用资源的程序或更换更轻量的识别模型。")}</TooltipContent>
+              </Tooltip>
+            ) : null}
           </div>
         ) : null}
         <div className="flex flex-wrap items-center gap-2"><span className="mr-1 text-[11px] font-medium text-ink-faint">{t("音频输入")}</span><SourceControl audio={audio} loopbackDevices={loopbackDevices} loopbackLoading={loopbackLoading} micDevices={micDevices} micLoading={micLoading} processes={processes} processesLoading={processesLoading} processesFetching={processesFetching} disabled={controlsDisabled} disabledHint={disabledHint} settingsError={settingsError} onSourceChange={onSourceChange} onDeviceChange={onDeviceChange} onMicDeviceChange={onMicDeviceChange} onProcessChange={onProcessChange} onRefreshProcesses={onRefreshProcesses} /></div>
@@ -282,8 +329,33 @@ function SessionDeck({ state, hasError, running, level, segmentCount, averageLat
             <SelectContent>{presets.map((preset) => <SelectItem key={preset.id} value={preset.id}>{preset.name}</SelectItem>)}</SelectContent>
           </Select>
           {micVisible ? <Button variant="outline" size="sm" className="h-8 gap-1.5 rounded-lg" aria-pressed={micMuted} data-testid="mic-mute-toggle" disabled={micPending} onClick={onToggleMicMute}>{micPending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : micMuted ? <Mic className="h-3.5 w-3.5" aria-hidden="true" /> : <MicOff className="h-3.5 w-3.5" aria-hidden="true" />}{micMuted ? t("取消静音") : t("静音麦克风")}</Button> : null}
+          {canBookmark ? <Button variant="outline" size="sm" className="h-8 gap-1.5 rounded-lg" data-testid="bookmark-button" onClick={onBookmark}><Bookmark className="h-3.5 w-3.5" aria-hidden="true" />{t("标记当前")}</Button> : null}
         </div>
-        <div className="flex flex-col gap-3 border-t border-line pt-4 sm:flex-row sm:items-end"><SessionStats segmentCount={segmentCount} averageLatency={averageLatency} elapsedSec={elapsedSec} className="w-full sm:w-[310px] sm:shrink-0" /><LevelMeter level={level} active={running} threshold={audio?.threshold} className="min-w-0 flex-1" /></div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="mr-1 text-[11px] font-medium text-ink-faint">{t("离线媒体")}</span>
+          <Button variant="outline" size="sm" className="h-8 gap-1.5 rounded-lg" data-testid="import-media-button" disabled={controlsLocked || importingMedia || privacyMode} aria-busy={importingMedia} onClick={onImportMedia}>{importingMedia ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <FileAudio className="h-3.5 w-3.5" aria-hidden="true" />}{t("导入音视频")}</Button>
+          {privacyMode ? <span className="text-[11px] text-ink-faint">{t("隐私模式下不可导入")}</span> : null}
+        </div>
+        {mediaTasks.length > 0 ? (
+          <ul data-testid="media-import-tasks" aria-label={t("媒体导入任务")} className="flex flex-col gap-1.5">
+            {mediaTasks.map(({ task, progress, error }) => {
+              const total = progress?.total ?? 0;
+              const done = progress?.done ?? 0;
+              const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : progress?.stage === "decode" ? 15 : 0;
+              const stageLabel = error ?? (progress?.stage === "decode" ? t("正在解码…") : progress?.stage === "recognize" ? t("正在识别 {done}/{total}", { done, total }) : progress?.stage === "translate" ? t("正在翻译 {done}/{total}", { done, total }) : progress?.stage === "done" ? t("已完成") : t("等待开始…"));
+              return (
+                <li key={task.taskId} className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-[var(--surface-2)] px-3 py-2 text-[11.5px] text-ink-muted">
+                  <FileAudio className="h-3.5 w-3.5 shrink-0 text-ink-faint" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate text-ink">{task.fileName}</span>
+                  <span className="tabular-nums">{stageLabel}</span>
+                  <span role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-label={t("导入进度")} className="h-1.5 w-24 overflow-hidden rounded-full bg-[var(--border-strong)]"><span className="block h-full rounded-full bg-primary transition-[width] duration-300" style={{ width: `${percent}%` }} /></span>
+                  {progress && !progress.finished ? <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => onCancelImport(task.taskId)}>{t("取消")}</Button> : null}
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+        <div className="flex flex-col gap-3 border-t border-line pt-4 sm:flex-row sm:items-end"><SessionStats segmentCount={segmentCount} averageLatency={averageLatency} elapsedSec={elapsedSec} averageAsrMs={averageAsrMs} averageTranslateMs={averageTranslateMs} className="w-full sm:w-[310px] sm:shrink-0" /><LevelMeter level={level} active={running} threshold={audio?.threshold} className="min-w-0 flex-1" /></div>
         {running ? <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-faint"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />{t("翻译服务、分段参数与术语表即时生效，识别引擎/音频来源/模型在下次会话生效")}</p> : null}
       </div>
     </section>
@@ -302,6 +374,8 @@ export function LivePage({ onOpenSettings, onOpenHistory }: LivePageProps = {}) 
   const [micPending, setMicPending] = useState(false);
   const [presetPending, setPresetPending] = useState(false);
   const [dismissing, setDismissing] = useState(false);
+  const [mediaTasks, setMediaTasks] = useState<Array<{ task: MediaImportTask; progress: MediaProgressPayload | null; error: string | null }>>([]);
+  const [importingMedia, setImportingMedia] = useState(false);
   const dropToastSessionRef = useRef<number | null | undefined>(undefined);
   const settingsQuery = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const settings = settingsQuery.data;
@@ -313,13 +387,69 @@ export function LivePage({ onOpenSettings, onOpenHistory }: LivePageProps = {}) 
   const micCapable = source === "mix" || source === "microphone";
   const runtimeQuery = useQuery({ queryKey: ["runtime-stats"], queryFn: runtimeStats, enabled: micCapable && running });
   const readinessQuery = useQuery({ queryKey: ["engine-readiness"], queryFn: () => engineReadiness(), enabled: settings !== undefined && !running });
+  const providerQuery = useQuery({ queryKey: ["provider-status"], queryFn: providerStatus, enabled: settings !== undefined, refetchInterval: running ? 5000 : false });
   const readinessIssues = !running && settings ? (readinessQuery.data?.issues ?? []) : [];
   const hasError = error !== null || state.error !== null;
   const controlsDisabled = saving || pending !== null || !settings;
   const disabledHint = saving ? t("正在保存设置…") : pending !== null ? t("正在切换会话状态…") : undefined;
   const presets = settings?.general.presets ?? [];
   const activePreset = settings ? activePresetId(settings) : "";
+  const transcriptionOnly = settings !== undefined && !settings.translation.enabled;
+  const privacyMode = settings !== undefined && !settings.history.enabled;
+  const asrSamples = subtitles.filter((segment) => segment.asrMs > 0);
+  const translateSamples = subtitles.filter((segment) => segment.translateMs > 0);
+  const averageAsrMs = asrSamples.length > 0 ? Math.round(asrSamples.reduce((sum, segment) => sum + segment.asrMs, 0) / asrSamples.length) : null;
+  const averageTranslateMs = translateSamples.length > 0 ? Math.round(translateSamples.reduce((sum, segment) => sum + segment.translateMs, 0) / translateSamples.length) : null;
+  const canBookmark = running && !privacyMode && state.sessionId !== null && state.sessionId >= 0 && subtitles.length > 0;
   useEffect(() => { if (runtimeQuery.data) setMicMuted(runtimeQuery.data.micMuted); }, [runtimeQuery.data]);
+  useEffect(() => {
+    let disposed = false;
+    const unlisteners: UnlistenFn[] = [];
+    const add = (subscription: Promise<UnlistenFn>) => subscription.then((unlisten) => (disposed ? unlisten() : unlisteners.push(unlisten))).catch((error: unknown) => console.error("订阅媒体导入事件失败", error));
+    add(onMediaProgress((payload) => {
+      setMediaTasks((prev) => prev.map((item) => (item.task.taskId === payload.taskId ? { ...item, progress: payload } : item)));
+      if (payload.finished && payload.stage === "done") {
+        toast.success(t("媒体导入完成，可在历史记录中查看"));
+        void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+        void queryClient.invalidateQueries({ queryKey: ["history-search"] });
+        window.setTimeout(() => setMediaTasks((prev) => prev.filter((item) => item.task.taskId !== payload.taskId)), 2500);
+      }
+      if (payload.finished && payload.stage === "error") {
+        setMediaTasks((prev) => prev.map((item) => (item.task.taskId === payload.taskId ? { ...item, error: t("导入失败") } : item)));
+        window.setTimeout(() => setMediaTasks((prev) => prev.filter((item) => item.task.taskId !== payload.taskId)), 4000);
+      }
+    }));
+    return () => { disposed = true; for (const unlisten of unlisteners) unlisten(); };
+  }, [queryClient, t]);
+  const handleImportMedia = async () => {
+    if (importingMedia) return;
+    setImportingMedia(true);
+    try {
+      const task = await importMediaFile();
+      if (task) setMediaTasks((prev) => [...prev.filter((item) => item.task.taskId !== task.taskId), { task, progress: null, error: null }]);
+    } catch (err) {
+      toast.error(t("{prefix}：{error}", { prefix: t("导入媒体失败"), error: toErrorMessage(err) }));
+    } finally { setImportingMedia(false); }
+  };
+  const handleCancelImport = async (taskId: string) => {
+    try {
+      const cancelled = await cancelMediaImport(taskId);
+      if (!cancelled) toast.message(t("任务已结束"));
+    } catch (err) {
+      toast.error(t("{prefix}：{error}", { prefix: t("取消导入失败"), error: toErrorMessage(err) }));
+    }
+  };
+  const handleBookmark = async () => {
+    const last = subtitles[subtitles.length - 1];
+    if (!last || state.sessionId === null || state.sessionId < 0) return;
+    try {
+      await addBookmark(state.sessionId, last.tsMs, last.original.trim().slice(0, 40) || t("书签"));
+      toast.success(t("已添加书签"));
+      void queryClient.invalidateQueries({ queryKey: ["bookmarks", state.sessionId] });
+    } catch (err) {
+      toast.error(t("{prefix}：{error}", { prefix: t("添加书签失败"), error: toErrorMessage(err) }));
+    }
+  };
   // 每个会话首次出现丢段时提示一次，避免连续丢段时刷屏。
   useEffect(() => {
     if (droppedSegments <= 0) { dropToastSessionRef.current = undefined; return; }
@@ -333,10 +463,10 @@ export function LivePage({ onOpenSettings, onOpenHistory }: LivePageProps = {}) 
     setSaving(true);
     void patchSettings({ audio: patch }).finally(() => setSaving(false));
   };
-  const handleSourceChange = (nextSource: AudioSourceKind) => applyAudioPatch({ source: nextSource, deviceId: null, micDeviceId: null, processName: null }, settings?.audio.source === nextSource);
+  const handleSourceChange = (nextSource: AudioSourceKind) => applyAudioPatch({ source: nextSource, deviceId: null, micDeviceId: null, processNames: [] }, settings?.audio.source === nextSource);
   const handleDeviceChange = (deviceId: string) => applyAudioPatch({ deviceId }, settings?.audio.deviceId === deviceId);
   const handleMicDeviceChange = (micDeviceId: string) => applyAudioPatch({ micDeviceId }, settings?.audio.micDeviceId === micDeviceId);
-  const handleProcessChange = (processName: string) => applyAudioPatch({ processName }, settings?.audio.processName === processName);
+  const handleProcessChange = (processName: string) => applyAudioPatch({ processNames: [processName] }, settings?.audio.processNames[0] === processName);
   const handleRefreshProcesses = () => { void queryClient.invalidateQueries({ queryKey: ["audio-processes"] }); };
   const handleToggleMicMute = async () => {
     if (micPending) return;
@@ -415,6 +545,9 @@ export function LivePage({ onOpenSettings, onOpenHistory }: LivePageProps = {}) 
           onSourceChange={handleSourceChange} onDeviceChange={handleDeviceChange} onMicDeviceChange={handleMicDeviceChange} onProcessChange={handleProcessChange} onRefreshProcesses={handleRefreshProcesses}
           onToggle={() => void run(running ? "stop" : "start", running ? stop : start, running ? "停止翻译失败" : "启动翻译失败")}
           onPause={() => void run("pause", pause, "暂停翻译失败")} onResume={() => void run("resume", resume, "继续翻译失败")}
+          provider={providerQuery.data} transcriptionOnly={transcriptionOnly} privacyMode={privacyMode} averageAsrMs={averageAsrMs} averageTranslateMs={averageTranslateMs}
+          canBookmark={canBookmark} onBookmark={() => void handleBookmark()}
+          mediaTasks={mediaTasks} importingMedia={importingMedia} onImportMedia={() => void handleImportMedia()} onCancelImport={(taskId) => void handleCancelImport(taskId)}
         />
         {!running && openSession ? (
           <div data-testid="open-session-banner" className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-primary/25 bg-accent-soft/40 px-4 py-3">

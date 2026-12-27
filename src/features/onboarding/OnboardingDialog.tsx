@@ -63,7 +63,7 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
     if (pending === null && deviceId !== current.audio.deviceId) void saveAudio({ deviceId }, t("输入设备已更新"));
   };
   const handleProcessChange = (processName: string | null) => {
-    if (pending === null && processName !== current.audio.processName) void saveAudio({ processName }, t("目标应用已更新"));
+    if (pending === null && processName !== (current.audio.processNames[0] ?? null)) void saveAudio({ processNames: processName ? [processName] : [] }, t("目标应用已更新"));
   };
   const markOnboarded = (target: Exclude<PendingAction, null>, after?: () => void) =>
     withPending(target, () => applyPatch({ general: { onboarded: true } }), () => after?.());
@@ -84,7 +84,7 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
             <div className="panel-inset flex flex-col gap-4 p-4" aria-busy={pending === "audio"}>
               <div className="flex flex-col gap-2"><span id="onboarding-audio-source-label" className="text-xs font-medium text-ink-muted">{t("音频来源")}</span><div role="group" aria-labelledby="onboarding-audio-source-label" className="segmented w-fit">{AUDIO_SOURCE_OPTIONS.map(({ value, label, icon: Icon }) => <button key={value} type="button" aria-pressed={current.audio.source === value} disabled={pending !== null} onClick={() => handleSourceChange(value, t(label))} className="segmented-item"><Icon className="h-3.5 w-3.5" aria-hidden="true" />{t(label)}</button>)}</div></div>
               {current.audio.source === "process" ? (
-                <AudioProcessSelect id="onboarding-audio-process" label={t("目标应用")} value={current.audio.processName} disabled={pending !== null} onChange={handleProcessChange} />
+                <AudioProcessSelect id="onboarding-audio-process" label={t("目标应用")} value={current.audio.processNames[0] ?? null} disabled={pending !== null} onChange={handleProcessChange} />
               ) : (
                 <AudioDeviceSelect id="onboarding-audio-device" label={current.audio.source === "mix" ? t("系统声音设备") : t("输入设备")} kind={current.audio.source === "microphone" ? "microphone" : "loopback"} value={current.audio.deviceId} disabled={pending !== null} onChange={handleDeviceChange} />
               )}

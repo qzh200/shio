@@ -66,7 +66,9 @@ export function AsrSection({ settings }: AsrSectionProps) {
                 <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("用于区分不同说话人，模型可在下方下载。")}</p>
               </Field>
               <NumberSliderField label={t("最大说话人数")} value={value.diarization.maxSpeakers} min={1} max={8} step={1} unit={t("人")} hint={t("同时出现的说话人超过该数量时，最相似的声音会合并。")} onCommit={(maxSpeakers) => void apply({ asr: { diarization: { maxSpeakers } } })} />
+              <NumberSliderField label={t("说话人聚类阈值")} value={value.diarization.threshold} min={0.3} max={0.95} step={0.05} decimals={2} hint={t("越低越容易合并为同一说话人，越高越容易拆分为新说话人。")} onCommit={(threshold) => void apply({ asr: { diarization: { threshold } } })} />
             </div>
+            <SwitchRow id="settings-asr-voiceprint-enabled" label={t("启用声纹识别")} description={t("优先匹配已注册声纹并自动标注说话人名称；可在历史记录中注册声纹。")} checked={value.diarization.voiceprintEnabled} onCheckedChange={(voiceprintEnabled) => void apply({ asr: { diarization: { voiceprintEnabled } } })} />
             <ModelManager kinds={["speaker_embedding"]} downloadSource={value.local.downloadSource} onDownloadSourceChange={(downloadSource) => void apply({ asr: { local: { downloadSource } } })} onSelectModel={(model) => void apply({ asr: { diarization: { embeddingModelId: model.id } } })} />
           </>
         ) : null}

@@ -6,7 +6,7 @@ import { OverlayCard } from "./OverlayCard";
 import { useOverlay } from "./useOverlay";
 export function OverlayApp() {
   const queryClient = useQueryClient();
-  const { settings, lines, interim, state, level, start, stop, hide, openMain, toggleShowOriginal, toggleShowTranslation, patchOverlay } = useOverlay();
+  const { settings, lines, interim, state, level, pinned, secondary, start, stop, hide, openMain, toggleShowOriginal, toggleShowTranslation, patchOverlay, pin, snap } = useOverlay();
   useI18n();
   const resolvedTheme = useTheme(settings?.general.theme ?? "system");
   // 悬浮窗通过本地状态持有设置；同步到查询缓存，供 useI18n 读取界面语言。
@@ -19,10 +19,12 @@ export function OverlayApp() {
   }, []);
   if (!settings) return <div data-testid="overlay-root" className="h-full w-full" style={{ background: "transparent" }} />;
   return (
-    <div data-testid="overlay-root" className="h-full w-full p-2" style={{ background: "transparent" }} onContextMenu={(event) => event.preventDefault()}>
+    <div data-testid="overlay-root" data-mode={secondary ? "secondary" : "primary"} className="h-full w-full p-2" style={{ background: "transparent" }} onContextMenu={(event) => event.preventDefault()}>
       <OverlayCard
         settings={settings.overlay} glossary={settings.translation.glossary} lines={lines} interim={interim} state={state} level={level} theme={resolvedTheme}
+        privacyMode={!settings.history.enabled} pinned={pinned} secondary={secondary}
         onStart={start} onStop={stop} onHide={hide} onOpenMain={openMain} onToggleShowOriginal={toggleShowOriginal} onToggleShowTranslation={toggleShowTranslation} onPatchSettings={patchOverlay}
+        onPin={pin} onSnap={snap}
       />
     </div>
   );

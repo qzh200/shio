@@ -30,7 +30,10 @@ type EventName =
   | "settings-changed"
   | "model-download"
   | "update-progress"
-  | "navigate";
+  | "navigate"
+  | "media-progress"
+  | "preset-auto-switched"
+  | "overlay-pin";
 
 /** 内存事件总线：与 `@/lib/api/events` 的导出同名，可直接作为 `vi.mock` 工厂返回值。 */
 export function createEventMocks() {
@@ -65,6 +68,9 @@ export function createEventMocks() {
       onModelDownload: subscribe("model-download"),
       onUpdateProgress: subscribe("update-progress"),
       onNavigate: subscribe("navigate"),
+      onMediaProgress: subscribe("media-progress"),
+      onPresetAutoSwitched: subscribe("preset-auto-switched"),
+      onOverlayPin: subscribe("overlay-pin"),
     },
   };
 }

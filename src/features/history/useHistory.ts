@@ -5,7 +5,7 @@ import { toErrorMessage } from "@/lib/api/errors";
 import { onPipelineState, onRetranslateProgress, onSubtitle, onSubtitleInterim, type UnlistenFn } from "@/lib/api/events";
 import * as api from "@/lib/api/history";
 import { useI18n, type Translate } from "@/lib/i18n";
-import type { ExportFormat, SessionSearchResult, SessionSummary, SubtitleSegment } from "@/types";
+import type { ExportFormat, ExportVariant, HistoryFilter, SessionSearchResult, SessionSummary, SubtitleSegment } from "@/types";
 const SESSIONS_KEY = ["sessions"] as const;
 const SEARCH_KEY = "history-search" as const;
 const SEGMENTS_KEY = "session-segments" as const;
@@ -19,7 +19,7 @@ interface SessionsPageData { items: SessionSummary[]; total: number; hasMore: bo
 type SessionsInfinite = InfiniteData<SessionsPageData, number>;
 export type ExportOutcome = "saved" | "cancelled" | "error";
 export type DeleteSegmentOutcome = { ok: true } | { ok: false; error: unknown };
-export interface UseHistoryOptions { live?: boolean; search?: string; favoritesOnly?: boolean }
+export interface UseHistoryOptions { live?: boolean; search?: string; favoritesOnly?: boolean; filter?: HistoryFilter }
 export interface UseHistoryResult {
   searching: boolean; sessions: SessionSummary[]; totalSessions: number; searchResults: SessionSearchResult[];
   isLoadingSessions: boolean; isFetchingSessions: boolean; sessionsError: unknown; retrySessions: () => void;
@@ -30,8 +30,11 @@ export interface UseHistoryResult {
   hasMore: boolean; isLoadingMore: boolean; loadMore: () => Promise<void>;
   audioPath: string | null; isLoadingAudioPath: boolean; loadAudioPath: (sessionId: number) => Promise<string | null>;
   deletingId: number | null; isClearing: boolean; exportingId: number | null;
-  removeSession: (sessionId: number) => Promise<boolean>; clearAll: () => Promise<boolean>; exportSession: (sessionId: number, format: ExportFormat) => Promise<ExportOutcome>;
-  exportLibrary: (format: ExportFormat) => Promise<ExportOutcome>; isExportingLibrary: boolean;
+  removeSession: (sessionId: number) => Promise<boolean>; clearAll: () => Promise<boolean>; exportSession: (sessionId: number, format: ExportFormat, options?: api.ExportOptions) => Promise<ExportOutcome>;
+  exportLibrary: (format: ExportFormat, variant?: ExportVariant) => Promise<ExportOutcome>; isExportingLibrary: boolean;
+  updateSegment: (segmentId: number, patch: api.SegmentEditPatch) => Promise<SubtitleSegment | null>;
+  cancelRetranslate: (sessionId: number) => Promise<boolean>;
+  retranslateSegments: (sessionId: number, segmentIds: number[], force: boolean) => Promise<number | null>;
   renameSession: (sessionId: number, title: string | null) => Promise<boolean>;
   retryingIds: ReadonlySet<number>; retrySegment: (segmentId: number) => Promise<SubtitleSegment | null>;
   retranslatingId: number | null; retranslateSession: (sessionId: number, onlyFailed: boolean) => Promise<number | null>;
@@ -57,8 +60,8 @@ function refreshSummaries(qc: QueryClient) {
   void qc.invalidateQueries({ queryKey: [SEARCH_KEY] });
 }
 /** 分页读取会话；收藏筛选时继续向后翻页直到凑满一页收藏或没有更多会话。 */
-async function loadSessionsPage(offset: number, limit: number, favoritesOnly: boolean): Promise<SessionsPageData> {
-  const first = await api.listSessionsPage(limit, offset);
+async function loadSessionsPage(offset: number, limit: number, favoritesOnly: boolean, filter?: HistoryFilter): Promise<SessionsPageData> {
+  const first = await api.listSessionsPage(limit, offset, filter);
   if (!favoritesOnly) {
     const nextOffset = offset + first.items.length;
     return { items: first.items, total: first.total, hasMore: first.items.length > 0 && nextOffset < first.total, nextOffset };
@@ -68,7 +71,7 @@ async function loadSessionsPage(offset: number, limit: number, favoritesOnly: bo
   let total = first.total;
   let exhausted = first.items.length === 0 || cursor >= total;
   while (favorites.length < limit && !exhausted) {
-    const page = await api.listSessionsPage(limit, cursor);
+    const page = await api.listSessionsPage(limit, cursor, filter);
     total = page.total;
     favorites.push(...page.items.filter((session) => session.favorite));
     cursor += page.items.length;
@@ -84,7 +87,7 @@ async function attempt<T>(fallback: T, label: string, run: () => Promise<T>, t: 
     return fallback;
   }
 }
-export function useHistory({ live = false, search = "", favoritesOnly = false }: UseHistoryOptions = {}): UseHistoryResult {
+export function useHistory({ live = false, search = "", favoritesOnly = false, filter }: UseHistoryOptions = {}): UseHistoryResult {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const [manualSelectedId, setManualSelectedId] = useState<number | null>(null);
@@ -96,16 +99,17 @@ export function useHistory({ live = false, search = "", favoritesOnly = false }:
   const [retranslatingId, setRetranslatingId] = useState<number | null>(null);
   const trimmedSearch = search.trim();
   const searching = trimmedSearch.length > 0;
+  const filterKey = filter === undefined ? "" : JSON.stringify(filter);
   const sessionsQuery = useInfiniteQuery({
-    queryKey: [...SESSIONS_KEY, "page", favoritesOnly ? "favorites" : "all"] as const,
-    queryFn: ({ pageParam }) => loadSessionsPage(pageParam, SESSION_PAGE_SIZE, favoritesOnly),
+    queryKey: [...SESSIONS_KEY, "page", favoritesOnly ? "favorites" : "all", filterKey] as const,
+    queryFn: ({ pageParam }) => loadSessionsPage(pageParam, SESSION_PAGE_SIZE, favoritesOnly, filter),
     initialPageParam: 0,
     getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextOffset : undefined),
     refetchOnMount: "always",
   });
   const sessionPages = sessionsQuery.data?.pages ?? EMPTY_PAGES;
   const baseSessions = sessionPages.flatMap((page) => page.items);
-  const searchQuery = useQuery({ queryKey: [SEARCH_KEY, trimmedSearch], queryFn: () => api.searchHistory(trimmedSearch), enabled: searching });
+  const searchQuery = useQuery({ queryKey: [SEARCH_KEY, trimmedSearch, filterKey], queryFn: () => api.searchHistory(trimmedSearch, filter), enabled: searching });
   const rawSearchResults = searchQuery.data ?? EMPTY;
   const searchResults = !searching ? EMPTY : favoritesOnly ? rawSearchResults.filter((result) => result.session.favorite) : rawSearchResults;
   const sessions = searching ? searchResults.map((result) => result.session) : baseSessions;
@@ -258,8 +262,8 @@ export function useHistory({ live = false, search = "", favoritesOnly = false }:
       refreshSummaries(queryClient);
     },
   });
-  const exportMutation = useMutation({ mutationFn: ({ sessionId, format }: { sessionId: number; format: ExportFormat }) => api.exportSession(sessionId, format) });
-  const libraryExportMutation = useMutation({ mutationFn: (format: ExportFormat) => api.exportLibrary(format) });
+  const exportMutation = useMutation({ mutationFn: ({ sessionId, format, options }: { sessionId: number; format: ExportFormat; options?: api.ExportOptions }) => api.exportSession(sessionId, format, options) });
+  const libraryExportMutation = useMutation({ mutationFn: ({ format, variant }: { format: ExportFormat; variant?: ExportVariant }) => api.exportLibrary(format, variant) });
   const pruneMutation = useMutation({ mutationFn: () => api.pruneHistory() });
   const backupMutation = useMutation({ mutationFn: () => api.backupData() });
   const restoreMutation = useMutation({ mutationFn: () => api.restoreBackup() });
@@ -267,9 +271,9 @@ export function useHistory({ live = false, search = "", favoritesOnly = false }:
   const segmentDeleteMutation = useMutation({ mutationFn: (segmentId: number) => api.deleteSegment(segmentId) });
   const removeSession = (sessionId: number) => attempt(false, "删除会话失败", () => deleteMutation.mutateAsync(sessionId).then(() => true), t);
   const clearAll = () => attempt(false, "清空历史失败", () => clearMutation.mutateAsync().then(() => true), t);
-  const exportSession = (sessionId: number, format: ExportFormat): Promise<ExportOutcome> =>
+  const exportSession = (sessionId: number, format: ExportFormat, options?: api.ExportOptions): Promise<ExportOutcome> =>
     attempt<ExportOutcome>("error", "导出失败", async () => {
-      const savedPath = await exportMutation.mutateAsync({ sessionId, format });
+      const savedPath = await exportMutation.mutateAsync({ sessionId, format, options });
       if (savedPath === null) {
         toast.message(t("已取消"));
         return "cancelled";
@@ -277,9 +281,9 @@ export function useHistory({ live = false, search = "", favoritesOnly = false }:
       toast.success(t("已导出到 {path}", { path: savedPath }));
       return "saved";
     }, t);
-  const exportLibrary = (format: ExportFormat): Promise<ExportOutcome> =>
+  const exportLibrary = (format: ExportFormat, variant?: ExportVariant): Promise<ExportOutcome> =>
     attempt<ExportOutcome>("error", "导出整库失败", async () => {
-      const savedPath = await libraryExportMutation.mutateAsync(format);
+      const savedPath = await libraryExportMutation.mutateAsync({ format, variant });
       if (savedPath === null) {
         toast.message(t("已取消"));
         return "cancelled";
@@ -348,6 +352,55 @@ export function useHistory({ live = false, search = "", favoritesOnly = false }:
       return { ok: false, error };
     }
   };
+  const updateSegment = async (segmentId: number, patch: api.SegmentEditPatch): Promise<SubtitleSegment | null> => {
+    try {
+      const updated = await api.updateSegment(segmentId, patch);
+      queryClient.setQueryData<SubtitleSegment[]>([SEGMENTS_KEY, updated.sessionId], (previous) => previous?.map((segment) => (segment.id === updated.id ? updated : segment)));
+      updateSearchResults(queryClient, (result) => result.matches.some((match) => match.id === updated.id) ? { ...result, matches: result.matches.map((match) => (match.id === updated.id ? updated : match)) } : result);
+      toast.success(t("已保存字幕修改"));
+      refreshSummaries(queryClient);
+      return updated;
+    } catch (error) {
+      toast.error(t("{prefix}：{error}", { prefix: t("保存字幕修改失败"), error: toErrorMessage(error) }));
+      return null;
+    }
+  };
+  const cancelRetranslate = async (sessionId: number): Promise<boolean> => {
+    try {
+      const cancelled = await api.cancelRetranslate(sessionId);
+      if (cancelled) toast.message(t("正在取消重译…"));
+      return cancelled;
+    } catch (error) {
+      toast.error(t("{prefix}：{error}", { prefix: t("取消重译失败"), error: toErrorMessage(error) }));
+      return false;
+    }
+  };
+  const retranslateSegments = async (sessionId: number, segmentIds: number[], force: boolean): Promise<number | null> => {
+    if (retranslatingRef.current !== null) return null;
+    retranslatingRef.current = sessionId;
+    setRetranslatingId(sessionId);
+    const toastId = toast.loading(t("正在重新翻译…"), { description: t("正在准备字幕段…") });
+    let unlisten: UnlistenFn | undefined;
+    try {
+      unlisten = await onRetranslateProgress((payload) => {
+        if (payload.sessionId !== sessionId) return;
+        toast.loading(t("正在重新翻译…"), { id: toastId, description: t("{done}/{total} 段", { done: payload.done, total: payload.total }) });
+      });
+      const count = await api.retranslateSegments(sessionId, segmentIds, force);
+      toast.success(t("已重新翻译 {count} 段", { count }), { id: toastId });
+      void queryClient.invalidateQueries({ queryKey: [SEGMENTS_KEY, sessionId] });
+      void queryClient.invalidateQueries({ queryKey: ["usage-stats"] });
+      refreshSummaries(queryClient);
+      return count;
+    } catch (error) {
+      toast.error(t("{prefix}：{error}", { prefix: t("重新翻译会话失败"), error: toErrorMessage(error) }), { id: toastId });
+      return null;
+    } finally {
+      unlisten?.();
+      retranslatingRef.current = null;
+      setRetranslatingId(null);
+    }
+  };
   const renameSession = (sessionId: number, title: string | null): Promise<boolean> =>
     attempt(false, "重命名失败", async () => {
       const normalized = title?.trim() || null;
@@ -369,7 +422,7 @@ export function useHistory({ live = false, search = "", favoritesOnly = false }:
     deletingId: deleteMutation.isPending ? (deleteMutation.variables ?? null) : null, isClearing: clearMutation.isPending,
     exportingId: exportMutation.isPending ? (exportMutation.variables?.sessionId ?? null) : null,
     removeSession, clearAll, exportSession, exportLibrary, isExportingLibrary: libraryExportMutation.isPending,
-    renameSession, retryingIds, retrySegment, retranslatingId, retranslateSession,
+    renameSession, retryingIds, retrySegment, retranslatingId, retranslateSession, updateSegment, cancelRetranslate, retranslateSegments,
     favoritePendingId: favoriteMutation.isPending ? (favoriteMutation.variables?.sessionId ?? null) : null, toggleFavorite,
     deletingSegmentId: segmentDeleteMutation.isPending ? (segmentDeleteMutation.variables ?? null) : null, deleteSegment,
     isPruningHistory: pruneMutation.isPending, pruneHistory,

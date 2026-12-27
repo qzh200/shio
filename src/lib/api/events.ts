@@ -1,10 +1,13 @@
 import type {
   AudioLevelPayload,
   InterimSubtitle,
+  MediaProgressPayload,
   ModelDownloadPayload,
+  OverlayPinPayload,
   PipelineDroppedPayload,
   PipelineErrorPayload,
   PipelineState,
+  PresetAutoSwitchedPayload,
   RetranslateProgressPayload,
   Settings,
   SubtitleSegment,
@@ -26,3 +29,6 @@ export const onSettingsChanged = (cb: (p: Settings) => void) => subscribe("setti
 export const onModelDownload = (cb: (p: ModelDownloadPayload) => void) => subscribe("model-download", cb);
 export const onUpdateProgress = (cb: (p: UpdateProgressPayload) => void) => subscribe("update-progress", cb);
 export const onNavigate = (cb: (page: string) => void) => subscribe("navigate", cb);
+export const onMediaProgress = (cb: (p: MediaProgressPayload) => void) => subscribe("media-progress", cb);
+export const onPresetAutoSwitched = (cb: (p: PresetAutoSwitchedPayload) => void) => subscribe("preset-auto-switched", cb);
+export const onOverlayPin = (cb: (p: OverlayPinPayload) => void) => subscribe("overlay-pin", cb);

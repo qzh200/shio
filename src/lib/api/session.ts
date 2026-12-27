@@ -4,7 +4,9 @@ import type {
   AudioDeviceInfo,
   AudioProcessInfo,
   AudioSourceKind,
+  MediaImportTask,
   PipelineState,
+  ProviderStatus,
   Settings,
   TranslateOutput,
 } from "@/types";
@@ -27,3 +29,7 @@ export const appInfo = () => invoke<AppInfo>("app_info");
 export const openDataDir = () => invoke<void>("open_data_dir");
 export const applyScenePreset = (id: string) => invoke<Settings>("apply_scene_preset", { id });
 export const toggleMicMute = () => invoke<boolean>("toggle_mic_mute");
+export const providerStatus = () => invoke<ProviderStatus>("provider_status");
+export const exportSessionAudio = (sessionId: number) => invoke<string | null>("export_session_audio", { sessionId });
+export const importMediaFile = () => invoke<MediaImportTask | null>("import_media_file");
+export const cancelMediaImport = (taskId: string) => invoke<boolean>("cancel_media_import", { taskId });

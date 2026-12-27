@@ -31,7 +31,7 @@ function AppContent() {
       unlisteners.forEach((unlisten) => unlisten());
     };
   }, [queryClient]);
-  const overlay = windowLabel === "overlay";
+  const overlay = windowLabel === "overlay" || windowLabel === "overlay-secondary";
   const toaster = <Toaster theme={resolvedTheme} position={overlay ? "bottom-center" : "bottom-right"} richColors closeButton toastOptions={overlay ? undefined : { classNames: { toast: "!rounded-xl !border !border-[var(--border-strong)] !shadow-lift !font-sans" } }} />;
   return <>{overlay ? <OverlayApp /> : <AppShell />}{toaster}</>;
 }

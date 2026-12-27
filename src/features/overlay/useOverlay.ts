@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { onAudioLevel, onPipelineState, onSettingsChanged, onSubtitle, onSubtitleInterim, type UnlistenFn } from "@/lib/api/events";
+import { onAudioLevel, onOverlayPin, onPipelineState, onSettingsChanged, onSubtitle, onSubtitleInterim, type UnlistenFn } from "@/lib/api/events";
 import { toErrorMessage } from "@/lib/api/errors";
-import { hideOverlay, showMainWindow, toggleOverlayShowOriginal, toggleOverlayShowTranslation } from "@/lib/api/overlay";
+import { getOverlayPin, hideOverlay, setOverlayPin, showMainWindow, snapOverlay, toggleOverlayShowOriginal, toggleOverlayShowTranslation } from "@/lib/api/overlay";
 import { getPipelineState, startSession, stopSession } from "@/lib/api/session";
 import { getSettings, patchSettings } from "@/lib/api/settings";
-import type { InterimSubtitle, OverlaySettings, PipelineState, Settings, SubtitleSegment } from "@/types";
+import type { InterimSubtitle, OverlaySettings, OverlaySnap, PipelineState, Settings, SubtitleSegment } from "@/types";
 const MAX_LINES = 50;
 const IDLE_STATE: PipelineState = { running: false, sessionId: null, phase: "idle", error: null };
 export function useOverlay() {
@@ -14,6 +14,8 @@ export function useOverlay() {
   const [interim, setInterim] = useState<InterimSubtitle | null>(null);
   const [state, setState] = useState<PipelineState>(IDLE_STATE);
   const [level, setLevel] = useState(0);
+  const [pinned, setPinned] = useState<SubtitleSegment | null>(null);
+  const secondary = useMemo(() => new URLSearchParams(window.location.search).get("mode") === "secondary", []);
   const receivedStateRef = useRef(false);
   const runningRef = useRef(false);
   const patchQueueRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -29,6 +31,7 @@ export function useOverlay() {
       setInterim((prev) => (prev && prev.sessionId === segment.sessionId && prev.original === segment.original ? null : prev));
     }));
     register(onSubtitleInterim(setInterim));
+    register(onOverlayPin((payload) => setPinned(payload.segment)));
     register(onPipelineState((next) => {
       receivedStateRef.current = true;
       runningRef.current = next.running;
@@ -43,6 +46,9 @@ export function useOverlay() {
       if (runningRef.current) setLevel(Number.isFinite(payload.rms) ? Math.min(1, Math.max(0, payload.rms)) : 0);
     }));
     getSettings().then((current) => { if (!disposed) setSettings(current); }).catch((err: unknown) => { if (!disposed) toast.error(toErrorMessage(err)); });
+    getOverlayPin()
+      .then((segment) => { if (!disposed) setPinned(segment); })
+      .catch((err: unknown) => console.error("读取固定字幕失败", err));
     getPipelineState()
       .then((current) => {
         if (disposed || receivedStateRef.current) return;
@@ -82,5 +88,7 @@ export function useOverlay() {
   const patchOverlay = useCallback((patch: Partial<OverlaySettings>) => {
     patchQueueRef.current = patchQueueRef.current.then(() => run(async () => setSettings(await patchSettings({ overlay: patch }))));
   }, [run]);
-  return { settings, lines, interim, state, level, start, stop, hide, openMain, toggleShowOriginal, toggleShowTranslation, patchOverlay };
+  const pin = useCallback((segmentId: number | null) => run(async () => setPinned(await setOverlayPin(segmentId))), [run]);
+  const snap = useCallback((slot: OverlaySnap) => run(async () => { await snapOverlay(slot); }), [run]);
+  return { settings, lines, interim, state, level, pinned, secondary, start, stop, hide, openMain, toggleShowOriginal, toggleShowTranslation, patchOverlay, pin, snap };
 }

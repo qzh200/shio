@@ -26,6 +26,8 @@ const SESSION: SessionSummary = {
   favorite: false,
   segmentCount: 2,
   preview: "hello",
+  tags: [],
+  summary: null,
 };
 
 const SEGMENTS: SubtitleSegment[] = [
@@ -41,6 +43,11 @@ const SEGMENTS: SubtitleSegment[] = [
     speaker: null,
     durationMs: 800,
     latencyMs: 320,
+    translatedExtra: [],
+    edited: false,
+    translationSkipped: false,
+    asrMs: 0,
+    translateMs: 0,
   },
   {
     id: 12,
@@ -54,6 +61,11 @@ const SEGMENTS: SubtitleSegment[] = [
     speaker: null,
     durationMs: 700,
     latencyMs: 1800,
+    translatedExtra: [],
+    edited: false,
+    translationSkipped: false,
+    asrMs: 0,
+    translateMs: 0,
   },
 ];
 
@@ -67,6 +79,7 @@ function setupInvoke(overrides: Record<string, unknown> = {}) {
       session_segments: [],
       session_audio_path: null,
       search_history: [],
+      list_tags: [],
       ...overrides,
     }),
   );
@@ -133,5 +146,38 @@ describe("HistoryPage", () => {
     expect(screen.getByText("无法读取数据库")).toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText("还没有历史记录")).toBeInTheDocument();
+  });
+
+  it("edits a subtitle, adds it to the glossary, creates a bookmark and tags the session", async () => {
+    const user = userEvent.setup();
+    setupInvoke({
+      list_sessions_page: { items: [SESSION], total: 1 },
+      session_segments: SEGMENTS,
+      list_tags: ["产品"],
+      update_segment: (args?: Record<string, unknown>) => ({ ...SEGMENTS[0], ...args, edited: true }),
+      add_bookmark: { id: 1, sessionId: 1, tsMs: SEGMENTS[0].tsMs, label: "hello", createdAt: "2026-12-25T10:00:00+08:00" },
+      set_session_tags: (args?: Record<string, unknown>) => args?.tags,
+      patch_settings: settings,
+    });
+    renderWithProviders(<HistoryPage />, { pipeline: true });
+    expect(await screen.findByText("你好")).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole("button", { name: "编辑字幕" })[0]);
+    const translatedInput = await screen.findByLabelText("译文");
+    await user.clear(translatedInput);
+    await user.type(translatedInput, "新译文");
+    await user.click(screen.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("update_segment", expect.objectContaining({ segmentId: 11, translated: "新译文" })));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await user.click(screen.getAllByRole("button", { name: "加入术语表" })[0]);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { translation: expect.objectContaining({ glossary: expect.stringContaining("hello => 新译文") }) } }));
+
+    await user.click(screen.getAllByRole("button", { name: "添加书签" })[0]);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("add_bookmark", { sessionId: 1, tsMs: SEGMENTS[0].tsMs, label: "hello" }));
+
+    const tagInput = screen.getByLabelText("添加标签");
+    await user.type(tagInput, "会议{Enter}");
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("set_session_tags", { sessionId: 1, tags: ["会议"] }));
   });
 });

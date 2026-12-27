@@ -36,7 +36,7 @@ const SECTIONS: Record<SettingsSectionId, (settings: Settings, running: boolean)
   translation: (settings) => <TranslationSection settings={settings} />,
   network: (settings) => <NetworkSection value={settings.proxy} />,
   overlay: (settings) => <OverlaySection value={settings.overlay} />,
-  appearance: (settings) => <AppearanceSection value={settings.general} />,
+  appearance: (settings) => <AppearanceSection value={settings.general} glossaryProfiles={settings.translation.glossaryProfiles} />,
   shortcuts: (settings) => <ShortcutsSection value={settings.general.shortcuts} />,
   about: (_, running) => <AboutDataSection running={running} />,
 };

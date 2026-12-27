@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { RotateCcw, X } from "lucide-react";
+import { Copy, RotateCcw, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { copyToClipboard } from "@/lib/clipboard";
 import type { ResolvedTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import type { OverlaySettings, OverlayStylePreset } from "@/types";
+import { getWebOverlayInfo } from "@/lib/api/overlay";
+import type { OverlayLayout, OverlaySettings, OverlaySnap, OverlayStylePreset, OverlayWindowMode, WebOverlayInfo } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
@@ -15,6 +17,7 @@ const COLOR_DEFAULTS: Record<ResolvedTheme, { background: string; text: string }
 const APPEARANCE_DEFAULTS: Partial<OverlaySettings> = {
   opacity: 0.86, fontSize: 22, maxLines: 3, showOriginal: true, contrast: "normal", backgroundColor: "", textColor: "",
   showTranslation: true, autoFont: false, fontFamily: "", stylePreset: "classic", highlightTerms: false, speakerLabels: true, directionLabels: false,
+  layout: "stacked", lineHeight: 1.35, textShadow: 50, textStroke: 0, backdropBlur: 0, highlightCurrent: true, autoDirection: true,
 };
 const STYLE_PRESET_OPTIONS: ReadonlyArray<{ value: OverlayStylePreset; label: string }> = [
   { value: "classic", label: "经典" },
@@ -29,6 +32,23 @@ const FONT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "Segoe UI", label: "Segoe UI" },
   { value: "Noto Sans SC", label: "Noto Sans SC" },
   { value: "KaiTi", label: "楷体" },
+];
+const WINDOW_MODE_OPTIONS: ReadonlyArray<{ value: OverlayWindowMode; label: string }> = [
+  { value: "single", label: "单窗口" },
+  { value: "split", label: "分屏双窗口" },
+];
+const LAYOUT_OPTIONS: ReadonlyArray<{ value: OverlayLayout; label: string }> = [
+  { value: "stacked", label: "上下排列" },
+  { value: "side-by-side", label: "左右并排" },
+];
+const SNAP_OPTIONS: ReadonlyArray<{ value: OverlaySnap; label: string }> = [
+  { value: "none", label: "不贴靠" },
+  { value: "top-center", label: "顶部居中" },
+  { value: "bottom-center", label: "底部居中" },
+  { value: "top-left", label: "左上角" },
+  { value: "top-right", label: "右上角" },
+  { value: "bottom-left", label: "左下角" },
+  { value: "bottom-right", label: "右下角" },
 ];
 interface CompactSliderProps {
   label: string; value: number; min: number; max: number; step: number; unit?: string; decimals?: number; disabled?: boolean;
@@ -97,27 +117,82 @@ function ColorField({ id, label, value, fallback, onCommit }: ColorFieldProps) {
     </div>
   );
 }
+function PortInput({ id, value, onCommit }: { id: string; value: number; onCommit: (port: number) => void }) {
+  const { t } = useI18n();
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => { setDraft(String(value)); }, [value]);
+  const commit = () => {
+    const parsed = Number.parseInt(draft, 10);
+    if (Number.isFinite(parsed) && parsed >= 1024 && parsed <= 65535) {
+      if (parsed !== value) onCommit(parsed);
+    } else {
+      setDraft(String(value));
+    }
+  };
+  return (
+    <input
+      id={id}
+      type="number"
+      min={1024}
+      max={65535}
+      aria-label={t("Web 悬浮窗端口")}
+      value={draft}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+      className="h-6 w-20 rounded-md border border-line-strong bg-[var(--surface-1)] px-1.5 font-mono text-[11px] text-ink focus-visible:border-primary focus-visible:outline-none"
+    />
+  );
+}
 export interface OverlaySettingsPanelProps {
   settings: OverlaySettings; theme: ResolvedTheme;
   onPatch: (patch: Partial<OverlaySettings>) => void;
+  onSnap?: (slot: OverlaySnap) => void;
   onClose: () => void;
 }
-/** 悬浮窗内的快捷设置面板：样式预设、字体、颜色、透明度、尺寸与显示开关。 */
-export function OverlaySettingsPanel({ settings, theme, onPatch, onClose }: OverlaySettingsPanelProps) {
+/** 悬浮窗内的快捷设置面板：样式预设、字体、颜色、透明度、尺寸、排版、贴靠与 Web 悬浮窗。 */
+export function OverlaySettingsPanel({ settings, theme, onPatch, onSnap, onClose }: OverlaySettingsPanelProps) {
   const { t } = useI18n();
   const defaults = COLOR_DEFAULTS[theme];
   const styleLocked = settings.stylePreset !== "classic" && settings.stylePreset !== "custom";
   const fontValue = settings.fontFamily && FONT_OPTIONS.some((option) => option.value === settings.fontFamily) ? settings.fontFamily : "default";
+  const [webInfo, setWebInfo] = useState<WebOverlayInfo | null>(null);
+  const webEnabled = settings.webOverlayEnabled || settings.remoteControlEnabled;
+  useEffect(() => {
+    if (!webEnabled) {
+      setWebInfo(null);
+      return;
+    }
+    let cancelled = false;
+    getWebOverlayInfo()
+      .then((info) => { if (!cancelled) setWebInfo(info); })
+      .catch(() => { if (!cancelled) setWebInfo(null); });
+    return () => { cancelled = true; };
+  }, [webEnabled, settings.webOverlayPort]);
   const switches: Array<{ id: string; label: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }> = [
     { id: "show-original", label: t("显示原文"), checked: settings.showOriginal, onChange: (showOriginal) => onPatch({ showOriginal }) },
     { id: "show-translation", label: t("显示译文"), checked: settings.showTranslation, onChange: (showTranslation) => onPatch({ showTranslation }) },
     { id: "speaker-labels", label: t("说话人标签"), checked: settings.speakerLabels, onChange: (speakerLabels) => onPatch({ speakerLabels }) },
     { id: "direction-labels", label: t("方向标签"), checked: settings.directionLabels, onChange: (directionLabels) => onPatch({ directionLabels }) },
     { id: "highlight-terms", label: t("关键词高亮"), checked: settings.highlightTerms, onChange: (highlightTerms) => onPatch({ highlightTerms }) },
+    { id: "highlight-current", label: t("高亮当前行"), checked: settings.highlightCurrent, onChange: (highlightCurrent) => onPatch({ highlightCurrent }) },
     { id: "auto-font", label: t("自动字号"), checked: settings.autoFont, onChange: (autoFont) => onPatch({ autoFont }) },
     { id: "contrast-high", label: t("高对比"), checked: settings.contrast === "high", disabled: styleLocked, onChange: (high) => onPatch({ contrast: high ? "high" : "normal" }) },
     { id: "locked", label: t("锁定位置"), checked: settings.locked, onChange: (locked) => onPatch({ locked }) },
+    { id: "follow-active-monitor", label: t("跟随活动显示器"), checked: settings.followActiveMonitor, onChange: (followActiveMonitor) => onPatch({ followActiveMonitor }) },
+    { id: "auto-direction", label: t("自动文字方向"), checked: settings.autoDirection, onChange: (autoDirection) => onPatch({ autoDirection }) },
+    { id: "web-overlay", label: t("Web 悬浮窗"), checked: settings.webOverlayEnabled, onChange: (webOverlayEnabled) => onPatch({ webOverlayEnabled }) },
+    { id: "remote-control", label: t("远程控制"), checked: settings.remoteControlEnabled, onChange: (remoteControlEnabled) => onPatch({ remoteControlEnabled }) },
   ];
+  const handleSnap = (value: string) => {
+    const slot = value as OverlaySnap;
+    if (slot === "none") {
+      onPatch({ snapPosition: "none" });
+      return;
+    }
+    if (onSnap) onSnap(slot);
+    else onPatch({ snapPosition: slot });
+  };
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
     window.addEventListener("keydown", handleKeyDown);
@@ -147,6 +222,27 @@ export function OverlaySettingsPanel({ settings, theme, onPatch, onClose }: Over
             <SelectContent>{FONT_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
           </Select>
         </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[11.5px] font-medium text-ink-muted">{t("窗口模式")}</span>
+          <Select value={settings.windowMode} onValueChange={(value) => onPatch({ windowMode: value as OverlayWindowMode })}>
+            <SelectTrigger aria-label={t("窗口模式")} className="h-7 w-[128px] px-2 text-[11.5px]"><SelectValue /></SelectTrigger>
+            <SelectContent>{WINDOW_MODE_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
+          </Select>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[11.5px] font-medium text-ink-muted">{t("排版")}</span>
+          <Select value={settings.layout} onValueChange={(value) => onPatch({ layout: value as OverlayLayout })}>
+            <SelectTrigger aria-label={t("排版")} className="h-7 w-[112px] px-2 text-[11.5px]"><SelectValue /></SelectTrigger>
+            <SelectContent>{LAYOUT_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
+          </Select>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[11.5px] font-medium text-ink-muted">{t("贴靠位置")}</span>
+          <Select value={settings.snapPosition} onValueChange={handleSnap}>
+            <SelectTrigger aria-label={t("贴靠位置")} className="h-7 w-[116px] px-2 text-[11.5px]"><SelectValue /></SelectTrigger>
+            <SelectContent>{SNAP_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
+          </Select>
+        </div>
       </div>
       {settings.stylePreset === "custom" ? (
         <div className="flex shrink-0 flex-wrap items-center gap-x-5 gap-y-1.5">
@@ -158,6 +254,10 @@ export function OverlaySettingsPanel({ settings, theme, onPatch, onClose }: Over
         <CompactSlider label={t("不透明度")} value={settings.opacity} min={0.2} max={1} step={0.01} decimals={2} disabled={styleLocked} onCommit={(opacity) => onPatch({ opacity })} />
         <CompactSlider label={t("字号")} value={settings.fontSize} min={14} max={48} step={1} unit="px" disabled={settings.autoFont} onCommit={(fontSize) => onPatch({ fontSize })} />
         <CompactSlider label={t("最大行数")} value={settings.maxLines} min={1} max={8} step={1} unit={t("行")} onCommit={(maxLines) => onPatch({ maxLines })} />
+        <CompactSlider label={t("行高")} value={settings.lineHeight} min={1} max={2.5} step={0.05} decimals={2} onCommit={(lineHeight) => onPatch({ lineHeight })} />
+        <CompactSlider label={t("文字阴影")} value={settings.textShadow} min={0} max={100} step={5} unit="%" onCommit={(textShadow) => onPatch({ textShadow })} />
+        <CompactSlider label={t("文字描边")} value={settings.textStroke} min={0} max={100} step={5} unit="%" onCommit={(textStroke) => onPatch({ textStroke })} />
+        <CompactSlider label={t("背景模糊")} value={settings.backdropBlur} min={0} max={40} step={1} unit="px" onCommit={(backdropBlur) => onPatch({ backdropBlur })} />
       </div>
       {styleLocked ? <p className="shrink-0 text-[11px] leading-relaxed text-ink-faint">{t("该预设使用固定的颜色与透明度，切换到自定义可调整。")}</p> : null}
       <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
@@ -168,6 +268,37 @@ export function OverlaySettingsPanel({ settings, theme, onPatch, onClose }: Over
           </label>
         ))}
       </div>
+      {webEnabled ? (
+        <div data-testid="overlay-web-info" className="flex shrink-0 flex-col gap-1.5 rounded-lg border border-line bg-[var(--surface-2)] p-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="overlay-web-port" className="font-medium text-ink-muted">{t("端口")}</label>
+            <PortInput id="overlay-web-port" value={settings.webOverlayPort} onCommit={(webOverlayPort) => onPatch({ webOverlayPort })} />
+            {webInfo ? (
+              <span className="min-w-0 truncate font-mono text-[10.5px] text-ink-faint" title={webInfo.token}>{t("令牌")}：{webInfo.token || "—"}</span>
+            ) : (
+              <span className="text-ink-faint">{t("正在启动 Web 悬浮窗服务…")}</span>
+            )}
+          </div>
+          {webInfo ? (
+            <div className="flex flex-col gap-1">
+              {settings.webOverlayEnabled ? (
+                <div className="flex items-center gap-1.5">
+                  <span className="shrink-0 text-ink-muted">{t("浏览器源")}</span>
+                  <code className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-ink" title={webInfo.url}>{webInfo.url}</code>
+                  <button type="button" aria-label={t("复制 Web 悬浮窗地址")} onClick={() => void copyToClipboard(webInfo.url, t)} className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-[var(--surface-3)] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"><Copy className="h-3 w-3" aria-hidden="true" /></button>
+                </div>
+              ) : null}
+              {settings.remoteControlEnabled ? (
+                <div className="flex items-center gap-1.5">
+                  <span className="shrink-0 text-ink-muted">{t("远程控制")}</span>
+                  <code className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-ink" title={webInfo.remoteUrl}>{webInfo.remoteUrl}</code>
+                  <button type="button" aria-label={t("复制远程控制地址")} onClick={() => void copyToClipboard(webInfo.remoteUrl, t)} className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-[var(--surface-3)] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"><Copy className="h-3 w-3" aria-hidden="true" /></button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   );
 }

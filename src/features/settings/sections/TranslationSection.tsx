@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Copy, Download, LoaderCircle, RefreshCw, Save, Sparkles, Trash2, Upload } from "lucide-react";
+import { Copy, Download, LoaderCircle, Plus, RefreshCw, Save, Sparkles, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { clearTranslationCache, detectDocker, exportGlossary, importGlossary } from "@/lib/api/providers";
@@ -8,7 +8,7 @@ import { testTranslation } from "@/lib/api/session";
 import { copyToClipboard } from "@/lib/clipboard";
 import { useI18n } from "@/lib/i18n";
 import { languageLabel, AUTO_LANGUAGE, LANGUAGES } from "@/lib/languages";
-import { TRANSLATION_PROVIDER_OPTIONS } from "@/lib/providers";
+import { TRANSLATION_LABELS, TRANSLATION_PROVIDER_OPTIONS } from "@/lib/providers";
 import { cn } from "@/lib/utils";
 import type { GlossaryProfile, Settings, TranslateOutput, TranslationProviderKind } from "@/types";
 import { Badge } from "@/components/ui/badge";
@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { BusyButton, ConfirmDialog, Field, NumberSliderField, SettingTextarea, SwitchRow, TextRow } from "@/components/settings/fields";
+import { BusyButton, ConfirmDialog, Field, NumberSliderField, SettingTextInput, SettingTextarea, SwitchRow, TextRow } from "@/components/settings/fields";
 import { TranslationProviderFields } from "@/components/settings/TranslationProviderFields";
 import { useProviderTest } from "../useSettings";
 const TEST_SENTENCE = "Hello, how are you?";
@@ -48,7 +48,10 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
   const fallbackOptions = TRANSLATION_PROVIDER_OPTIONS.filter((option) => option.value !== value.provider);
   const secondaryBase = LANGUAGES.filter((language) => language.code !== value.targetLanguage);
   const secondaryOptions = secondaryBase.some((language) => language.code === value.secondaryTargetLanguage) ? secondaryBase : [{ code: value.secondaryTargetLanguage, name: languageLabel(value.secondaryTargetLanguage) }, ...secondaryBase];
+  const extraLanguageOptions = LANGUAGES.filter((language) => language.code !== value.targetLanguage && language.code !== value.secondaryTargetLanguage);
+  const speakerEntries = Object.entries(value.speakerLanguages);
   const activeProfileId = value.glossaryProfiles.find((profile) => profile.content === value.glossary)?.id ?? null;
+  const sanitizeExtras = (extras: string[], targetLanguage: string, secondaryTargetLanguage: string) => extras.filter((lang) => lang !== targetLanguage && lang !== secondaryTargetLanguage);
   const handleProviderChange = (provider: TranslationProviderKind) => {
     if (provider === value.provider) return;
     reset();
@@ -56,21 +59,54 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
   };
   const handleTargetLanguageChange = (targetLanguage: string) => {
     if (targetLanguage === value.targetLanguage) return;
+    const extraTargetLanguages = sanitizeExtras(value.extraTargetLanguages, targetLanguage, value.secondaryTargetLanguage);
     if (value.bidirectional && targetLanguage === value.secondaryTargetLanguage) {
       const fallback = LANGUAGES.find((language) => language.code !== targetLanguage)?.code ?? value.secondaryTargetLanguage;
-      void apply({ translation: { targetLanguage, secondaryTargetLanguage: fallback } });
+      void apply({ translation: { targetLanguage, secondaryTargetLanguage: fallback, extraTargetLanguages: sanitizeExtras(extraTargetLanguages, targetLanguage, fallback) } });
       return;
     }
-    void apply({ translation: { targetLanguage } });
+    void apply({ translation: { targetLanguage, extraTargetLanguages } });
   };
   const handleBidirectionalChange = (bidirectional: boolean) => {
     if (!bidirectional) { void apply({ translation: { bidirectional: false } }); return; }
     if (value.secondaryTargetLanguage === value.targetLanguage) {
       const fallback = LANGUAGES.find((language) => language.code !== value.targetLanguage)?.code ?? value.secondaryTargetLanguage;
-      void apply({ translation: { bidirectional: true, secondaryTargetLanguage: fallback } });
+      void apply({ translation: { bidirectional: true, secondaryTargetLanguage: fallback, extraTargetLanguages: sanitizeExtras(value.extraTargetLanguages, value.targetLanguage, fallback) } });
       return;
     }
     void apply({ translation: { bidirectional: true } });
+  };
+  const handleSecondaryLanguageChange = (secondaryTargetLanguage: string) => {
+    if (secondaryTargetLanguage === value.secondaryTargetLanguage) return;
+    void apply({ translation: { secondaryTargetLanguage, extraTargetLanguages: sanitizeExtras(value.extraTargetLanguages, value.targetLanguage, secondaryTargetLanguage) } });
+  };
+  const toggleExtraLanguage = (code: string, enabled: boolean) => {
+    const selected = enabled ? [...value.extraTargetLanguages.filter((item) => item !== code), code] : value.extraTargetLanguages.filter((item) => item !== code);
+    const ordered = LANGUAGES.map((language) => language.code).filter((item) => selected.includes(item));
+    void apply({ translation: { extraTargetLanguages: ordered } });
+  };
+  const addSpeakerLanguage = () => {
+    let index = speakerEntries.length + 1;
+    while (Object.prototype.hasOwnProperty.call(value.speakerLanguages, `说话人 ${index}`)) index += 1;
+    void apply({ translation: { speakerLanguages: { ...value.speakerLanguages, [`说话人 ${index}`]: value.targetLanguage } } });
+  };
+  const renameSpeakerLanguage = (from: string, raw: string) => {
+    const to = raw.trim();
+    if (to === from) return;
+    if (to === "") { toast.error(t("说话人名称不能为空")); return; }
+    if (Object.prototype.hasOwnProperty.call(value.speakerLanguages, to)) { toast.error(t("说话人名称已存在")); return; }
+    const next: Record<string, string> = {};
+    for (const [label, lang] of speakerEntries) next[label === from ? to : label] = lang;
+    void apply({ translation: { speakerLanguages: next } });
+  };
+  const setSpeakerLanguage = (label: string, lang: string) => {
+    if (value.speakerLanguages[label] === lang) return;
+    void apply({ translation: { speakerLanguages: { ...value.speakerLanguages, [label]: lang } } });
+  };
+  const removeSpeakerLanguage = (label: string) => {
+    const next = { ...value.speakerLanguages };
+    delete next[label];
+    void apply({ translation: { speakerLanguages: next } });
   };
   const toggleFallback = (provider: TranslationProviderKind, enabled: boolean) => {
     const selected = enabled ? [...value.fallbackProviders.filter((item) => item !== value.provider), provider] : value.fallbackProviders.filter((item) => item !== provider);
@@ -135,6 +171,8 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
         <Field id="settings-translation-target" label={t("目标语言")}><LanguageSelect id="settings-translation-target" ariaLabel={t("目标语言")} value={value.targetLanguage} onChange={handleTargetLanguageChange} /></Field>
       </div>
       {showDeeplWarning ? <p className="text-[11.5px] leading-relaxed text-warning-text">{t("DeepL 不支持当前目标语言，译文可能失败；请更换目标语言或翻译服务。")}</p> : null}
+      <SwitchRow id="settings-translation-enabled" label={t("启用翻译")} description={t("关闭后仅识别语音并显示原文，不调用翻译服务。")} checked={value.enabled} onCheckedChange={(enabled) => void apply({ translation: { enabled } })} />
+      {!value.enabled ? <p role="status" className="rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-3.5 py-3 text-[11.5px] leading-relaxed text-ink-muted">{t("翻译已关闭：字幕只显示原文，术语表、重试与缓存设置不会生效。")}</p> : null}
       <TranslationProviderFields idPrefix="settings-translation" value={value} hideLibreBaseUrl={value.provider === "libretranslate"} onCommit={(translationPatch) => apply({ translation: translationPatch })} />
       {value.provider === "libretranslate" ? (
         <div className="panel-inset flex flex-col gap-4 p-4">
@@ -205,6 +243,7 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
           <NumberSliderField label={t("重试基础间隔")} value={value.retryBaseDelayMs} min={100} max={5000} step={100} unit="ms" hint={t("指数退避的起始等待时间，后续每次重试按倍数递增。")} onCommit={(retryBaseDelayMs) => void apply({ translation: { retryBaseDelayMs } })} />
           <SwitchRow id="settings-translation-cache-enabled" label={t("启用翻译缓存")} description={t("相同原文在短时间内复用译文，减少重复请求。")} checked={value.cacheEnabled} onCheckedChange={(cacheEnabled) => void apply({ translation: { cacheEnabled } })} />
           <SwitchRow id="settings-translation-glossary-check" label={t("术语表校验")} description={t("翻译后检查译文是否遗漏术语表中的译法。")} checked={value.glossaryCheck} onCheckedChange={(glossaryCheck) => void apply({ translation: { glossaryCheck } })} />
+          <SwitchRow id="settings-translation-speculative" label={t("推测翻译")} description={t("流式识别时提前翻译未完成字幕，降低最终字幕延迟。")} checked={value.speculativeTranslation} onCheckedChange={(speculativeTranslation) => void apply({ translation: { speculativeTranslation } })} />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-3.5 py-3">
           <div className="min-w-0 space-y-1"><p className="text-[12.5px] font-medium text-ink">{t("翻译缓存")}</p><p className="text-[11px] leading-relaxed text-ink-faint">{t("清空后相同原文会重新请求翻译服务。")}</p></div>
@@ -225,7 +264,7 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
         <SwitchRow id="settings-translation-bidirectional" label={t("双向翻译")} description={t("同时翻译为主目标语言与次要目标语言，适合中英互译。")} checked={value.bidirectional} onCheckedChange={handleBidirectionalChange} />
         {value.bidirectional ? (
           <Field id="settings-translation-secondary-target" label={t("次要目标语言")}>
-            <Select value={value.secondaryTargetLanguage} onValueChange={(secondaryTargetLanguage) => { if (secondaryTargetLanguage !== value.secondaryTargetLanguage) void apply({ translation: { secondaryTargetLanguage } }); }}>
+            <Select value={value.secondaryTargetLanguage} onValueChange={handleSecondaryLanguageChange}>
               <SelectTrigger id="settings-translation-secondary-target" aria-label={t("次要目标语言")}><SelectValue placeholder={t("选择语言")} /></SelectTrigger>
               <SelectContent>{secondaryOptions.map((option) => <SelectItem key={option.code} value={option.code}>{option.name}</SelectItem>)}</SelectContent>
             </Select>
@@ -233,12 +272,43 @@ export function TranslationSection({ settings }: TranslationSectionProps) {
           </Field>
         ) : null}
       </div>
+      <div className="flex flex-col gap-2 border-t border-line pt-5">
+        <span id="settings-translation-extra-label" className="text-xs font-medium text-ink-muted">{t("额外目标语言")}</span>
+        <div role="group" aria-labelledby="settings-translation-extra-label" className="flex flex-wrap gap-2">
+          {extraLanguageOptions.map((language) => {
+            const active = value.extraTargetLanguages.includes(language.code);
+            return <button key={language.code} type="button" aria-pressed={active} onClick={() => toggleExtraLanguage(language.code, !active)} className={cn("rounded-lg border px-3 py-1.5 text-[12.5px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60", active ? "border-primary/35 bg-accent-soft text-ink" : "border-line text-ink-muted hover:bg-[var(--surface-2)] hover:text-ink")}>{language.name}</button>;
+          })}
+        </div>
+        <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("在目标语言与次要目标语言之外，同时把每条字幕翻译为这些语言。")}</p>
+        {value.extraTargetLanguages.length > 0 ? <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("已选择：{languages}", { languages: value.extraTargetLanguages.map((code) => languageLabel(code)).join("、") })}</p> : null}
+      </div>
+      <div className="flex flex-col gap-3 border-t border-line pt-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 space-y-1">
+            <span className="text-xs font-medium text-ink-muted">{t("说话人语言映射")}</span>
+            <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("为指定说话人单独设置目标语言；未映射的说话人使用默认目标语言。")}</p>
+          </div>
+          <Button type="button" variant="outline" size="sm" onClick={addSpeakerLanguage}><Plus aria-hidden="true" />{t("添加说话人")}</Button>
+        </div>
+        {speakerEntries.length === 0 ? <p className="text-xs leading-relaxed text-ink-muted">{t("还没有说话人语言映射。")}</p> : (
+          <ul aria-label={t("说话人语言映射")} className="flex flex-col gap-2">
+            {speakerEntries.map(([label, lang]) => (
+              <li key={label} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-2">
+                <SettingTextInput id={`settings-translation-speaker-${label}`} ariaLabel={t("说话人名称")} value={label} placeholder={t("例如：说话人 1")} onCommit={(next) => renameSpeakerLanguage(label, next)} />
+                <LanguageSelect id={`settings-translation-speaker-lang-${label}`} ariaLabel={t("说话人目标语言")} value={lang} onChange={(next) => setSpeakerLanguage(label, next)} />
+                <Button type="button" variant="ghost" size="icon-sm" aria-label={t("删除说话人映射 {name}", { name: label })} onClick={() => removeSpeakerLanguage(label)} className="text-ink-faint hover:bg-destructive/10 hover:text-destructive-text"><Trash2 aria-hidden="true" /></Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
       <div className="flex flex-col gap-3 border-t border-line pt-5">
         <div className="flex flex-wrap items-center gap-3">
           <BusyButton variant="outline" icon={Sparkles} busy={testing} onClick={() => void test()}>{t("测试翻译")}</BusyButton>
           <span className="text-[11.5px] text-ink-faint">{t("使用当前配置试译：“{sentence}”", { sentence: TEST_SENTENCE })}</span>
         </div>
-        {result ? <div role="status" className="panel-inset px-3.5 py-3"><p className="text-[11px] font-medium text-success-text">{t("译文")}{result.detectedSource ? ` · ${t("检测到 {language}", { language: t(languageLabel(result.detectedSource)) })}` : ""}</p><p className="mt-1 whitespace-pre-wrap break-words text-sm text-ink">{result.text}</p></div> : null}
+        {result ? <div role="status" className="panel-inset px-3.5 py-3"><p className="text-[11px] font-medium text-success-text">{t("译文")}{result.detectedSource ? ` · ${t("检测到 {language}", { language: t(languageLabel(result.detectedSource)) })}` : ""}{result.provider ? ` · ${t("服务商")} ${t(TRANSLATION_LABELS[result.provider as TranslationProviderKind] ?? result.provider)}` : ""}{result.tokensIn !== null || result.tokensOut !== null ? ` · ${t("Token")} ${result.tokensIn ?? 0}/${result.tokensOut ?? 0}` : ""}</p><p className="mt-1 whitespace-pre-wrap break-words text-sm text-ink">{result.text}</p></div> : null}
         {failure ? <p role="alert" className="break-words text-xs text-destructive-text">{t("测试翻译失败：{failure}", { failure })}</p> : null}
       </div>
       <Dialog open={profileDialogOpen} onOpenChange={(open) => { if (!open && !savingProfile) setProfileDialogOpen(false); }}>

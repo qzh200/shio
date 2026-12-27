@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Eye, EyeOff, FileDown, FolderOpen, Keyboard, Languages, Layers, Lock, Mic, MicOff, Monitor, Moon, MousePointerClick, Move, Pause, Play, RefreshCw, Search, Sparkles, Square, Sun, Unlock, type LucideIcon } from "lucide-react";
+import { Check, Eye, EyeOff, FileDown, FolderOpen, Keyboard, Languages, Layers, Lock, Mic, MicOff, Monitor, Moon, MousePointerClick, Move, Pause, Play, RefreshCw, RotateCcw, Search, ShieldCheck, Sparkles, Square, Sun, Unlock, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
-import { checkUpdate, exportDiagnostics, runtimeStats, UPDATE_INFO_QUERY_KEY } from "@/lib/api/app";
-import { cycleTargetLanguage, resetOverlayPosition, setOverlayClickThrough, setOverlayPreset, toggleOverlay, toggleOverlayShowOriginal, toggleOverlayShowTranslation } from "@/lib/api/overlay";
+import { checkUpdate, exportDiagnostics, resetRuntimeStats, runtimeStats, UPDATE_INFO_QUERY_KEY } from "@/lib/api/app";
+import { cycleScenePreset, cycleTargetLanguage, resetOverlayPosition, setOverlayClickThrough, setOverlayPreset, toggleOverlay, toggleOverlayShowOriginal, toggleOverlayShowTranslation } from "@/lib/api/overlay";
 import { getSettings } from "@/lib/api/settings";
+import { syncNow } from "@/lib/api/sync";
 import { applyScenePreset, openDataDir, toggleMicMute } from "@/lib/api/session";
 import { PAGES, type PageKey, type SettingsSectionId } from "@/lib/navigation";
 import { AUDIO_SOURCE_ICONS, PAGE_ICONS, SETTINGS_SECTION_ICONS } from "@/lib/icons";
@@ -80,6 +81,7 @@ export function CommandPalette({ open, onOpenChange, page, onNavigate, onOpenOnb
       { id: "overlay-toggle", section: "会话", label: t("显示 / 隐藏悬浮字幕窗"), keywords: "overlay window caption 悬浮窗 字幕", icon: Eye, run: () => attempt(toggleOverlay, "切换悬浮窗失败", () => {}, t) },
       { id: "session-mic-mute", section: "会话", label: micMuted ? t("取消静音") : t("静音麦克风"), keywords: "mic mute unmute microphone 麦克风 静音 取消静音 声音", icon: micMuted ? Mic : MicOff, run: () => attempt(toggleMicMute, micMuted ? "取消静音失败" : "静音麦克风失败", (muted) => { queryClient.setQueryData<RuntimeStatsSnapshot>(["runtime-stats"], (previous) => previous ? { ...previous, micMuted: muted } : previous); toast.success(muted ? t("麦克风已静音") : t("麦克风已取消静音")); }, t) },
       { id: "session-cycle-target-language", section: "会话", label: t("切换目标语言"), keywords: "target language switch cycle translate 目标语言 切换 语言 翻译", icon: Languages, run: () => attempt(cycleTargetLanguage, "切换目标语言失败", (saved) => { cache(saved); toast.success(t("目标语言已切换：{language}", { language: saved.translation.targetLanguage })); }, t) },
+      { id: "session-cycle-preset", section: "会话", label: t("切换到下一个场景预设"), keywords: "cycle preset scene 切换 场景 预设 下一个", icon: Layers, run: () => attempt(cycleScenePreset, "切换预设失败", (saved) => { cache(saved); if (saved.general.presets.length <= 1) toast.message(t("当前只有一个场景预设，无需切换")); else toast.success(t("已切换场景预设")); }, t) },
     ];
     if (state.running) session.splice(1, 0, { id: "session-pause", section: "会话", label: state.phase === "paused" ? t("继续翻译") : t("暂停翻译"), keywords: "pause resume 暂停 继续 翻译 会话", icon: state.phase === "paused" ? Play : Pause, run: () => attempt(state.phase === "paused" ? resume : pause, state.phase === "paused" ? "继续翻译失败" : "暂停翻译失败", () => { toast.message(state.phase === "paused" ? t("已继续翻译") : t("已暂停翻译")); }, t) });
     const currentPreset = settings ? activePresetId(settings) : "";
@@ -98,10 +100,14 @@ export function CommandPalette({ open, onOpenChange, page, onNavigate, onOpenOnb
       { id: "overlay-reset-position", section: "悬浮窗", label: t("重置悬浮窗位置"), keywords: "overlay reset position move 重置 悬浮窗 位置 复位", icon: Move, run: () => attempt(resetOverlayPosition, "重置悬浮窗位置失败", (saved) => { cache(saved); toast.success(t("悬浮窗位置已重置")); }, t) },
     ];
     const appearance: PaletteCommand[] = THEME_COMMANDS.map<PaletteCommand>((item) => ({ id: `theme-${item.mode}`, section: "界面", label: t("主题：{theme}", { theme: t(item.label) }), hint: settings?.general.theme === item.mode ? t("当前") : undefined, keywords: item.keywords, icon: item.icon, run: async () => { const saved = await patchSettings({ general: { theme: item.mode } }); if (saved) toast.success(t("外观已切换：{theme}", { theme: t(item.label) })); } }));
+    const privacyMode = settings?.history.enabled === false;
+    appearance.push({ id: "privacy-toggle", section: "界面", label: privacyMode ? t("关闭隐私模式") : t("开启隐私模式"), keywords: "privacy mode history save 隐私模式 历史 不保存 记录 开关 切换", icon: ShieldCheck, run: async () => { const saved = await patchSettings({ history: { enabled: privacyMode } }); if (saved) toast.success(privacyMode ? t("已关闭隐私模式") : t("已开启隐私模式，不保存历史记录")); } });
     const settingsJumps: PaletteCommand[] = [
       ...SETTINGS_SECTION_COMMANDS.map<PaletteCommand>((item) => ({ id: item.id, section: "设置", label: t(item.label), keywords: item.keywords, icon: SETTINGS_SECTION_ICONS[item.section], run: () => onNavigate("settings", item.section) })),
       { id: "app-check-update", section: "设置", label: t("检查更新"), keywords: "check update version upgrade 检查 更新 版本 升级", icon: RefreshCw, run: () => attempt(checkUpdate, "检查更新失败", (info) => { queryClient.setQueryData(UPDATE_INFO_QUERY_KEY, info); toast.success(info ? t("发现新版本 v{version}", { version: info.version }) : t("已是最新版本")); }, t) },
       { id: "app-open-data-dir", section: "设置", label: t("打开数据目录"), keywords: "open data dir folder logs 打开 数据目录 文件夹 日志", icon: FolderOpen, run: () => attempt(openDataDir, "打开数据目录失败", () => {}, t) },
+      { id: "app-sync-now", section: "设置", label: t("立即同步"), keywords: "sync now cloud folder device 同步 立即同步 网盘 多设备", icon: RefreshCw, run: () => attempt(syncNow, "立即同步失败", (result) => { toast.success(t("同步完成：导入 {imported} 个会话（跳过 {skipped}），导出 {exported} 个会话", { imported: result.importedSessions, skipped: result.skippedSessions, exported: result.exportedSessions })); for (const queryKey of [["sessions"], ["usage-report"], ["usage-stats"]]) void queryClient.invalidateQueries({ queryKey }); }, t) },
+      { id: "app-reset-runtime", section: "设置", label: t("清零运行时统计"), keywords: "runtime stats reset counters 运行时 统计 清零 重置", icon: RotateCcw, run: () => attempt(resetRuntimeStats, "清零运行时统计失败", (snapshot) => { queryClient.setQueryData(["runtime-stats"], snapshot); toast.success(t("运行时统计已清零")); }, t) },
       { id: "app-export-diagnostics", section: "设置", label: t("导出诊断信息"), keywords: "export diagnostics log 导出 诊断 信息 日志", icon: FileDown, run: () => attempt(exportDiagnostics, "导出诊断信息失败", (path) => { if (path) toast.success(t("诊断信息已导出至 {path}", { path })); else toast.message(t("已取消导出诊断信息")); }, t) },
       { id: "onboarding-reopen", section: "设置", label: t("重新打开使用引导"), keywords: "onboarding welcome guide tutorial 引导 欢迎 重新打开 教程 使用引导", icon: Sparkles, run: () => onOpenOnboarding() },
       { id: "shortcuts-help", section: "设置", label: t("查看快捷键"), keywords: "shortcuts keyboard help ? 快捷键 帮助 查看", icon: Keyboard, run: () => onOpenShortcutHelp() },

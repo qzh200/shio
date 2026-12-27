@@ -1,37 +1,56 @@
 import { useState } from "react";
-import { Monitor, Moon, Pencil, Plus, Save, Sun, Trash2, type LucideIcon } from "lucide-react";
+import { Download, Monitor, Moon, Pencil, Plus, Save, Sun, Trash2, Upload, X, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
+import { toErrorMessage } from "@/lib/api/errors";
+import { removeAppRule, upsertAppRule } from "@/lib/api/automation";
+import { exportPresets, importPresets } from "@/lib/api/settings";
 import { AUDIO_SOURCE_OPTIONS } from "@/lib/icons";
 import { useI18n } from "@/lib/i18n";
 import { languageLabel, LANGUAGES } from "@/lib/languages";
 import { ASR_LABELS, ASR_PROVIDER_OPTIONS, TRANSLATION_LABELS, TRANSLATION_PROVIDER_OPTIONS } from "@/lib/providers";
-import type { AsrProviderKind, AudioSourceKind, CloseBehavior, GeneralSettings, OverlayStylePreset, ScenePreset, ThemeMode, TranslationProviderKind } from "@/types";
+import type {
+  AsrProviderKind,
+  AudioSourceKind,
+  CloseBehavior,
+  GeneralSettings,
+  GlossaryProfile,
+  LlmDomainPreset,
+  OverlaySnap,
+  OverlayStylePreset,
+  ScenePreset,
+  ThemeMode,
+  TranslationProviderKind,
+} from "@/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { BusyButton, ConfirmDialog, Field, SwitchRow } from "@/components/settings/fields";
+import { BusyButton, ConfirmDialog, Field, SubHeading, SwitchRow } from "@/components/settings/fields";
 import { SegmentedField } from "@/components/settings/SegmentedField";
-import { OVERLAY_STYLE_PRESET_OPTIONS, UI_LANGUAGE_OPTIONS } from "@/components/settings/options";
+import { LLM_DOMAIN_OPTIONS, OVERLAY_SNAP_OPTIONS, OVERLAY_STYLE_PRESET_OPTIONS, UI_LANGUAGE_OPTIONS } from "@/components/settings/options";
 import { usePatchSettings } from "../useSettings";
 const THEME_OPTIONS: ReadonlyArray<{ value: ThemeMode; label: string; icon: LucideIcon }> = [{ value: "system", label: "跟随系统", icon: Monitor }, { value: "light", label: "浅色", icon: Sun }, { value: "dark", label: "深色", icon: Moon }];
 const CLOSE_BEHAVIOR_OPTIONS: ReadonlyArray<{ value: CloseBehavior; label: string }> = [{ value: "tray", label: "最小化到托盘" }, { value: "quit", label: "退出程序" }];
 const NEW_PRESET_ID_PREFIX = "custom";
+const NO_GLOSSARY = "__none__";
 function createPresetId(): string {
   return `${NEW_PRESET_ID_PREFIX}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 function emptyPreset(): ScenePreset {
-  return { id: "", name: "", audioSource: "loopback", asrProvider: "whisper_local", translationProvider: "google", targetLanguage: "zh-CN", overlayStyle: "classic", builtin: false };
+  return { id: "", name: "", audioSource: "loopback", asrProvider: "whisper_local", translationProvider: "google", targetLanguage: "zh-CN", overlayStyle: "classic", builtin: false, glossaryProfileId: "", fallbackProviders: [], diarizationEnabled: false, llmDomainPreset: "general", showOverlay: true, snapPosition: "none" };
 }
-export interface AppearanceSectionProps { value: GeneralSettings }
-/** 外观与行为：主题、界面语言、窗口行为、错误通知与场景预设编辑。 */
-export function AppearanceSection({ value }: AppearanceSectionProps) {
+export interface AppearanceSectionProps { value: GeneralSettings; glossaryProfiles: GlossaryProfile[] }
+/** 外观与行为：主题、界面语言、窗口行为、错误通知、场景预设编辑与前台应用自动切换规则。 */
+export function AppearanceSection({ value, glossaryProfiles }: AppearanceSectionProps) {
   const { t } = useI18n();
   const patch = usePatchSettings();
   const commit = (next: Partial<GeneralSettings>) => void patch({ general: next });
   const [editing, setEditing] = useState<{ index: number; draft: ScenePreset } | null>(null), [savingPreset, setSavingPreset] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ index: number; preset: ScenePreset } | null>(null), [deletingPreset, setDeletingPreset] = useState(false);
+  const [presetBusy, setPresetBusy] = useState<null | "import" | "export">(null);
+  const [ruleProcess, setRuleProcess] = useState(""), [rulePresetId, setRulePresetId] = useState(value.presets[0]?.id ?? ""), [savingRule, setSavingRule] = useState(false), [ruleError, setRuleError] = useState<string | null>(null);
+  const selectedRulePreset = value.presets.some((preset) => preset.id === rulePresetId) ? rulePresetId : (value.presets[0]?.id ?? "");
   const updateDraft = (next: Partial<ScenePreset>) => setEditing((current) => (current ? { ...current, draft: { ...current.draft, ...next } } : current));
   const openNewPreset = () => setEditing({ index: -1, draft: emptyPreset() });
   const openEditPreset = (preset: ScenePreset, index: number) => setEditing({ index, draft: { ...preset, builtin: false } });
@@ -42,7 +61,13 @@ export function AppearanceSection({ value }: AppearanceSectionProps) {
     if (name === "") return;
     setSavingPreset(true);
     try {
-      const preset: ScenePreset = { ...current.draft, name, id: current.index >= 0 && current.draft.id !== "" ? current.draft.id : createPresetId(), builtin: false };
+      const preset: ScenePreset = {
+        ...current.draft,
+        name,
+        id: current.index >= 0 && current.draft.id !== "" ? current.draft.id : createPresetId(),
+        builtin: false,
+        fallbackProviders: current.draft.fallbackProviders.filter((provider) => provider !== current.draft.translationProvider),
+      };
       const presets = current.index >= 0 ? value.presets.map((item, index) => (index === current.index ? preset : item)) : [...value.presets, preset];
       const saved = await patch({ general: { presets } });
       if (saved) { setEditing(null); toast.success(t("已保存场景预设「{name}」", { name })); }
@@ -57,10 +82,68 @@ export function AppearanceSection({ value }: AppearanceSectionProps) {
       if (saved) { setDeleteTarget(null); toast.success(t("已删除场景预设")); }
     } finally { setDeletingPreset(false); }
   };
+  const handleExportPresets = async () => {
+    if (presetBusy) return;
+    setPresetBusy("export");
+    try {
+      const path = await exportPresets();
+      if (path === null) toast.message(t("已取消导出预设")); else toast.success(t("场景预设已导出：{path}", { path }));
+    } catch (error) { toast.error(t("{prefix}：{error}", { prefix: t("导出场景预设失败"), error: toErrorMessage(error) })); }
+    finally { setPresetBusy(null); }
+  };
+  const handleImportPresets = async () => {
+    if (presetBusy) return;
+    setPresetBusy("import");
+    try {
+      const imported = await importPresets();
+      if (imported === null) { toast.message(t("已取消导入预设")); return; }
+      const merged = [...value.presets];
+      for (const preset of imported) {
+        const index = merged.findIndex((item) => item.id === preset.id);
+        if (index === -1) merged.push(preset);
+        else if (!merged[index].builtin) merged[index] = preset;
+        else merged.push({ ...preset, id: `${preset.id}-${Date.now().toString(36)}` });
+      }
+      const saved = await patch({ general: { presets: merged } });
+      if (saved) toast.success(t("已导入 {count} 个场景预设", { count: imported.length }));
+    } catch (error) { toast.error(t("{prefix}：{error}", { prefix: t("导入场景预设失败"), error: toErrorMessage(error) })); }
+    finally { setPresetBusy(null); }
+  };
+  const handleAddRule = async () => {
+    if (savingRule) return;
+    const processName = ruleProcess.trim();
+    if (processName === "" || selectedRulePreset === "") { setRuleError(t("请填写进程名并选择预设")); return; }
+    setSavingRule(true); setRuleError(null);
+    const next = upsertAppRule(value.appRules, { processName, presetId: selectedRulePreset });
+    const replaced = next.length === value.appRules.length;
+    try {
+      const saved = await patch({ general: { appRules: next } });
+      if (saved) { setRuleProcess(""); toast.success(replaced ? t("已更新应用规则") : t("已添加应用规则")); }
+    } finally { setSavingRule(false); }
+  };
+  const handleRemoveRule = async (processName: string) => {
+    if (savingRule) return;
+    setSavingRule(true); setRuleError(null);
+    try {
+      const saved = await patch({ general: { appRules: removeAppRule(value.appRules, processName) } });
+      if (saved) toast.success(t("已删除应用规则"));
+    } finally { setSavingRule(false); }
+  };
   const describePreset = (preset: ScenePreset): string => {
     const audioLabel = AUDIO_SOURCE_OPTIONS.find((option) => option.value === preset.audioSource)?.label ?? preset.audioSource;
     const styleLabel = OVERLAY_STYLE_PRESET_OPTIONS.find((option) => option.value === preset.overlayStyle)?.label ?? preset.overlayStyle;
-    return `${t(audioLabel)} · ${t(ASR_LABELS[preset.asrProvider])} · ${t(TRANSLATION_LABELS[preset.translationProvider])} · ${languageLabel(preset.targetLanguage)} · ${t(styleLabel)}`;
+    const parts = [t(audioLabel), t(ASR_LABELS[preset.asrProvider]), t(TRANSLATION_LABELS[preset.translationProvider]), languageLabel(preset.targetLanguage), t(styleLabel)];
+    const glossary = glossaryProfiles.find((profile) => profile.id === preset.glossaryProfileId);
+    if (glossary) parts.push(t("术语表：{name}", { name: glossary.name }));
+    if (preset.fallbackProviders.length > 0) parts.push(t("回退：{names}", { names: preset.fallbackProviders.map((provider) => t(TRANSLATION_LABELS[provider])).join("、") }));
+    if (!preset.showOverlay) parts.push(t("隐藏悬浮窗"));
+    if (preset.snapPosition !== "none") parts.push(t("吸附：{position}", { position: t(OVERLAY_SNAP_OPTIONS.find((option) => option.value === preset.snapPosition)?.label ?? preset.snapPosition) }));
+    return parts.join(" · ");
+  };
+  const toggleFallback = (provider: TranslationProviderKind) => {
+    if (!editing) return;
+    const selected = editing.draft.fallbackProviders.includes(provider);
+    updateDraft({ fallbackProviders: selected ? editing.draft.fallbackProviders.filter((item) => item !== provider) : [...editing.draft.fallbackProviders, provider] });
   };
   return (
     <div className="flex flex-col gap-5">
@@ -77,9 +160,13 @@ export function AppearanceSection({ value }: AppearanceSectionProps) {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 space-y-0.5">
             <p className="text-xs font-medium text-ink-muted">{t("场景预设")}</p>
-            <p className="text-[11px] leading-relaxed text-ink-faint">{t("一键切换音频来源、识别与翻译服务、目标语言和悬浮窗样式。")}</p>
+            <p className="text-[11px] leading-relaxed text-ink-faint">{t("一键切换音频来源、识别与翻译服务、目标语言、悬浮窗样式、术语表与回退服务。")}</p>
           </div>
-          <BusyButton variant="outline" size="sm" icon={Plus} onClick={openNewPreset}>{t("新建预设")}</BusyButton>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <BusyButton variant="outline" size="sm" icon={Upload} busy={presetBusy === "import"} disabled={presetBusy !== null} onClick={() => void handleImportPresets()}>{t("导入预设")}</BusyButton>
+            <BusyButton variant="outline" size="sm" icon={Download} busy={presetBusy === "export"} disabled={presetBusy !== null} onClick={() => void handleExportPresets()}>{t("导出预设")}</BusyButton>
+            <BusyButton variant="outline" size="sm" icon={Plus} onClick={openNewPreset}>{t("新建预设")}</BusyButton>
+          </div>
         </div>
         <ul aria-label={t("场景预设")} className="flex flex-col gap-2">
           {value.presets.map((preset, index) => (
@@ -98,11 +185,51 @@ export function AppearanceSection({ value }: AppearanceSectionProps) {
           ))}
         </ul>
       </div>
+      <div className="flex flex-col gap-3 border-t border-line pt-5">
+        <div className="min-w-0 space-y-0.5">
+          <SubHeading>{t("前台应用自动切换")}</SubHeading>
+          <p className="text-[11px] leading-relaxed text-ink-faint">{t("根据前台应用自动应用匹配的场景预设（Windows 每秒检测一次）。")}</p>
+        </div>
+        <SwitchRow id="settings-auto-switch-presets" label={t("自动切换场景预设")} description={t("开启后，切到规则中的应用时会自动应用对应预设并弹出提示。")} checked={value.autoSwitchPresets} onCheckedChange={(autoSwitchPresets) => commit({ autoSwitchPresets })} />
+        {value.autoSwitchPresets && value.appRules.length === 0 ? <p className="text-[11px] leading-relaxed text-warning-text">{t("自动切换已开启，但还没有规则，暂不会生效。")}</p> : null}
+        <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-[var(--surface-1)] p-3.5">
+          <p className="text-xs font-medium text-ink-muted">{t("应用规则")}</p>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+            <div className="min-w-0 flex-1">
+              <Input aria-label={t("进程名")} value={ruleProcess} maxLength={260} placeholder={t("进程名（如 notepad 或 chrome.exe）")} onChange={(event) => { setRuleProcess(event.target.value); if (ruleError) setRuleError(null); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void handleAddRule(); } }} />
+            </div>
+            <Select value={selectedRulePreset} onValueChange={setRulePresetId}>
+              <SelectTrigger className="sm:w-44" aria-label={t("选择预设")}><SelectValue placeholder={t("选择预设")} /></SelectTrigger>
+              <SelectContent>{value.presets.map((preset) => <SelectItem key={preset.id} value={preset.id}>{preset.name}</SelectItem>)}</SelectContent>
+            </Select>
+            <BusyButton variant="outline" icon={Plus} busy={savingRule} disabled={value.presets.length === 0} onClick={() => void handleAddRule()}>{t("添加规则")}</BusyButton>
+          </div>
+          {ruleError ? <p role="alert" className="text-xs text-destructive-text">{ruleError}</p> : null}
+          {value.appRules.length === 0 ? <p className="text-[11.5px] text-ink-faint">{t("尚未添加应用规则")}</p> : (
+            <ul aria-label={t("应用规则")} className="flex flex-col gap-1.5">
+              {value.appRules.map((rule) => {
+                const name = value.presets.find((preset) => preset.id === rule.presetId)?.name;
+                return (
+                  <li key={rule.processName} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-3 py-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <span className="font-mono text-[12px] text-ink">{rule.processName}</span>
+                      <span aria-hidden="true" className="text-ink-faint">→</span>
+                      {name ? <span className="text-[12.5px] font-medium text-ink">{name}</span> : <Badge variant="warning">{t("预设已删除")}</Badge>}
+                    </div>
+                    <Button variant="ghost" size="sm" className="h-7 rounded-lg px-2 text-xs text-ink-muted hover:text-destructive-text" aria-label={t("删除规则：{name}", { name: rule.processName })} disabled={savingRule} onClick={() => void handleRemoveRule(rule.processName)}><X aria-hidden="true" />{t("删除")}</Button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          <p className="text-[11px] leading-relaxed text-ink-faint">{t("进程名忽略大小写，可省略 .exe 后缀；同进程名的规则会被更新。")}</p>
+        </div>
+      </div>
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open && !savingPreset) setEditing(null); }}>
         <DialogContent className="max-w-lg">
-          <DialogHeader><DialogTitle>{editing && editing.index >= 0 ? t("编辑场景预设") : t("新建场景预设")}</DialogTitle><DialogDescription>{t("预设会保存音频来源、识别与翻译服务、目标语言和悬浮窗样式。")}</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{editing && editing.index >= 0 ? t("编辑场景预设") : t("新建场景预设")}</DialogTitle><DialogDescription>{t("预设会保存音频来源、识别与翻译服务、目标语言、悬浮窗样式、术语表与回退服务。")}</DialogDescription></DialogHeader>
           {editing ? (
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="max-h-[62vh] grid gap-4 overflow-y-auto pr-1 sm:grid-cols-2">
               <Field id="settings-preset-name" label={t("预设名称")} className="sm:col-span-2">
                 <Input id="settings-preset-name" autoFocus maxLength={40} value={editing.draft.name} placeholder={t("例如：会议纪要")} onChange={(event) => updateDraft({ name: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void handleSavePreset(); } }} />
               </Field>
@@ -119,7 +246,7 @@ export function AppearanceSection({ value }: AppearanceSectionProps) {
                 </Select>
               </Field>
               <Field id="settings-preset-translation" label={t("翻译服务")}>
-                <Select value={editing.draft.translationProvider} onValueChange={(next) => updateDraft({ translationProvider: next as TranslationProviderKind })}>
+                <Select value={editing.draft.translationProvider} onValueChange={(next) => { const translationProvider = next as TranslationProviderKind; updateDraft({ translationProvider, fallbackProviders: editing.draft.fallbackProviders.filter((provider) => provider !== translationProvider) }); }}>
                   <SelectTrigger id="settings-preset-translation" aria-label={t("翻译服务")}><SelectValue /></SelectTrigger>
                   <SelectContent>{TRANSLATION_PROVIDER_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
                 </Select>
@@ -130,12 +257,47 @@ export function AppearanceSection({ value }: AppearanceSectionProps) {
                   <SelectContent>{LANGUAGES.map((option) => <SelectItem key={option.code} value={option.code}>{option.name}</SelectItem>)}</SelectContent>
                 </Select>
               </Field>
-              <Field id="settings-preset-overlay-style" label={t("样式预设")} className="sm:col-span-2">
+              <Field id="settings-preset-overlay-style" label={t("样式预设")}>
                 <Select value={editing.draft.overlayStyle} onValueChange={(next) => updateDraft({ overlayStyle: next as OverlayStylePreset })}>
                   <SelectTrigger id="settings-preset-overlay-style" aria-label={t("样式预设")}><SelectValue /></SelectTrigger>
                   <SelectContent>{OVERLAY_STYLE_PRESET_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
                 </Select>
               </Field>
+              <Field id="settings-preset-snap" label={t("悬浮窗吸附位置")}>
+                <Select value={editing.draft.snapPosition} onValueChange={(next) => updateDraft({ snapPosition: next as OverlaySnap })}>
+                  <SelectTrigger id="settings-preset-snap" aria-label={t("悬浮窗吸附位置")}><SelectValue /></SelectTrigger>
+                  <SelectContent>{OVERLAY_SNAP_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
+                </Select>
+              </Field>
+              <Field id="settings-preset-glossary" label={t("术语表配置")}>
+                <Select value={editing.draft.glossaryProfileId || NO_GLOSSARY} onValueChange={(next) => updateDraft({ glossaryProfileId: next === NO_GLOSSARY ? "" : next })}>
+                  <SelectTrigger id="settings-preset-glossary" aria-label={t("术语表配置")}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={NO_GLOSSARY}>{t("不绑定术语表")}</SelectItem>
+                    {glossaryProfiles.map((profile) => <SelectItem key={profile.id} value={profile.id}>{profile.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field id="settings-preset-llm-domain" label={t("LLM 领域预设")}>
+                <Select value={editing.draft.llmDomainPreset} onValueChange={(next) => updateDraft({ llmDomainPreset: next as LlmDomainPreset })}>
+                  <SelectTrigger id="settings-preset-llm-domain" aria-label={t("LLM 领域预设")}><SelectValue /></SelectTrigger>
+                  <SelectContent>{LLM_DOMAIN_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{t(option.label)}</SelectItem>)}</SelectContent>
+                </Select>
+              </Field>
+              <div className="flex flex-col gap-2 sm:col-span-2">
+                <span id="settings-preset-fallback-label" className="text-xs font-medium text-ink-muted">{t("回退翻译服务")}</span>
+                <div role="group" aria-labelledby="settings-preset-fallback-label" className="flex flex-wrap gap-1.5">
+                  {TRANSLATION_PROVIDER_OPTIONS.filter((option) => option.value !== editing.draft.translationProvider).map((option) => {
+                    const selected = editing.draft.fallbackProviders.includes(option.value);
+                    return (
+                      <button key={option.value} type="button" aria-pressed={selected} onClick={() => toggleFallback(option.value)} className={selected ? "rounded-lg border border-primary/40 bg-accent-soft px-2.5 py-1 text-[11.5px] font-medium text-ink outline-none focus-visible:ring-2 focus-visible:ring-ring/70" : "rounded-lg border border-line bg-[var(--surface-2)] px-2.5 py-1 text-[11.5px] text-ink-muted outline-none transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-ring/70"}>{t(option.label)}</button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] leading-relaxed text-ink-faint">{t("回退服务会在主翻译服务失败时按顺序尝试；点击切换。")}</p>
+              </div>
+              <SwitchRow id="settings-preset-diarization" label={t("启用说话人分离")} description={t("为预设开启说话人分离（需已配置嵌入模型）。")} checked={editing.draft.diarizationEnabled} onCheckedChange={(diarizationEnabled) => updateDraft({ diarizationEnabled })} />
+              <SwitchRow id="settings-preset-show-overlay" label={t("切换预设后显示悬浮窗")} description={t("关闭后应用该预设时隐藏悬浮窗。")} checked={editing.draft.showOverlay} onCheckedChange={(showOverlay) => updateDraft({ showOverlay })} />
             </div>
           ) : null}
           <DialogFooter><Button variant="outline" size="sm" onClick={() => setEditing(null)} disabled={savingPreset}>{t("取消")}</Button><BusyButton size="sm" icon={Save} busy={savingPreset} disabled={editing === null || editing.draft.name.trim() === ""} onClick={() => void handleSavePreset()}>{t("保存")}</BusyButton></DialogFooter>
