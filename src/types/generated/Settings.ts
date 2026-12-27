@@ -5,7 +5,6 @@ import type { GeneralSettings } from "./GeneralSettings";
 import type { HistorySettings } from "./HistorySettings";
 import type { OverlaySettings } from "./OverlaySettings";
 import type { ProxySettings } from "./ProxySettings";
-import type { SyncSettings } from "./SyncSettings";
 import type { TranslationSettings } from "./TranslationSettings";
 
-export type Settings = { audio: AudioSettings, asr: AsrSettings, translation: TranslationSettings, proxy: ProxySettings, overlay: OverlaySettings, general: GeneralSettings, history: HistorySettings, sync: SyncSettings, };
+export type Settings = { audio: AudioSettings, asr: AsrSettings, translation: TranslationSettings, proxy: ProxySettings, overlay: OverlaySettings, general: GeneralSettings, history: HistorySettings, };
