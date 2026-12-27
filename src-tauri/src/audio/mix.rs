@@ -155,4 +155,105 @@ mod tests {
         let speech: Vec<f32> = (0..8_000).map(|i| (i as f32 * 0.11).sin() * 0.3).collect(); let out = EchoCanceller::new(64, 0.5).process(&noise(8_000), &speech); let short = EchoCanceller::new(16, 0.5).process(&[0.5, -0.5], &[0.1, 0.2, 0.3]);
         assert!(residual.len() == mic.len() && rms(&residual[total / 2..]) < rms(&mic[total / 2..]) * 0.1 && rms(&out[4_000..]) > rms(&speech[4_000..]) * 0.8 && short.len() == 3 && short.iter().all(|v| v.is_finite()));
     }
+    struct FakeSource { chunks: VecDeque<AppResult<Option<Vec<f32>>>>, stopped: Arc<AtomicBool>, gate: Option<Arc<AtomicBool>> }
+    impl FakeSource {
+        fn build(chunks: Vec<AppResult<Option<Vec<f32>>>>) -> Box<dyn AudioSource + Send> { Box::new(Self { chunks: chunks.into(), stopped: Arc::new(AtomicBool::new(false)), gate: None }) }
+        fn blocked(gate: Arc<AtomicBool>) -> Box<dyn AudioSource + Send> { Box::new(Self { chunks: VecDeque::new(), stopped: Arc::new(AtomicBool::new(false)), gate: Some(gate) }) }
+    }
+    impl AudioSource for FakeSource {
+        fn next_chunk(&mut self) -> AppResult<Option<Vec<f32>>> {
+            if let Some(gate) = &self.gate { while !gate.load(Ordering::SeqCst) && !self.stopped.load(Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(2)); } return Ok(None); }
+            if self.stopped.load(Ordering::SeqCst) { return Ok(None); }
+            match self.chunks.pop_front() { Some(item) => item, None => Ok(None) }
+        }
+        fn stop(&mut self) { self.stopped.store(true, Ordering::SeqCst); }
+    }
+    fn wait_dead(channel: &CaptureChannel) { for _ in 0..200 { if !channel.is_alive() { return; } std::thread::sleep(Duration::from_millis(2)); } panic!("channel thread did not finish"); }
+    fn mixed(loop_chunks: Vec<AppResult<Option<Vec<f32>>>>, mic_chunks: Vec<AppResult<Option<Vec<f32>>>>, gain: f32, echo: bool, runtime: Arc<RuntimeStats>) -> MixedSource {
+        let stop = Arc::new(AtomicBool::new(false));
+        let loopback = CaptureChannel::spawn_source("loopback", FakeSource::build(loop_chunks), stop.clone()).unwrap();
+        let mic = CaptureChannel::spawn_source("mic", FakeSource::build(mic_chunks), stop.clone()).unwrap();
+        MixedSource { loopback, mic, stop, mic_gain: gain, runtime, echo: echo.then(|| EchoCanceller::new(16, 0.5)), stopped: false, loop_buf: VecDeque::new(), mic_buf: VecDeque::new() }
+    }
+    #[test] fn capture_channel_streams_errors_stops_and_disconnects() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let channel = CaptureChannel::spawn_source("a", FakeSource::build(vec![Ok(Some(vec![1.0, 2.0])), Ok(Some(vec![])), Ok(None)]), stop).unwrap();
+        let mut buf = VecDeque::new();
+        for _ in 0..200 { if channel.drain_into(&mut buf) && buf.len() >= 2 { break; } std::thread::sleep(Duration::from_millis(2)); }
+        wait_dead(&channel);
+        assert_eq!(buf.into_iter().collect::<Vec<_>>(), vec![1.0, 2.0]);
+        let channel = CaptureChannel::spawn_source("err", FakeSource::build(vec![Err(AppError::Audio("boom".into()))]), Arc::new(AtomicBool::new(false))).unwrap();
+        wait_dead(&channel);
+        assert!(!channel.is_alive());
+        let stop = Arc::new(AtomicBool::new(true));
+        let channel = CaptureChannel::spawn_source("stopped", FakeSource::build(vec![Ok(Some(vec![9.0]))]), stop).unwrap();
+        wait_dead(&channel);
+        let mut buf = VecDeque::new();
+        assert!(!channel.drain_into(&mut buf));
+        let stop = Arc::new(AtomicBool::new(false));
+        assert!(matches!(CaptureChannel::spawn("mix", AudioSourceKind::Mix, None, stop.clone()), Err(AppError::Validation(_))));
+        assert!(matches!(CaptureChannel::spawn("process", AudioSourceKind::Process, None, stop), Err(AppError::Validation(_))));
+        let mut channel = CaptureChannel::spawn_source("join", FakeSource::build(vec![Ok(None)]), Arc::new(AtomicBool::new(false))).unwrap();
+        channel.join(); channel.join();
+    }
+    #[test] fn mixed_source_mixes_gain_mute_echo_timeout_and_stop() {
+        let tick = TICK_SAMPLES;
+        let (lo, mic) = (vec![0.6f32; tick], vec![0.4f32; tick]);
+        let mut source = mixed(vec![Ok(Some(lo.clone())), Ok(None)], vec![Ok(Some(mic.clone())), Ok(None)], 0.5, false, Arc::new(RuntimeStats::default()));
+        let out = source.next_chunk().unwrap().unwrap();
+        assert_eq!(out.len(), tick);
+        assert!((out[0] - 0.8).abs() < 1e-6);
+        assert_eq!(source.next_chunk().unwrap(), None);
+        assert_eq!(source.next_chunk().unwrap(), None);
+        source.stop();
+        // 静音与回声消除分支
+        let runtime = Arc::new(RuntimeStats::default());
+        runtime.mic_muted.store(true, Ordering::SeqCst);
+        let mut source = mixed(vec![Ok(Some(vec![0.5f32; tick])), Ok(None)], vec![Ok(Some(vec![0.5f32; tick])), Ok(None)], 1.0, true, runtime.clone());
+        let out = source.next_chunk().unwrap().unwrap();
+        assert!((out[0] - 0.5).abs() < 1e-6);
+        source.stop();
+        // 增益为 0 且未静音
+        let mut source = mixed(vec![Ok(Some(vec![0.9f32; tick])), Ok(None)], vec![Ok(Some(vec![0.9f32; tick])), Ok(None)], 0.0, false, Arc::new(RuntimeStats::default()));
+        assert!((source.next_chunk().unwrap().unwrap()[0] - 0.9).abs() < 1e-6);
+        source.stop();
+        // 饱和到 [-1, 1]
+        let mut source = mixed(vec![Ok(Some(vec![0.9f32; tick])), Ok(None)], vec![Ok(Some(vec![0.9f32; tick])), Ok(None)], 2.0, false, Arc::new(RuntimeStats::default()));
+        assert_eq!(source.next_chunk().unwrap().unwrap()[0], 1.0);
+        source.stop();
+        // 只有一路存活
+        let mut source = mixed(vec![Ok(Some(vec![0.3f32; tick])), Ok(None)], vec![Ok(None)], 1.0, false, Arc::new(RuntimeStats::default()));
+        assert_eq!(source.next_chunk().unwrap().unwrap()[0], 0.3);
+        source.stop();
+        // 两路都存活但暂时没有数据：等待超时后输出静音 tick
+        let gate = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let loopback = CaptureChannel::spawn_source("loopback", FakeSource::blocked(gate.clone()), stop.clone()).unwrap();
+        let mic = CaptureChannel::spawn_source("mic", FakeSource::blocked(gate.clone()), stop.clone()).unwrap();
+        let mut source = MixedSource { loopback, mic, stop, mic_gain: 1.0, runtime: Arc::new(RuntimeStats::default()), echo: None, stopped: false, loop_buf: VecDeque::new(), mic_buf: VecDeque::new() };
+        let out = source.next_chunk().unwrap().unwrap();
+        assert_eq!((out.len(), out.iter().all(|v| *v == 0.0)), (tick, true));
+        gate.store(true, Ordering::SeqCst);
+        source.stop();
+    }
+    #[test] fn multi_source_combines_channels_and_handles_empty_or_dead_inputs() {
+        assert!(matches!(MultiSource::open(vec![]), Err(AppError::Audio(_))));
+        let tick = TICK_SAMPLES;
+        let mut multi = MultiSource::open(vec![FakeSource::build(vec![Ok(Some(vec![0.6f32; tick])), Ok(None)]), FakeSource::build(vec![Ok(Some(vec![0.6f32; tick])), Ok(None)])]).unwrap();
+        let out = multi.next_chunk().unwrap().unwrap();
+        assert_eq!(out.len(), tick);
+        assert_eq!(out[0], 1.0);
+        assert_eq!(multi.next_chunk().unwrap(), None);
+        assert_eq!(multi.next_chunk().unwrap(), None);
+        multi.stop();
+        let mut multi = MultiSource::open(vec![FakeSource::build(vec![Ok(Some(vec![0.2f32; tick])), Ok(None)])]).unwrap();
+        assert_eq!(multi.next_chunk().unwrap().unwrap()[0], 0.2);
+        multi.stop();
+        let gate = Arc::new(AtomicBool::new(false));
+        let mut multi = MultiSource::open(vec![FakeSource::blocked(gate.clone())]).unwrap();
+        let out = multi.next_chunk().unwrap().unwrap();
+        assert_eq!((out.len(), out[0]), (tick, 0.0));
+        gate.store(true, Ordering::SeqCst);
+        multi.stop();
+    }
 }

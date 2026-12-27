@@ -22,14 +22,13 @@ pub trait AudioSource: Send {
     /// 附加原始采样录音器；默认忽略。
     fn set_raw_recorder(&mut self, _recorder: Arc<dyn RawAudioSink>) {}
 }
-/// 按完整音频设置打开采集源（含混音 / 指定应用 / 麦克风静音 / 音频增强），供管线与重连使用。
+/// 按完整音频设置打开采集源（含混音 / 指定应用 / 麦克风静音），供管线与重连使用；音频增强由管线直接使用 `AudioEnhancer`。
 pub fn open_source_for(settings: &AudioSettings, runtime: &Arc<RuntimeStats>) -> AppResult<Box<dyn AudioSource + Send>> {
-    let source: Box<dyn AudioSource + Send> = match settings.source {
-        AudioSourceKind::Loopback | AudioSourceKind::Microphone => open_single_source(settings.source, settings.device_id.as_deref())?,
-        AudioSourceKind::Mix => Box::new(mix::MixedSource::open(settings.device_id.as_deref(), settings.mic_device_id.as_deref(), settings.mic_gain, settings.echo_cancel, runtime.clone())?),
-        AudioSourceKind::Process => platform::open_process_sources(&settings.process_names, &settings.exclude_processes)?,
-    };
-    Ok(Box::new(enhance::EnhancedSource::new(source, settings.noise_suppression, settings.auto_gain)))
+    match settings.source {
+        AudioSourceKind::Loopback | AudioSourceKind::Microphone => open_single_source(settings.source, settings.device_id.as_deref()),
+        AudioSourceKind::Mix => Ok(Box::new(mix::MixedSource::open(settings.device_id.as_deref(), settings.mic_device_id.as_deref(), settings.mic_gain, settings.echo_cancel, runtime.clone())?)),
+        AudioSourceKind::Process => platform::open_process_sources(&settings.process_names, &settings.exclude_processes),
+    }
 }
 pub fn list_devices(kind: AudioSourceKind) -> AppResult<Vec<AudioDeviceInfo>> { platform::list_devices(kind) }
 pub fn list_processes() -> AppResult<Vec<AudioProcessInfo>> { platform::list_processes() }
@@ -40,3 +39,23 @@ pub fn open_source(kind: AudioSourceKind, device_id: Option<&str>) -> AppResult<
     }
 }
 fn open_single_source(kind: AudioSourceKind, device_id: Option<&str>) -> AppResult<Box<dyn AudioSource + Send>> { platform::open_single_source(kind, device_id) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Dummy;
+    impl AudioSource for Dummy { fn next_chunk(&mut self) -> AppResult<Option<Vec<f32>>> { Ok(None) } fn stop(&mut self) {} }
+    struct Sink;
+    impl RawAudioSink for Sink { fn write_native(&self, _samples: &[f32]) {} }
+    #[test]
+    fn source_trait_defaults_and_validation() {
+        let mut dummy = Dummy;
+        assert_eq!(dummy.native_sample_rate(), pcm::TARGET_SAMPLE_RATE);
+        assert!(!dummy.supports_raw_recording());
+        dummy.set_raw_recorder(Arc::new(Sink));
+        assert!(dummy.next_chunk().unwrap().is_none());
+        dummy.stop();
+        assert!(matches!(open_source(AudioSourceKind::Mix, None), Err(AppError::Validation(_))));
+        assert!(matches!(open_source(AudioSourceKind::Process, None), Err(AppError::Validation(_))));
+    }
+}

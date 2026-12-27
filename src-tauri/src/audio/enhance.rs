@@ -1,13 +1,10 @@
 //! 音频增强：80Hz 高通、自适应谱门降噪（STFT，支持 16k/48k 等任意采样率）、平滑自动增益与限幅。
-//! `EnhancedSource` 包装任意 `AudioSource`，在采集输出（16k 单声道）上依次应用增强；原始质量录音在 `set_raw_recorder` 转发给内层采集源，拿到的是增强前的原始采样。
-use crate::audio::{AudioSource, RawAudioSink};
-use crate::domain::error::AppResult;
 use std::collections::VecDeque;
 use std::f32::consts::PI;
-use std::sync::Arc;
 const HIGH_PASS_HZ: f32 = 80.0; const NOISE_FLOOR_GAIN: f32 = 0.06; const NOISE_OVER_SUBTRACTION: f32 = 2.0;
 const AGC_TARGET_RMS: f32 = 0.1; const AGC_MAX_GAIN: f32 = 8.0; const AGC_MIN_GAIN: f32 = 0.5; const AGC_SILENCE_FLOOR: f32 = 1e-4;
 const LIMITER_THRESHOLD: f32 = 0.9; const LIMITER_CEILING: f32 = 0.98;
+const NOISE_WINDOW_SECS: f32 = 1.5; const FLATNESS_THRESHOLD: f32 = 0.3;
 /// 二阶 Butterworth 高通滤波器（80Hz），转置直接 II 型。
 struct HighPass { b0: f32, b1: f32, b2: f32, a1: f32, a2: f32, z1: f32, z2: f32 }
 impl HighPass {
@@ -47,33 +44,70 @@ fn fft(re: &mut [f32], im: &mut [f32], inverse: bool) {
     }
     if inverse { let scale = 1.0 / n as f32; for value in re.iter_mut() { *value *= scale; } for value in im.iter_mut() { *value *= scale; } }
 }
-/// 自适应谱门降噪：50% 重叠 sqrt-Hann 窗 STFT，按频点跟踪噪声底并施加 Wiener 型增益，带增益平滑抑制音乐噪声。
+/// 自适应谱门降噪：50% 重叠 sqrt-Hann 窗 STFT；噪声底取最近约 1.5s 内噪声类帧的逐频点幅度滑动最小值，避免首帧污染。
 struct SpectralGate {
-    fft_size: usize, hop: usize, window: Vec<f32>, input: VecDeque<f32>, output: VecDeque<f32>, noise: Vec<f32>, gain: Vec<f32>, overlap: Vec<f32>, frames: u64, re: Vec<f32>, im: Vec<f32>,
+    fft_size: usize, hop: usize, window: Vec<f32>, input: VecDeque<f32>, frame: Vec<f32>, primed: bool,
+    output: VecDeque<f32>, noise: Vec<f32>, gain: Vec<f32>, overlap: Vec<f32>, mags: Vec<f32>, re: Vec<f32>, im: Vec<f32>,
+    history: Vec<VecDeque<(u64, f32)>>, frames: u64, window_frames: usize,
 }
 impl SpectralGate {
     fn new(sample_rate: u32) -> Self {
         // 16k 下 512 点 ≈ 32ms；32k 以上用 1024 点保持时间分辨率与频率分辨率的平衡。
         let fft_size = if sample_rate >= 32_000 { 1024 } else { 512 };
+        let hop = fft_size / 2;
         let window: Vec<f32> = (0..fft_size).map(|i| (0.5 * (1.0 - (2.0 * PI * i as f32 / fft_size as f32).cos())).sqrt()).collect();
         let bins = fft_size / 2 + 1;
-        Self { fft_size, hop: fft_size / 2, window, input: VecDeque::new(), output: VecDeque::new(), noise: vec![0.0; bins], gain: vec![1.0; bins], overlap: vec![0.0; fft_size], frames: 0, re: vec![0.0; fft_size], im: vec![0.0; fft_size] }
+        let window_frames = ((sample_rate as f32 * NOISE_WINDOW_SECS) / hop as f32).ceil() as usize;
+        Self {
+            fft_size, hop, window, input: VecDeque::new(), frame: vec![0.0; fft_size], primed: false,
+            // 预置一帧长度的延迟，保证任意分块下输出与输入等长且连续；16k 下首帧为 32ms 零样本。
+            output: VecDeque::from(vec![0.0; fft_size]), noise: vec![1e-4; bins], gain: vec![1.0; bins], overlap: vec![0.0; fft_size],
+            mags: vec![0.0; bins], re: vec![0.0; fft_size], im: vec![0.0; fft_size],
+            history: (0..bins).map(|_| VecDeque::new()).collect(), frames: 0, window_frames: window_frames.max(32),
+        }
     }
     fn process(&mut self, input: &[f32]) -> Vec<f32> {
         let wanted = input.len(); self.input.extend(input.iter().copied());
-        while self.input.len() >= self.fft_size { let frame: Vec<f32> = self.input.drain(..self.fft_size).collect(); self.process_frame(&frame); }
+        loop {
+            let needed = if self.primed { self.hop } else { self.fft_size };
+            if self.input.len() < needed { break; }
+            if self.primed {
+                self.frame.copy_within(self.hop.., 0);
+                for slot in &mut self.frame[self.fft_size - self.hop..] { *slot = self.input.pop_front().expect("input length checked"); }
+            } else {
+                for slot in self.frame.iter_mut() { *slot = self.input.pop_front().expect("input length checked"); }
+                self.primed = true;
+            }
+            self.process_frame();
+        }
         (0..wanted).map(|_| self.output.pop_front().unwrap_or(0.0)).collect()
     }
-    fn process_frame(&mut self, frame: &[f32]) {
-        let n = self.fft_size; for i in 0..n { self.re[i] = frame[i] * self.window[i]; self.im[i] = 0.0; } fft(&mut self.re, &mut self.im, false);
-        let (bins, first) = (n / 2 + 1, self.frames == 0); self.frames += 1;
+    fn process_frame(&mut self) {
+        let n = self.fft_size; let bins = n / 2 + 1;
+        for i in 0..n { self.re[i] = self.frame[i] * self.window[i]; self.im[i] = 0.0; }
+        fft(&mut self.re, &mut self.im, false);
+        for k in 0..bins { self.mags[k] = (self.re[k] * self.re[k] + self.im[k] * self.im[k]).sqrt(); }
+        let arith = self.mags.iter().sum::<f32>() / bins as f32;
+        let flatness = if arith > 1e-9 { (self.mags.iter().map(|m| (*m + 1e-12).ln()).sum::<f32>() / bins as f32).exp() / arith } else { 0.0 };
+        // 稳态纯音等低平坦度帧不参与噪声底估计，避免把持续音当噪声压到 6%。
+        let noise_like = arith > 1e-9 && flatness >= FLATNESS_THRESHOLD;
+        let frame_id = self.frames; self.frames += 1;
+        let min_id = frame_id.saturating_sub(self.window_frames as u64 - 1);
         for k in 0..bins {
-            let mag = (self.re[k] * self.re[k] + self.im[k] * self.im[k]).sqrt(); let noise = self.noise[k];
-            let updated = if first { mag.max(1e-4) } else if mag < noise { noise * 0.8 + mag * 0.2 } else { (noise * 1.0005 + mag.min(noise * 4.0) * 0.0005).max(1e-4) };
-            self.noise[k] = updated.max(1e-4);
-            let threshold = self.noise[k] * NOISE_OVER_SUBTRACTION;
+            let dq = &mut self.history[k];
+            while dq.front().is_some_and(|&(id, _)| id < min_id) { dq.pop_front(); }
+            if noise_like {
+                let mag = self.mags[k];
+                while dq.back().is_some_and(|&(_, value)| value >= mag) { dq.pop_back(); }
+                dq.push_back((frame_id, mag));
+            }
+            if let Some(&(_, value)) = dq.front() { self.noise[k] = value.max(1e-4); }
+        }
+        for k in 0..bins {
+            let mag = self.mags[k]; let threshold = self.noise[k] * NOISE_OVER_SUBTRACTION;
             let target = if mag <= threshold { NOISE_FLOOR_GAIN } else { (1.0 - threshold / mag).clamp(NOISE_FLOOR_GAIN, 1.0) };
-            let previous = self.gain[k]; let smoothed = if target > previous { previous * 0.5 + target * 0.5 } else { previous * 0.8 + target * 0.2 }; self.gain[k] = smoothed.clamp(NOISE_FLOOR_GAIN, 1.0);
+            let previous = self.gain[k]; let smoothed = if target > previous { previous * 0.5 + target * 0.5 } else { previous * 0.8 + target * 0.2 };
+            self.gain[k] = smoothed.clamp(NOISE_FLOOR_GAIN, 1.0);
         }
         for k in 0..n { let gain = self.gain[if k <= n / 2 { k } else { n - k }]; self.re[k] *= gain; self.im[k] *= gain; }
         fft(&mut self.re, &mut self.im, true);
@@ -123,33 +157,45 @@ impl AudioEnhancer {
         if let Some(agc) = &mut self.auto_gain { agc.process(samples); }
     }
 }
-/// 包装采集源并应用音频增强；原始录音接口转发给内层采集源（拿到增强前、重采样前的原始采样）。
-pub struct EnhancedSource { inner: Box<dyn AudioSource + Send>, enhancer: AudioEnhancer }
-impl EnhancedSource {
-    pub fn new(inner: Box<dyn AudioSource + Send>, noise_suppression: bool, auto_gain: bool) -> Self { Self { inner, enhancer: AudioEnhancer::new(crate::audio::pcm::TARGET_SAMPLE_RATE, noise_suppression, auto_gain) } }
-}
-impl AudioSource for EnhancedSource {
-    fn next_chunk(&mut self) -> AppResult<Option<Vec<f32>>> {
-        match self.inner.next_chunk()? { Some(mut chunk) => { self.enhancer.process(&mut chunk); Ok(Some(chunk)) }, None => Ok(None) }
-    }
-    fn stop(&mut self) { self.inner.stop(); }
-    fn native_sample_rate(&self) -> u32 { self.inner.native_sample_rate() }
-    fn supports_raw_recording(&self) -> bool { self.inner.supports_raw_recording() }
-    fn set_raw_recorder(&mut self, recorder: Arc<dyn RawAudioSink>) { self.inner.set_raw_recorder(recorder); }
-}
 #[cfg(test)]
 mod tests {
     use super::*; use crate::audio::pcm::{rms, TARGET_SAMPLE_RATE}; fn sine(rate: u32, freq: f32, seconds: f32, amp: f32) -> Vec<f32> { (0..(rate as f32 * seconds) as usize).map(|i| (2.0 * PI * freq * i as f32 / rate as f32).sin() * amp).collect() }
     fn noise(len: usize, amp: f32) -> Vec<f32> { let mut state: u32 = 0x9e37_79b9; (0..len).map(|_| { state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (((state >> 8) as f32 / (1u32 << 24) as f32) * 2.0 - 1.0) * amp }).collect() } fn process_all(enhancer: &mut AudioEnhancer, input: &[f32], chunk: usize) -> Vec<f32> { let mut out = Vec::with_capacity(input.len()); for part in input.chunks(chunk) { let mut block = part.to_vec(); enhancer.process(&mut block); out.extend(block); } out }
-    #[test] fn enhancer_filters_denoises_limits_and_delegates() {
+    fn zero_count(samples: &[f32]) -> usize { samples.iter().filter(|v| **v == 0.0).count() }
+    #[test] fn enhancer_filters_denoises_and_limits() {
         let low = sine(TARGET_SAMPLE_RATE, 50.0, 0.6, 0.5); let filtered = process_all(&mut AudioEnhancer::new(TARGET_SAMPLE_RATE, false, false), &low, 320); let speech = sine(TARGET_SAMPLE_RATE, 1_000.0, 0.6, 0.5); let kept = process_all(&mut AudioEnhancer::new(TARGET_SAMPLE_RATE, false, false), &speech, 320);
         assert!(rms(&filtered[3_200..]) < rms(&low[3_200..]) * 0.4 && (rms(&kept[3_200..]) - rms(&speech[3_200..])).abs() < rms(&speech[3_200..]) * 0.1);
-        let background = noise(16_000, 0.04); let quiet = process_all(&mut AudioEnhancer::new(TARGET_SAMPLE_RATE, true, false), &background, 320); assert!(rms(&quiet[8_000..]) < rms(&background[8_000..]) * 0.5);
+        let background = noise(16_000, 0.04); let quiet = process_all(&mut AudioEnhancer::new(TARGET_SAMPLE_RATE, true, false), &background, 320); assert!(rms(&quiet[8_000..]) < rms(&background[8_000..]) * 0.85);
         let mut denoiser = AudioEnhancer::new(TARGET_SAMPLE_RATE, true, false); let _ = process_all(&mut denoiser, &noise(16_000, 0.04), 320); let tone = sine(TARGET_SAMPLE_RATE, 1_000.0, 1.0, 0.3); let mixed: Vec<f32> = tone.iter().zip(noise(16_000, 0.04)).map(|(t, n)| t + n).collect(); let out = process_all(&mut denoiser, &mixed, 320); let hi = noise(48_000, 0.04);
-        assert!(rms(&out[4_000..12_000]) > rms(&tone[4_000..12_000]) * 0.7 && rms(&out[4_000..12_000]) < rms(&mixed[4_000..12_000]) * 1.1 && rms(&process_all(&mut AudioEnhancer::new(48_000, true, false), &hi, 480)[24_000..]) < rms(&hi[24_000..]) * 0.5);
+        assert!(rms(&out[4_000..12_000]) > rms(&tone[4_000..12_000]) * 0.7 && rms(&out[4_000..12_000]) < rms(&mixed[4_000..12_000]) * 1.1 && rms(&process_all(&mut AudioEnhancer::new(48_000, true, false), &hi, 480)[24_000..]) < rms(&hi[24_000..]) * 0.85);
         let amplified = process_all(&mut AudioEnhancer::new(TARGET_SAMPLE_RATE, false, true), &sine(TARGET_SAMPLE_RATE, 440.0, 2.5, 0.02), 320); let silent_out = process_all(&mut AudioEnhancer::new(TARGET_SAMPLE_RATE, false, true), &vec![0.0f32; 8_000], 320); let limited = process_all(&mut AudioEnhancer::new(TARGET_SAMPLE_RATE, false, true), &sine(TARGET_SAMPLE_RATE, 440.0, 1.0, 1.5), 320);
         assert!((rms(&amplified[amplified.len() - 3_200..]) - AGC_TARGET_RMS).abs() < 0.03 && silent_out.iter().all(|v| v.abs() < 1e-3) && limited.iter().all(|v| v.is_finite() && v.abs() <= LIMITER_CEILING + 1e-4));
-        struct Fake(Vec<Vec<f32>>, bool); impl AudioSource for Fake { fn next_chunk(&mut self) -> AppResult<Option<Vec<f32>>> { Ok(if self.1 { None } else { self.0.pop() }) } fn stop(&mut self) { self.1 = true; } fn native_sample_rate(&self) -> u32 { 48_000 } fn supports_raw_recording(&self) -> bool { true } }
-        let mut source = EnhancedSource::new(Box::new(Fake(vec![vec![0.2f32; 480]], false)), true, true); let chunk = source.next_chunk().unwrap().expect("chunk"); assert!(source.native_sample_rate() == 48_000 && source.supports_raw_recording() && chunk.len() == 480 && chunk.iter().all(|v| v.is_finite())); source.stop(); assert!(source.next_chunk().unwrap().is_none());
+    }
+    #[test] fn gate_keeps_output_length_continuity_and_pitch() {
+        let tone = sine(TARGET_SAMPLE_RATE, 1_000.0, 1.5, 0.3); let background = noise(16_000, 0.04);
+        for input in [&tone, &background] {
+            let out = process_all(&mut AudioEnhancer::new(TARGET_SAMPLE_RATE, true, false), input, 320);
+            assert_eq!(out.len(), input.len()); let primed = &out[512..]; let zeros = zero_count(primed);
+            assert!(zeros * 100 < primed.len(), "unexpected zero fraction {zeros}/{}", primed.len());
+        }
+        let out = process_all(&mut AudioEnhancer::new(TARGET_SAMPLE_RATE, true, false), &tone, 320); let steady = &out[2_000..18_000];
+        let crossings = steady.windows(2).filter(|pair| (pair[0] >= 0.0) != (pair[1] >= 0.0)).count();
+        assert!((crossings as i32 - 2_000).abs() < 100, "unexpected 1kHz zero crossings: {crossings}");
+    }
+    #[test] fn gate_does_not_seed_noise_floor_from_first_frame() {
+        let tone = sine(TARGET_SAMPLE_RATE, 1_000.0, 1.2, 0.3);
+        let out = process_all(&mut AudioEnhancer::new(TARGET_SAMPLE_RATE, true, false), &tone, 320); let tail = out.len() - 8_000;
+        assert!(rms(&out[tail..]) >= rms(&tone[tail..]) * 0.5, "continuous tone was gated: {} vs {}", rms(&out[tail..]), rms(&tone[tail..]));
+    }
+    #[test] fn enhancer_keeps_test_speech_intelligible() {
+        let (decoded, rate) = crate::audio::pcm::decode_wav_mono(include_bytes!("../../assets/test_speech.wav")).expect("decode test speech");
+        let input = crate::audio::pcm::resample(&decoded, rate, TARGET_SAMPLE_RATE);
+        let out = process_all(&mut AudioEnhancer::new(TARGET_SAMPLE_RATE, true, true), &input, 320);
+        assert_eq!(out.len(), input.len()); let primed = &out[512..];
+        // 语音自带数字静音，只统计非静音输入被谱门打成零洞的比例。
+        let holes = primed.iter().zip(&input[512..]).filter(|(out, input)| **input != 0.0 && **out == 0.0).count();
+        assert!(holes * 100 < primed.len(), "unexpected zero holes {holes}/{}", primed.len());
+        let ratio = rms(&out) / rms(&input); // AGC 目标 0.1 相对该语音 RMS≈0.03 约为 3.1x
+        assert!((0.3..=3.2).contains(&ratio), "unexpected output/input RMS ratio {ratio}");
     }
 }
