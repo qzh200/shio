@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref, type UIEvent } from "react";
 import { AnimatePresence, motion, useReducedMotion, type Transition } from "framer-motion";
-import { ArrowDown, AudioLines, Eye, EyeOff, GripHorizontal, Languages, Lock, Minus, PanelTopClose, PanelTopOpen, Pause, Pin, PinOff, Play, Plus, PointerOff, RotateCcw, Settings as SettingsIcon, ShieldOff, Square, TriangleAlert, Unlock, X } from "lucide-react";
+import { ArrowDown, AudioLines, Eye, EyeOff, GripHorizontal, Languages, Lock, Minus, PanelTopClose, PanelTopOpen, Pause, Pin, PinOff, Play, Plus, PointerOff, RotateCcw, Settings as SettingsIcon, ShieldOff, Square, TriangleAlert, Unlock, X, type LucideIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ContextMenu, useContextMenu, type ContextMenuItem } from "@/components/layout/ContextMenu";
@@ -14,7 +14,7 @@ import { OVERLAY_LINE_HEIGHT, resolveOverlayStyle, resolveOverlayTextEffects, te
 
 const CLICK_THROUGH_HINT = "点击穿透已开启，可在主窗口或托盘关闭", IDLE_FADE_MS = 15_000;
 const iconBtnCls = "relative inline-flex h-8 w-8 items-center justify-center rounded-full bg-foreground/[0.06] text-ink-muted transition-[background-color,color,transform] duration-150 hover:bg-foreground/[0.12] hover:text-ink active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent disabled:pointer-events-none disabled:opacity-35";
-const toggleBtnCls = "relative inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium transition-[background-color,color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent";
+const toggleBtnCls = "relative inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-transparent";
 const topBarCls = "absolute inset-x-0 top-0 z-20 flex h-11 select-none items-center gap-2 px-3 text-[11px] text-ink-muted";
 const originalCls = "overlay-text m-0 whitespace-pre-wrap break-words font-normal text-ink-muted";
 const interimCls = "overlay-text m-0 font-medium tracking-[-0.01em] text-ink-muted motion-safe:animate-pulse";
@@ -25,6 +25,11 @@ function LevelBars({ level }: { level: number }) {
 }
 function OverlayIconButton({ label, tooltip, onClick, pressed, disabled, children }: { label: string; tooltip: string; onClick: () => void; pressed?: boolean; disabled?: boolean; children: ReactNode }) {
   return <Tooltip><TooltipTrigger asChild><button type="button" aria-label={label} aria-pressed={pressed} disabled={disabled} onClick={onClick} className={cn(iconBtnCls, pressed && "bg-primary/20 text-primary hover:bg-primary/25 hover:text-primary")}>{children}</button></TooltipTrigger><TooltipContent side="bottom">{tooltip}</TooltipContent></Tooltip>;
+}
+function OverlayToggleChip({ label, text, tooltip, pressed, disabled = false, onClick, Icon }: { label: string; text: string; tooltip: string; pressed: boolean; disabled?: boolean; onClick: () => void; Icon: LucideIcon }) {
+  const palette = pressed ? "bg-primary/20 text-primary" : "bg-foreground/[0.06] text-ink-muted";
+  const feedback = disabled ? "cursor-not-allowed opacity-70" : pressed ? "hover:bg-primary/25 hover:text-primary active:scale-95" : "hover:bg-foreground/[0.12] hover:text-ink active:scale-95";
+  return <Tooltip><TooltipTrigger asChild><button type="button" aria-label={label} aria-pressed={pressed} aria-disabled={disabled || undefined} onClick={disabled ? undefined : onClick} className={cn(toggleBtnCls, palette, feedback)}><Icon className="h-3.5 w-3.5" aria-hidden="true" />{text}</button></TooltipTrigger><TooltipContent side="bottom">{tooltip}</TooltipContent></Tooltip>;
 }
 function OverlayFrame({ secondary, idle, reducedMotion, onContextMenu, children }: { secondary?: boolean; idle?: boolean; reducedMotion?: boolean; onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => void; children: ReactNode }) {
   return <div data-testid="overlay-frame" {...(secondary ? { "data-secondary": "true" } : { "data-idle": idle ? "true" : "false" })} onContextMenu={onContextMenu} className={secondary ? "relative h-full w-full" : cn("group/frame relative h-full w-full", !reducedMotion && "transition-opacity duration-500", idle && "opacity-60 hover:opacity-100")}>{children}</div>;
@@ -45,12 +50,12 @@ function OverlayLine({ id, enter, transition, opacity, dir, className, style, ch
   return <motion.div data-testid={`overlay-line-${id}`} initial={enter} animate={{ opacity, y: 0 }} transition={transition} dir={dir} className={className} style={style}>{children}</motion.div>;
 }
 interface OverlayCardProps {
-  settings: OverlaySettings; glossary?: string; lines: SubtitleSegment[]; interim: InterimSubtitle | null; state: PipelineState; level: number; theme: ResolvedTheme; privacyMode?: boolean; pinned?: SubtitleSegment | null; secondary?: boolean;
+  settings: OverlaySettings; glossary?: string; lines: SubtitleSegment[]; interim: InterimSubtitle | null; state: PipelineState; level: number; theme: ResolvedTheme; privacyMode?: boolean; pinned?: SubtitleSegment | null; secondary?: boolean; translationEnabled?: boolean;
   onStart: () => void; onStop: () => void; onHide: () => void; onOpenMain: () => void; onOpenOverlaySettings: () => void; onToggleShowOriginal: () => void; onToggleShowTranslation: () => void; onPatchSettings: (patch: Partial<OverlaySettings>) => void;
   onPin: (segmentId: number | null) => void; onCycleTargetLanguage: () => void; onPause: () => void; onResume: () => void; onAdjustFontSize: (delta: number) => void; onResetPosition: () => void;
 }
 export function OverlayCard({
-  settings, glossary = "", lines, interim, state, level, theme, privacyMode = false, pinned = null, secondary = false,
+  settings, glossary = "", lines, interim, state, level, theme, privacyMode = false, pinned = null, secondary = false, translationEnabled = true,
   onStart, onStop, onHide, onOpenMain, onOpenOverlaySettings, onToggleShowOriginal, onToggleShowTranslation, onPatchSettings, onPin, onCycleTargetLanguage, onPause, onResume, onAdjustFontSize, onResetPosition,
 }: OverlayCardProps) {
   const { t } = useI18n();
@@ -102,8 +107,9 @@ export function OverlayCard({
     );
   }
   const latestLine = lines.length > 0 ? lines[lines.length - 1] : null;
-  const pinLabel = pinned ? t("取消固定") : t("固定当前字幕"), canPin = pinned !== null || latestLine !== null, paused = state.phase === "paused";
+  const pinLabel = t("固定本句"), canPin = pinned !== null || latestLine !== null, paused = state.phase === "paused";
   const togglePin = () => { if (pinned) onPin(null); else if (latestLine) onPin(latestLine.id); };
+  const originalForced = !settings.showTranslation, originalShown = originalForced || settings.showOriginal;
   const handleContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
     const items: ContextMenuItem[] = [
       { label: t("切换目标语言"), icon: Languages, onSelect: onCycleTargetLanguage },
@@ -116,10 +122,6 @@ export function OverlayCard({
     openContextMenu(event, items);
   };
   const visibleLineCount = Math.max(1, maxLines), emptyState = lines.length === 0 && interim === null && !pinned, controlsVisible = emptyState || Boolean(state.error);
-  const toggles = [
-    { label: t("显示译文"), text: t("译文"), pressed: settings.showTranslation, onClick: onToggleShowTranslation, Icon: Languages },
-    { label: t("显示原文"), text: t("原文"), pressed: settings.showOriginal, onClick: onToggleShowOriginal, Icon: settings.showOriginal ? EyeOff : Eye },
-  ];
   return (
     <OverlayFrame idle={idle} reducedMotion={reducedMotion} onContextMenu={handleContextMenu}>
       <OverlaySurface contrast={resolved.contrast} style={surfaceStyle} />
@@ -134,9 +136,15 @@ export function OverlayCard({
             {privacyBadge}
           </div>
           <div className={cn("flex shrink-0 items-center gap-1", !reducedMotion && "transition-opacity duration-200", controlsVisible ? "opacity-100" : "opacity-0 group-hover/frame:opacity-100 group-focus-within/frame:opacity-100")}>
-            <OverlayIconButton label={pinLabel} tooltip={pinLabel} pressed={pinned !== null} disabled={!canPin} onClick={togglePin}>{pinned ? <PinOff className="h-3.5 w-3.5" aria-hidden="true" /> : <Pin className="h-3.5 w-3.5" aria-hidden="true" />}</OverlayIconButton>
+            <OverlayToggleChip label={pinLabel} text={pinLabel} tooltip={pinned ? t("取消固定当前字幕") : t("固定当前字幕到顶部，滚动时仍可对照")} pressed={pinned !== null} disabled={!canPin} onClick={togglePin} Icon={pinned ? PinOff : Pin} />
             <OverlayIconButton label={t("悬浮窗设置")} tooltip={t("在主窗口中打开悬浮窗设置")} onClick={onOpenOverlaySettings}><SettingsIcon className="h-3.5 w-3.5" aria-hidden="true" /></OverlayIconButton>
-            {toggles.map(({ label, text, pressed, onClick, Icon }) => <button key={label} type="button" aria-label={label} aria-pressed={pressed} onClick={onClick} className={cn(toggleBtnCls, pressed ? "bg-primary/20 text-primary" : "bg-foreground/[0.06] text-ink-muted hover:bg-foreground/[0.12] hover:text-ink")}><Icon className="h-3.5 w-3.5" aria-hidden="true" />{text}</button>)}
+            {translationEnabled ? (
+              <div role="group" aria-label={t("显示")} className="flex items-center gap-1.5">
+                <span aria-hidden="true" className="pl-1 text-[10.5px] text-ink-faint">{t("显示")}</span>
+                <OverlayToggleChip label={t("显示译文")} text={t("译文")} tooltip={settings.showTranslation ? t("隐藏译文") : t("显示译文")} pressed={settings.showTranslation} onClick={onToggleShowTranslation} Icon={settings.showTranslation ? Eye : EyeOff} />
+                <OverlayToggleChip label={t("显示原文")} text={t("原文")} tooltip={originalForced ? t("隐藏译文时始终显示原文") : settings.showOriginal ? t("隐藏原文") : t("显示原文")} pressed={originalShown} disabled={originalForced} onClick={onToggleShowOriginal} Icon={originalShown ? Eye : EyeOff} />
+              </div>
+            ) : null}
             {state.running ? (paused
               ? <OverlayIconButton label={t("继续")} tooltip={t("继续会话")} onClick={onResume}><Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" /></OverlayIconButton>
               : <OverlayIconButton label={t("暂停")} tooltip={t("暂停会话")} onClick={onPause}><Pause className="h-3 w-3 fill-current" aria-hidden="true" /></OverlayIconButton>) : null}

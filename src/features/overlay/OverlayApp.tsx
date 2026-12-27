@@ -27,7 +27,7 @@ export function OverlayApp() {
   if (!settings) return <div data-testid="overlay-root" className="h-full w-full" style={{ background: "transparent" }} />;
   return (
     <div data-testid="overlay-root" data-mode={secondary ? "secondary" : "primary"} className="h-full w-full" style={{ background: "transparent" }} onContextMenu={(event) => event.preventDefault()}>
-      <OverlayCard settings={settings.overlay} glossary={settings.translation.glossary} lines={lines} interim={interim} state={state} level={level} theme={resolvedTheme} privacyMode={!settings.history.enabled} pinned={pinned} secondary={secondary}
+      <OverlayCard settings={settings.overlay} glossary={settings.translation.glossary} lines={lines} interim={interim} state={state} level={level} theme={resolvedTheme} privacyMode={!settings.history.enabled} pinned={pinned} secondary={secondary} translationEnabled={settings.translation.enabled}
         onStart={start} onStop={stop} onHide={hide} onOpenMain={openMain} onOpenOverlaySettings={openOverlaySettings} onToggleShowOriginal={toggleShowOriginal} onToggleShowTranslation={toggleShowTranslation} onPatchSettings={patchOverlay}
         onCycleTargetLanguage={cycleTargetLanguage} onPause={pause} onResume={resume} onAdjustFontSize={adjustFontSize} onPin={pin} onResetPosition={resetPosition} />
     </div>

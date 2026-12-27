@@ -69,6 +69,21 @@ describe("OverlayApp", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("toggle_overlay_show_original"));
     await waitFor(() => expect(screen.queryByText("hello")).not.toBeInTheDocument()); expect(screen.getByText("你好")).toBeInTheDocument();
   });
+  it("hides the display toggles when translation is disabled", async () => {
+    await ready(makeSettings({ translation: { ...makeSettings().translation, enabled: false } }));
+    expect(screen.queryByRole("button", { name: "显示译文" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "显示原文" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "固定本句" })).toBeInTheDocument();
+  });
+  it("keeps the original visible and locks its toggle while translation is hidden", async () => {
+    const user = userEvent.setup(); await ready(overlay({ showTranslation: false, showOriginal: false })); await emit(["subtitle", SEGMENT]);
+    expect(await screen.findByText("hello")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "显示译文" })).toHaveAttribute("aria-pressed", "false");
+    const original = screen.getByRole("button", { name: "显示原文" });
+    expect(original).toHaveAttribute("aria-pressed", "true"); expect(original).toHaveAttribute("aria-disabled", "true");
+    await user.click(original);
+    expect(invokeMock).not.toHaveBeenCalledWith("toggle_overlay_show_original");
+  });
   it("invokes hide_overlay from the hide button and renders the click-through badge", async () => {
     const user = userEvent.setup(); await ready(overlay({ clickThrough: true, stylePreset: "high-contrast" }));
     expect(screen.getByTestId("overlay-click-through-badge")).toHaveTextContent("点击穿透"); expect(screen.getByTestId("overlay-card")).toHaveClass("overlay-contrast-high");
@@ -131,7 +146,8 @@ describe("OverlayApp", () => {
   });
   it("pins and unpins the latest subtitle and reacts to overlay-pin events", async () => {
     const user = userEvent.setup(); await ready(makeSettings(), { set_overlay_pin: (args?: Record<string, unknown>) => (args?.segmentId === null ? null : SEGMENT) }); await emit(["subtitle", SEGMENT]);
-    await user.click(screen.getByRole("button", { name: "固定当前字幕" })); await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("set_overlay_pin", { segmentId: 7 }));
+    await user.click(screen.getByRole("button", { name: "固定本句" })); await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("set_overlay_pin", { segmentId: 7 }));
+    expect(screen.getByRole("button", { name: "固定本句" })).toHaveAttribute("aria-pressed", "true");
     const pinBar = await screen.findByTestId("overlay-pin-bar");
     expect(pinBar).toHaveTextContent("你好"); expect(pinBar).toHaveTextContent("hello");
     await user.click(within(pinBar).getByRole("button", { name: "取消固定" })); await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("set_overlay_pin", { segmentId: null }));
