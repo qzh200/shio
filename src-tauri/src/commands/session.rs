@@ -2,7 +2,7 @@ use crate::commands::settings::resolve_draft_settings;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::Settings;
 use crate::domain::stats::{AudioCaptureTestResult, MediaImportTask, MediaProgressPayload};
-use crate::domain::subtitle::{PipelinePhase, PipelineState};
+use crate::domain::subtitle::{LiveSessionOptions, PipelinePhase, PipelineState};
 use crate::frontend_events::{PipelineErrorPayload, EVENT_MEDIA_PROGRESS, EVENT_PIPELINE_ERROR};
 use crate::paths;
 use crate::state::AppState;
@@ -21,28 +21,13 @@ pub struct AsrTestOutput { pub text: String, pub detected_language: Option<Strin
 pub struct TranslationTestOutput {
     pub text: String, pub detected_source: Option<String>, pub provider: Option<String>, pub tokens_in: Option<u32>, pub tokens_out: Option<u32>,
 }
-pub async fn start_pipeline_generic<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState, resume: bool) -> AppResult<PipelineState> {
-    let settings = state.settings.read().unwrap().clone();
-    let next = state.pipeline.start(&settings, resume).await?;
+async fn start_pipeline<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState, resume: bool, options: Option<LiveSessionOptions>) -> AppResult<PipelineState> {
+    let next = state.start_live_session(resume, options).await?;
     if let Some(win) = app.get_webview_window("overlay") { let _ = win.show(); }
     Ok(next)
 }
-pub async fn start_pipeline(app: &AppHandle, state: &AppState, resume: bool) -> AppResult<PipelineState> {
-    let next = start_pipeline_generic(app, state, resume).await?;
-    if app.get_webview_window("overlay").is_some() { crate::tray::refresh(app); }
-    Ok(next)
-}
-fn prune_after_stop(state: &AppState) {
-    if let Err(err) = crate::commands::history::prune_with_settings(state) { log::warn!("停止会话后按保留策略清理历史失败：{err}"); }
-    if let Err(err) = state.history.save_runtime_counters(&state.runtime_stats.counters()) { log::warn!("持久化运行时计数失败：{err}"); }
-}
 pub async fn toggle_pipeline_session_generic<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState) -> AppResult<PipelineState> {
-    if state.pipeline.state().running { let next = state.pipeline.stop().await?; prune_after_stop(state); Ok(next) } else { start_pipeline_generic(app, state, false).await }
-}
-pub async fn toggle_pipeline_session(app: &AppHandle, state: &AppState) -> AppResult<PipelineState> {
-    let next = toggle_pipeline_session_generic(app, state).await?;
-    if app.get_webview_window("overlay").is_some() { crate::tray::refresh(app); }
-    Ok(next)
+    if state.pipeline.state().running { state.pipeline.stop().await } else { start_pipeline(app, state, false, None).await }
 }
 pub async fn toggle_pause_pipeline(state: &AppState) -> AppResult<PipelineState> {
     let cur = state.pipeline.state();
@@ -51,9 +36,13 @@ pub async fn toggle_pause_pipeline(state: &AppState) -> AppResult<PipelineState>
     if cur.phase == PipelinePhase::Paused { state.pipeline.resume().await } else { state.pipeline.pause().await }
 }
 #[tauri::command]
-pub async fn start_session(app: AppHandle, state: State<'_, AppState>, resume: bool) -> AppResult<PipelineState> { start_pipeline(&app, &state, resume).await }
+pub async fn start_session(app: AppHandle, state: State<'_, AppState>, resume: bool, options: Option<LiveSessionOptions>) -> AppResult<PipelineState> {
+    let next = start_pipeline(&app, &state, resume, options).await?;
+    if app.get_webview_window("overlay").is_some() { crate::tray::refresh(&app); }
+    Ok(next)
+}
 #[tauri::command]
-pub async fn stop_session(state: State<'_, AppState>) -> AppResult<PipelineState> { let next = state.pipeline.stop().await?; prune_after_stop(&state); Ok(next) }
+pub async fn stop_session(state: State<'_, AppState>) -> AppResult<PipelineState> { state.pipeline.stop().await }
 macro_rules! session_cmd { ($($name:ident => $m:ident),*) => { $(#[tauri::command] pub async fn $name(state: State<'_, AppState>) -> AppResult<PipelineState> { state.pipeline.$m().await })* }; }
 session_cmd!(pause_session => pause, resume_session => resume);
 #[tauri::command]
@@ -126,7 +115,7 @@ pub fn cancel_media_import(state: State<'_, AppState>, task_id: String) -> bool 
     }
 }
 /// 启动“检测到语音自动开始会话”后台监听线程；随 `audio.auto_start_on_voice` 设置动态启停。
-type AutoSourceOpener<'a> = &'a dyn Fn(&crate::domain::settings::AudioSettings, &Arc<crate::runtime_stats::RuntimeStats>) -> AppResult<Box<dyn crate::audio::AudioSource + Send>>;
+type AutoSourceOpener<'a> = &'a dyn Fn(&crate::domain::settings::AudioSettings) -> AppResult<Box<dyn crate::audio::AudioSource + Send>>;
 type AutoStartFn<'a, R> = &'a dyn Fn(&AppHandle<R>, &AppState) -> AppResult<()>;
 #[derive(Default)]
 struct AutoStartWatch { source: Option<Box<dyn crate::audio::AudioSource + Send>>, source_key: String, voiced_ms: u32, sleep_ms: u64 }
@@ -140,7 +129,7 @@ fn auto_start_step<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState, watc
     let key = serde_json::to_string(&(&settings.audio, &settings.proxy)).unwrap_or_default();
     if watch.source.is_none() || watch.source_key != key {
         if let Some(mut opened) = watch.source.take() { opened.stop(); } watch.source_key = key;
-        match open(&settings.audio, &state.runtime_stats) {
+        match open(&settings.audio) {
             Ok(opened) => watch.source = Some(opened),
             Err(err) => { log::debug!("自动开始监听打开采集源失败：{err}"); watch.sleep_ms = 1500; return true; }
         }
@@ -172,7 +161,7 @@ pub fn spawn_auto_start_watcher<R: tauri::Runtime>(app: &AppHandle<R>) {
         loop {
             std::thread::sleep(Duration::from_millis(150));
             let Some(state) = app.try_state::<AppState>() else { continue };
-            let continue_running = auto_start_step(&app, &state, &mut watch, &crate::audio::open_source_for, &|app, state| tauri::async_runtime::block_on(start_pipeline_generic(app, state, false)).map(|_| ()));
+            let continue_running = auto_start_step(&app, &state, &mut watch, &crate::audio::open_source_for, &|app, state| tauri::async_runtime::block_on(start_pipeline(app, state, false, None)).map(|_| ()));
             if !continue_running { break; }
             if watch.sleep_ms > 0 { std::thread::sleep(Duration::from_millis(watch.sleep_ms)); }
         }
@@ -205,6 +194,8 @@ mod tests {
         settings.audio.auto_reconnect = false;
         settings.audio.source = crate::domain::settings::AudioSourceKind::Process;
         settings.audio.process_names = vec!["definitely-not-running-shio-test.exe".into()];
+        settings.asr.provider = crate::domain::settings::AsrProviderKind::Sherpa;
+        settings.asr.sherpa.model_dir = "Z:/missing-shio-sense-voice".into();
         settings.translation.provider = crate::domain::settings::TranslationProviderKind::Custom;
         settings.translation.custom.url = "http://127.0.0.1:1/translate".into();
         st.update_settings(|_| Ok(settings.clone())).unwrap();
@@ -215,7 +206,7 @@ mod tests {
         assert!(test_asr(st.clone(), None).await.is_err());
         assert!(test_translation(st.clone(), "hello".into(), None).await.is_err());
         // 启动/停止（使用 production source 可能失败或成功；失败也覆盖错误路径）
-        let started = start_pipeline_generic(app.handle(), &st, false).await;
+        let started = start_pipeline(app.handle(), &st, false, None).await;
         let _ = started;
         let _ = stop_session(st.clone()).await;
         // 取消媒体导入任务
@@ -253,18 +244,18 @@ mod tests {
         let (dir, app, _) = mock_state();
         let st = app.state::<AppState>();
         let mut watch = AutoStartWatch::default();
-        let never_open = |_: &crate::domain::settings::AudioSettings, _: &Arc<crate::runtime_stats::RuntimeStats>| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { panic!("should not open") };
+        let never_open = |_: &crate::domain::settings::AudioSettings| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { panic!("should not open") };
         let never_start = |_: &AppHandle<tauri::test::MockRuntime>, _: &AppState| -> AppResult<()> { Ok(()) };
         assert!(auto_start_step(app.handle(), &st, &mut watch, &never_open, &never_start));
         let mut settings = Settings::default(); settings.audio.auto_start_on_voice = true;
         st.update_settings(|_| Ok(settings.clone())).unwrap();
         // 打开失败 -> 休眠 1500
-        let fail_open = |_: &crate::domain::settings::AudioSettings, _: &Arc<crate::runtime_stats::RuntimeStats>| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { Err(AppError::Audio("no device".into())) };
+        let fail_open = |_: &crate::domain::settings::AudioSettings| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { Err(AppError::Audio("no device".into())) };
         assert!(auto_start_step(app.handle(), &st, &mut watch, &fail_open, &never_start));
         assert_eq!(watch.sleep_ms, 1500);
         // 静音 -> voiced 0；持续语音 -> 达到阈值触发开始；启动失败记录日志
         let opened = Arc::new(AtomicBool::new(false)); let opened_flag = opened.clone();
-        let open = move |_: &crate::domain::settings::AudioSettings, _: &Arc<crate::runtime_stats::RuntimeStats>| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { opened_flag.store(true, Ordering::SeqCst); Ok(fake_source(vec![Ok(Some(vec![0.0; 1600])), Ok(Some(tone(50))), Ok(Some(tone(300)))])) };
+        let open = move |_: &crate::domain::settings::AudioSettings| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { opened_flag.store(true, Ordering::SeqCst); Ok(fake_source(vec![Ok(Some(vec![0.0; 1600])), Ok(Some(tone(50))), Ok(Some(tone(300)))])) };
         let started = Arc::new(AtomicBool::new(false)); let started_flag = started.clone();
         let fail_start = move |_: &AppHandle<tauri::test::MockRuntime>, _: &AppState| -> AppResult<()> { started_flag.store(true, Ordering::SeqCst); Err(AppError::Validation("boom".into())) };
         assert!(auto_start_step(app.handle(), &st, &mut watch, &open, &fail_start));
@@ -276,15 +267,15 @@ mod tests {
         assert!(started.load(Ordering::SeqCst));
         assert!(watch.source.is_none());
         // 成功启动分支
-        let ok_open = |_: &crate::domain::settings::AudioSettings, _: &Arc<crate::runtime_stats::RuntimeStats>| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { Ok(fake_source(vec![Ok(Some(tone(400)))])) };
+        let ok_open = |_: &crate::domain::settings::AudioSettings| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { Ok(fake_source(vec![Ok(Some(tone(400)))])) };
         let ok_start = |_: &AppHandle<tauri::test::MockRuntime>, _: &AppState| -> AppResult<()> { Ok(()) };
         assert!(auto_start_step(app.handle(), &st, &mut watch, &ok_open, &ok_start));
         assert!(watch.source.is_none());
         // 无数据 -> sleep 300；错误 -> sleep 500
-        let none_open = |_: &crate::domain::settings::AudioSettings, _: &Arc<crate::runtime_stats::RuntimeStats>| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { Ok(fake_source(vec![Ok(None)])) };
+        let none_open = |_: &crate::domain::settings::AudioSettings| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { Ok(fake_source(vec![Ok(None)])) };
         assert!(auto_start_step(app.handle(), &st, &mut watch, &none_open, &ok_start));
         assert_eq!(watch.sleep_ms, 300);
-        let err_open = |_: &crate::domain::settings::AudioSettings, _: &Arc<crate::runtime_stats::RuntimeStats>| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { Ok(fake_source(vec![Err(AppError::Audio("read failed".into()))])) };
+        let err_open = |_: &crate::domain::settings::AudioSettings| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { Ok(fake_source(vec![Err(AppError::Audio("read failed".into()))])) };
         assert!(auto_start_step(app.handle(), &st, &mut watch, &err_open, &ok_start));
         assert_eq!(watch.sleep_ms, 500);
         // 设置变更后重新打开；关闭自动开始释放采集源
@@ -292,7 +283,7 @@ mod tests {
         let mut changed = settings.clone(); changed.audio.silence_ms = 999;
         st.update_settings(|_| Ok(changed.clone())).unwrap();
         let reopen = Arc::new(AtomicBool::new(false)); let reopen_flag = reopen.clone();
-        let reopen_open = move |_: &crate::domain::settings::AudioSettings, _: &Arc<crate::runtime_stats::RuntimeStats>| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { reopen_flag.store(true, Ordering::SeqCst); Ok(fake_source(vec![Ok(Some(vec![0.0; 1600]))])) };
+        let reopen_open = move |_: &crate::domain::settings::AudioSettings| -> AppResult<Box<dyn crate::audio::AudioSource + Send>> { reopen_flag.store(true, Ordering::SeqCst); Ok(fake_source(vec![Ok(Some(vec![0.0; 1600]))])) };
         assert!(auto_start_step(app.handle(), &st, &mut watch, &reopen_open, &ok_start));
         assert!(reopen.load(Ordering::SeqCst));
         let mut off = changed.clone(); off.audio.auto_start_on_voice = false;

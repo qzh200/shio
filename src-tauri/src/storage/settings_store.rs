@@ -51,14 +51,14 @@ mod tests {
     use crate::domain::settings::{AudioSourceKind, Settings};
     #[test]
     fn load_save_roundtrip_corrupt_backup_and_validation() { let dir = tempfile::tempdir().unwrap(); assert_eq!(SettingsStore::new(dir.path().join("missing.json")).load(), Settings::default()); let store = SettingsStore::new(dir.path().join("nested").join("settings.json"));
-        let mut settings = Settings::default(); settings.audio.source = AudioSourceKind::Mix; settings.audio.queue_capacity = 16; settings.translation.target_language = "ja".into();
+        let mut settings = Settings::default(); settings.audio.source = AudioSourceKind::Mix; settings.translation.target_language = "ja".into();
         store.save(&settings).unwrap(); assert!(store.load() == settings && !dir.path().join("nested").join("settings.json.tmp").exists());
         let mut invalid = Settings::default(); invalid.overlay.opacity = 0.1; assert!(matches!(SettingsStore::new(dir.path().join("invalid.json")).save(&invalid).unwrap_err(), AppError::Validation(_)) && !dir.path().join("invalid.json").exists()); let corrupt = dir.path().join("settings.json"); std::fs::write(&corrupt, "{ not json").unwrap(); assert_eq!(SettingsStore::new(corrupt.clone()).load(), Settings::default()); assert!(!corrupt.exists() && std::fs::read_to_string(dir.path().join("settings.json.bak")).unwrap() == "{ not json");
     }
     #[test]
     fn legacy_json_migrates_process_name_and_fills_defaults() { let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("settings.json"); std::fs::write(&path, r#"{"audio":{"source":"process","processName":"chrome.exe"}}"#).unwrap();
-        let loaded = SettingsStore::new(path.clone()).load(); assert_eq!(loaded.audio.process_names, vec!["chrome.exe".to_string()]); assert!(loaded.audio.exclude_processes.is_empty() && loaded.audio.noise_suppression && !loaded.audio.auto_start_on_voice && loaded.translation.enabled && !loaded.sync.enabled);
-        assert_eq!((loaded.overlay.window_mode, loaded.overlay.web_overlay_port), (crate::domain::settings::OverlayWindowMode::Single, 17890)); std::fs::write(&path, r#"{"audio":{"source":"microphone"},"general":{"theme":"dark"}}"#).unwrap(); let loaded = SettingsStore::new(path).load();
-        assert_eq!((loaded.audio.source, loaded.audio.queue_capacity, loaded.general.theme, loaded.general.shortcuts), (AudioSourceKind::Microphone, 8, crate::domain::settings::ThemeMode::Dark, Default::default()));
+        let loaded = SettingsStore::new(path.clone()).load(); assert_eq!(loaded.audio.process_names, vec!["chrome.exe".to_string()]); assert!(loaded.audio.exclude_processes.is_empty() && loaded.audio.noise_suppression && !loaded.audio.auto_start_on_voice && loaded.translation.enabled);
+        assert_eq!((loaded.overlay.layout, loaded.overlay.style_preset), (crate::domain::settings::OverlayLayout::Stacked, crate::domain::settings::OverlayStylePreset::Classic)); std::fs::write(&path, r#"{"audio":{"source":"microphone"},"general":{"theme":"dark"}}"#).unwrap(); let loaded = SettingsStore::new(path).load();
+        assert_eq!((loaded.audio.source, loaded.general.theme, loaded.general.shortcuts), (AudioSourceKind::Microphone, crate::domain::settings::ThemeMode::Dark, Default::default()));
     }
 }

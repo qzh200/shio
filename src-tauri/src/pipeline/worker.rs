@@ -1,12 +1,12 @@
 //! 语音段的识别、翻译与落库处理：识别与翻译拆成两阶段，由不同任务并发执行。
 use super::filter::filter_transcript;
-use super::{asr_language, context_line, session_state, EventSink, PipelineEvent};
+use super::{asr_language, context_line, EventSink, PipelineEvent};
 use crate::audio::{pcm::{encode_wav_16k_mono, TARGET_SAMPLE_RATE}, segmenter::SegmenterConfig, RawAudioSink};
-use crate::domain::{error::{AppError, AppResult}, language::iso639_1, settings::DiarizationSettings, subtitle::{InterimSubtitle, NewSegment, PipelinePhase, PipelineState, SubtitleSegment}};
-use crate::providers::{speaker::SpeakerTracker, AsrInput, AsrProvider, StreamingRecognizer, TranslateOutput, TranslateProvider, TranslateRequest};
+use crate::domain::{error::{AppError, AppResult}, language::iso639_1, subtitle::{InterimSubtitle, NewSegment, PipelinePhase, PipelineState, SubtitleSegment}};
+use crate::providers::{AsrInput, AsrProvider, StreamingRecognizer, TranslateOutput, TranslateProvider, TranslateRequest};
 use crate::storage::history_store::SqliteHistoryStore;
 use chrono::Utc;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::io::BufWriter;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -14,19 +14,28 @@ use std::time::Instant;
 const SIMPLIFIED_HINT: &str = "以下是普通话的句子。";
 const PROMPT_MAX_CHARS: usize = 600;
 const CONTEXT_MAX_CHARS: usize = 160;
-/// 运行中可热更新的设置：分段阈值、提示词、翻译开关/目标语言、双向开关与翻译器。
+/// 运行中可热更新的设置：分段阈值、翻译开关/目标语言、双向开关与翻译器。
 pub(crate) struct SharedConfig {
-    pub segmenter: RwLock<SegmenterConfig>, pub asr_prompt: RwLock<Option<String>>, pub target_lang: RwLock<String>,
-    pub secondary_target_lang: RwLock<String>, pub bidirectional: AtomicBool, pub translator: RwLock<Arc<dyn TranslateProvider>>,
-    pub translation_enabled: AtomicBool, pub memory_enabled: AtomicBool, pub extra_target_langs: RwLock<Vec<String>>,
-    pub speculative: AtomicBool, pub speaker_languages: RwLock<BTreeMap<String, String>>,
+    pub segmenter: RwLock<SegmenterConfig>,
+    pub translation: RwLock<Arc<LiveTranslation>>,
+}
+pub(crate) struct LiveTranslation {
+    pub provider: Option<Arc<dyn TranslateProvider>>,
+    pub target: String,
+    pub secondary: Option<String>,
+    pub extras: Vec<String>,
+    pub memory_enabled: bool,
+    pub speculative: bool,
+}
+impl LiveTranslation {
+    pub fn plan(&self) -> TranslationPlan { plan_translation(&self.target, self.secondary.as_deref(), &self.extras) }
 }
 pub(crate) struct WorkerConfig {
     pub asr: Arc<dyn AsrProvider>, pub streaming: Option<Arc<dyn StreamingRecognizer>>, pub history: Arc<SqliteHistoryStore>,
     pub sink: EventSink, pub state: Arc<Mutex<PipelineState>>, pub shared: Arc<SharedConfig>, pub source_lang: String,
-    pub persist: bool, pub session_id: i64, pub audio_writer: Option<Arc<SessionAudioWriter>>,
+    pub persist: AtomicBool, pub commit_gate: Mutex<()>, pub session_id: i64, pub audio_writer: Option<Arc<SessionAudioWriter>>,
     /// 原始采样录音：录音器已挂到采集源上（原始采样率），worker 不再追加 16k 分段采样。
-    pub raw_recording: bool, pub diarization: DiarizationSettings,
+    pub raw_recording: bool,
     pub noise_suppression: bool, pub auto_gain: bool,
 }
 /// 会话录音：按设定采样率把单声道采样追加写入 `~/.shio/audio/session-<id>.wav`。
@@ -65,7 +74,7 @@ pub(crate) enum PhaseKind { Asr, Translate }
 #[derive(Clone)]
 pub(crate) struct WorkerContext {
     pub cfg: Arc<WorkerConfig>, pub cancel: Arc<AtomicBool>, pub paused: Arc<AtomicBool>,
-    pub commit_gate: Arc<Mutex<()>>, pub session_id: i64, pub phase: Arc<PhaseState>,
+    pub session_id: i64, pub phase: Arc<PhaseState>,
 }
 impl WorkerContext {
     pub(crate) fn is_cancelled(&self) -> bool { self.cancel.load(Ordering::SeqCst) }
@@ -89,8 +98,8 @@ impl WorkerContext {
             else { PipelinePhase::Listening };
         let mut current = self.cfg.state.lock().unwrap();
         if !current.running || current.session_id != Some(self.session_id) || current.phase == phase || current.phase == PipelinePhase::Reconnecting { return; }
-        let next = session_state(self.session_id, phase);
-        *current = next.clone();
+        current.phase = phase;
+        let next = current.clone();
         drop(current);
         (self.cfg.sink)(PipelineEvent::State(next));
     }
@@ -124,15 +133,11 @@ pub(crate) struct RecognizedSegment {
     pub interim_id: u64, pub ts_ms: i64, pub text: String, pub detected_lang: Option<String>,
     pub duration_ms: u32, pub samples: Vec<f32>, pub started: Instant, pub asr_ms: u32, pub endpoint_wait_ms: u32,
 }
-/// 组合 Whisper 的 initial_prompt：简体提示 + 上一句原文（保持术语/上下文连续）+ 术语表。
-pub(crate) fn compose_asr_prompt(base: Option<&str>, simplified: bool, previous: Option<&str>) -> Option<String> {
+/// 组合 Whisper 的 initial_prompt：简体提示 + 上一句原文（保持上下文连续）。
+pub(crate) fn compose_asr_prompt(simplified: bool, previous: Option<&str>) -> Option<String> {
     let mut prompt = if simplified { SIMPLIFIED_HINT.to_string() } else { String::new() };
     let previous: Vec<char> = previous.map(str::trim).filter(|p| !p.is_empty()).map(|p| p.chars().collect()).unwrap_or_default();
     prompt.extend(&previous[previous.len().saturating_sub(CONTEXT_MAX_CHARS)..]);
-    if let Some(base) = base.map(str::trim).filter(|b| !b.is_empty()) {
-        if !prompt.is_empty() { prompt.push('\n'); }
-        prompt.push_str(base);
-    }
     let prompt: String = prompt.chars().take(PROMPT_MAX_CHARS).collect();
     (!prompt.trim().is_empty()).then_some(prompt)
 }
@@ -152,8 +157,7 @@ pub(crate) async fn recognize_segment(samples: Vec<f32>, ctx: &WorkerContext, in
         "auto" => language.as_deref().is_some_and(|l| l == "zh"),
         _ => false,
     };
-    let base_prompt = ctx.cfg.shared.asr_prompt.read().unwrap().clone();
-    let prompt = compose_asr_prompt(base_prompt.as_deref(), simplified, state.last_accepted.as_deref());
+    let prompt = compose_asr_prompt(simplified, state.last_accepted.as_deref());
     let input = AsrInput { wav: encode_wav_16k_mono(&samples), language, prompt };
     let asr_started = Instant::now();
     let asr_out = match ctx.cfg.asr.transcribe(input).await { Ok(out) => out, Err(err) => { ctx.emit_error("识别", err.to_string()); return None; } };
@@ -167,14 +171,14 @@ pub(crate) async fn recognize_segment(samples: Vec<f32>, ctx: &WorkerContext, in
     let detected_lang = if ctx.cfg.source_lang == "auto" { asr_out.detected_language.clone() } else { Some(ctx.cfg.source_lang.clone()) };
     state.last_accepted = Some(text.clone());
     {
-        let _gate = ctx.commit_gate.lock().unwrap();
+        let _gate = ctx.cfg.commit_gate.lock().unwrap();
         if ctx.is_cancelled() { return None; }
         (ctx.cfg.sink)(PipelineEvent::Interim(InterimSubtitle { session_id: ctx.session_id, interim_id, ts_ms, original: text.clone(), detected_lang: detected_lang.clone(), duration_ms, translated: None, target_lang: None }));
     }
     if ctx.is_cancelled() { return None; }
     Some(RecognizedSegment { interim_id, ts_ms, text, detected_lang, duration_ms, samples, started, asr_ms, endpoint_wait_ms: 0 })
 }
-/// 一次翻译计划：有效主目标（说话人语言映射优先）+ 去重后的次目标 + 按设置顺序排列的额外目标。
+/// 一次翻译计划：主目标 + 去重后的次目标 + 按设置顺序排列的额外目标。
 pub(crate) struct TranslationPlan { pub primary: String, pub secondary: Option<String>, pub extras: Vec<String> }
 pub(crate) struct TranslationOutcome { pub primary: AppResult<String>, pub secondary: Option<AppResult<String>>, pub extras: Vec<AppResult<String>>, pub translate_ms: u32 }
 /// 统一映射翻译结果：次要目标失败回退旧值（若允许保留），额外目标失败留空并回调记录错误。
@@ -189,16 +193,16 @@ pub(crate) fn map_outcome(outcome: TranslationOutcome, previous_secondary: Optio
     let extras = outcome.extras.into_iter().map(|result| match result { Ok(text) => text, Err(err) => { on_extra(&err); String::new() } }).collect();
     MappedOutcome { primary: outcome.primary, secondary, extras, translate_ms: outcome.translate_ms }
 }
-/// 按说话人语言映射与双向设置生成翻译计划：主目标被说话人映射覆盖；与主目标相同的次目标/额外目标不重复翻译。
-pub(crate) fn plan_translation(target: &str, secondary: Option<&str>, extras: &[String], speaker_lang: Option<&str>) -> TranslationPlan {
-    let primary = speaker_lang.map(str::trim).filter(|lang| !lang.is_empty()).unwrap_or(target).to_string();
+/// 按双向设置生成翻译计划：与主目标相同的次目标不重复翻译。
+pub(crate) fn plan_translation(target: &str, secondary: Option<&str>, extras: &[String]) -> TranslationPlan {
+    let primary = target.to_string();
     let secondary = secondary.filter(|lang| !lang.eq_ignore_ascii_case(&primary)).map(str::to_string);
     TranslationPlan { primary, secondary, extras: extras.to_vec() }
 }
-/// 用量记录入口：隐私模式（`persist=false`）跳过写库。
+/// 本次翻译可使用的译文记忆；隐私会话不读取记忆。
 #[derive(Clone, Copy)]
-pub(crate) struct UsageSink<'a> { pub history: &'a SqliteHistoryStore, pub persist: bool, pub memory_enabled: bool }
-/// 单次真实翻译并记录用量（服务商、字符数、tokens、耗时、成功与否）。
+pub(crate) struct UsageSink<'a> { pub history: &'a SqliteHistoryStore, pub memory_enabled: bool }
+/// 单次翻译：优先查询翻译记忆，未命中时调用服务商。
 pub(crate) async fn translate_with_usage(translator: &Arc<dyn TranslateProvider>, usage: UsageSink<'_>, text: &str, source_lang: &str, target: &str, context: &[String]) -> AppResult<TranslateOutput> {
     if usage.memory_enabled {
         match usage.history.lookup_translation_memory(text, target) {
@@ -207,19 +211,7 @@ pub(crate) async fn translate_with_usage(translator: &Arc<dyn TranslateProvider>
             Err(err) => log::warn!("查询翻译记忆失败，回退到翻译服务商：{err}"),
         }
     }
-    let started = Instant::now();
-    let result = translator.translate(TranslateRequest { text: text.to_string(), source: source_lang.to_string(), target: target.to_string(), context: context.to_vec() }).await;
-    let elapsed_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-    if usage.persist {
-        let chars = text.chars().count() as u64;
-        let (provider, tokens_in, tokens_out, success) = match &result {
-            Ok(output) => (output.provider.clone().unwrap_or_else(|| translator.name().to_string()), output.tokens_in, output.tokens_out, true),
-            Err(AppError::Provider { provider, .. }) if !provider.trim().is_empty() => (provider.clone(), None, None, false),
-            Err(_) => (translator.name().to_string(), None, None, false),
-        };
-        if let Err(err) = usage.history.record_usage(&provider, chars, tokens_in, tokens_out, elapsed_ms, success) { log::warn!("记录翻译用量失败：{err}"); }
-    }
-    result
+    translator.translate(TranslateRequest { text: text.to_string(), source: source_lang.to_string(), target: target.to_string(), context: context.to_vec() }).await
 }
 /// 执行一次完整翻译：主目标、次目标与全部额外目标并发请求；相同目标复用结果、与源语言相同的目标直接复用原文。
 pub(crate) async fn execute_translation(translator: &Arc<dyn TranslateProvider>, usage: UsageSink<'_>, text: &str, source_lang: &str, detected_lang: Option<&str>, plan: &TranslationPlan, context: &[String]) -> TranslationOutcome {
@@ -255,36 +247,17 @@ pub(crate) async fn execute_translation(translator: &Arc<dyn TranslateProvider>,
     let translate_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
     TranslationOutcome { primary, secondary, extras, translate_ms }
 }
-/// 翻译阶段：说话人识别（声纹命名/语言映射）→ 翻译（仅识别时跳过）→ 落库并发出 Subtitle 事件。
-pub(crate) async fn translate_and_persist(segment: RecognizedSegment, ctx: &WorkerContext, state: &mut TranslateSessionState, speaker_tracker: &mut Option<SpeakerTracker>) {
+/// 翻译阶段：翻译（仅识别时跳过）→ 落库并发出 Subtitle 事件。
+pub(crate) async fn translate_and_persist(segment: RecognizedSegment, ctx: &WorkerContext, state: &mut TranslateSessionState) {
     if ctx.is_cancelled() { return; }
     let _guard = ctx.phase_guard(PhaseKind::Translate);
-    let translator = ctx.cfg.shared.translator.read().unwrap().clone();
-    // 1. 说话人识别先于翻译：声纹命中时使用已知姓名，并据此应用说话人语言映射。
-    let speaker_match = speaker_tracker.as_mut().and_then(|tracker| tracker.identify_with_embedding(&segment.samples));
-    let mut speaker = speaker_match.as_ref().map(|matched| matched.label.clone());
-    let embedding = speaker_match.as_ref().map(|matched| matched.embedding.clone());
-    if ctx.cfg.persist && ctx.cfg.diarization.voiceprint_enabled {
-        if let Some(embedding) = &embedding {
-            match ctx.cfg.history.match_voiceprint(embedding, ctx.cfg.diarization.threshold) {
-                Ok(Some(name)) => speaker = Some(name),
-                Ok(None) => {}
-                Err(err) => log::warn!("匹配声纹失败：{err}"),
-            }
-        }
-    }
-    let translation_enabled = ctx.cfg.shared.translation_enabled.load(Ordering::SeqCst);
-    let default_target = ctx.cfg.shared.target_lang.read().unwrap().clone();
-    let secondary_target = ctx.cfg.shared.secondary_target_lang.read().unwrap().clone();
-    let bidirectional = ctx.cfg.shared.bidirectional.load(Ordering::SeqCst);
-    let extra_targets = ctx.cfg.shared.extra_target_langs.read().unwrap().clone();
-    let speaker_lang = speaker.as_ref().and_then(|name| ctx.cfg.shared.speaker_languages.read().unwrap().get(name).cloned());
-    let effective_target = speaker_lang.clone().unwrap_or_else(|| default_target.clone());
-    let (translated, translated_secondary, translated_extra, translate_ms, translation_skipped) = if translation_enabled {
-        let plan = plan_translation(&effective_target, bidirectional.then_some(secondary_target.as_str()), &extra_targets, speaker_lang.as_deref());
+    let translation = ctx.cfg.shared.translation.read().unwrap().clone();
+    let (translated, translated_secondary, translated_extra, translate_ms, translation_skipped) = if let Some(provider) = &translation.provider {
+        let plan = translation.plan();
         let context = state.context_lines();
-        let usage = UsageSink { history: ctx.cfg.history.as_ref(), persist: ctx.cfg.persist, memory_enabled: ctx.cfg.shared.memory_enabled.load(Ordering::SeqCst) };
-        let outcome = execute_translation(&translator, usage, &segment.text, &ctx.cfg.source_lang, segment.detected_lang.as_deref(), &plan, &context).await;
+        let persist = ctx.cfg.persist.load(Ordering::SeqCst);
+        let usage = UsageSink { history: ctx.cfg.history.as_ref(), memory_enabled: persist && translation.memory_enabled };
+        let outcome = execute_translation(provider, usage, &segment.text, &ctx.cfg.source_lang, segment.detected_lang.as_deref(), &plan, &context).await;
         let mapped = map_outcome(outcome, None, false, |err| ctx.emit_error("翻译", err.to_string()), |err| log::warn!("额外目标语言翻译失败：{err}"));
         let translated = match mapped.primary { Ok(text) => Some(text), Err(err) => { ctx.emit_error("翻译", err.to_string()); None } };
         (translated, mapped.secondary, mapped.extras, mapped.translate_ms, false)
@@ -293,16 +266,16 @@ pub(crate) async fn translate_and_persist(segment: RecognizedSegment, ctx: &Work
     };
     if ctx.is_cancelled() { return; }
     let latency_ms = (segment.started.elapsed().as_millis().min(u32::MAX as u128) as u32).saturating_add(segment.endpoint_wait_ms);
-    let target_lang = if translation_skipped { None } else { Some(effective_target.clone()) };
-    let _gate = ctx.commit_gate.lock().unwrap();
+    let target_lang = (!translation_skipped).then(|| translation.target.clone());
+    let _gate = ctx.cfg.commit_gate.lock().unwrap();
     if ctx.is_cancelled() { return; }
     if !ctx.cfg.raw_recording {
         if let Some(writer) = &ctx.cfg.audio_writer { writer.append(&segment.samples); }
     }
-    let id = if ctx.cfg.persist {
+    let id = if ctx.cfg.persist.load(Ordering::SeqCst) {
         match ctx.cfg.history.add_segment(ctx.session_id, NewSegment {
             ts_ms: segment.ts_ms, original: &segment.text, translated: translated.as_deref(), translated_secondary: translated_secondary.as_deref(),
-            detected_lang: segment.detected_lang.as_deref(), target_lang: target_lang.as_deref(), speaker: speaker.as_deref(), duration_ms: segment.duration_ms,
+            detected_lang: segment.detected_lang.as_deref(), target_lang: target_lang.as_deref(), duration_ms: segment.duration_ms,
             latency_ms, translated_extra: &translated_extra, edited: false, translation_skipped, asr_ms: segment.asr_ms, translate_ms,
         }) {
             Ok(id) => id,
@@ -312,15 +285,10 @@ pub(crate) async fn translate_and_persist(segment: RecognizedSegment, ctx: &Work
         // 隐私模式下不落库，用负数本地序号保持前端列表 key 唯一。
         -(segment.interim_id as i64)
     };
-    if ctx.cfg.persist && ctx.cfg.diarization.enabled && id > 0 {
-        if let Some(embedding) = &embedding {
-            if let Err(err) = ctx.cfg.history.set_segment_embedding(id, embedding) { log::warn!("写入说话人嵌入失败：{err}"); }
-        }
-    }
     state.record(&segment.text, translated.as_deref().or(translated_secondary.as_deref()));
     (ctx.cfg.sink)(PipelineEvent::Subtitle(SubtitleSegment {
         id, session_id: ctx.session_id, ts_ms: segment.ts_ms, original: segment.text, translated, translated_secondary,
-        detected_lang: segment.detected_lang, target_lang, speaker, duration_ms: segment.duration_ms, latency_ms,
+        detected_lang: segment.detected_lang, target_lang, duration_ms: segment.duration_ms, latency_ms,
         translated_extra, edited: false, translation_skipped, asr_ms: segment.asr_ms, translate_ms,
     }));
 }

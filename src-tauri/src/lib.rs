@@ -1,6 +1,6 @@
 use aws_lc_sqlcipher as _;
-pub mod audio; pub mod automation; pub mod commands; pub mod domain; pub mod frontend_events; pub mod media_import; pub mod notifications; pub mod paths; pub mod pipeline; pub mod providers;
-pub mod runtime_stats; pub mod shortcuts; pub mod state; pub mod storage; pub mod tray; #[cfg(test)] mod type_export; pub mod web_overlay;
+pub mod audio; pub mod commands; pub mod domain; pub mod frontend_events; pub mod media_import; pub mod notifications; pub mod paths; pub mod pipeline; pub mod providers;
+pub mod shortcuts; pub mod state; pub mod storage; pub mod tray; #[cfg(test)] mod type_export;
 use crate::commands::{adopt_main_window_size, apply_overlay_settings, handle_overlay_moved_labeled, handle_overlay_resized_labeled};
 use crate::domain::settings::CloseBehavior;
 use crate::frontend_events::{AudioLevelPayload, PipelineDroppedPayload, PipelineErrorPayload, RetranslateProgressPayload, EVENT_AUDIO_LEVEL, EVENT_PIPELINE_DROPPED, EVENT_PIPELINE_ERROR, EVENT_PIPELINE_STATE, EVENT_RETRANSLATE_PROGRESS, EVENT_SUBTITLE, EVENT_SUBTITLE_INTERIM};
@@ -42,17 +42,18 @@ fn handle_main_close_requested<R: Runtime>(window: &tauri::Window<R>, api: &taur
 fn launched_minimized(args: impl IntoIterator<Item = String>) -> bool { args.into_iter().any(|a| a == MINIMIZED_LAUNCH_ARG) }
 pub(crate) fn build_event_sink<R: Runtime>(sink_handle: AppHandle<R>) -> EventSink {
     Arc::new(move |event| {
-        let broadcast = |kind: &str, payload: serde_json::Value| {
-            if let Some(state) = sink_handle.try_state::<AppState>() { let _ = state.web_events.send(serde_json::json!({ "type": kind, "payload": payload }).to_string()); }
-        };
         let result = match event {
-            PipelineEvent::Subtitle(segment) => { if let Ok(payload) = serde_json::to_value(&segment) { broadcast("subtitle", payload); } sink_handle.emit(EVENT_SUBTITLE, &segment) }
-            PipelineEvent::Interim(interim) => { if let Ok(payload) = serde_json::to_value(&interim) { broadcast("subtitle-interim", payload); } sink_handle.emit(EVENT_SUBTITLE_INTERIM, &interim) }
+            PipelineEvent::Subtitle(segment) => sink_handle.emit(EVENT_SUBTITLE, &segment),
+            PipelineEvent::Interim(interim) => sink_handle.emit(EVENT_SUBTITLE_INTERIM, &interim),
             PipelineEvent::State(state) => {
-                if let Ok(payload) = serde_json::to_value(&state) { broadcast("pipeline-state", payload); }
-                let result = sink_handle.emit(EVENT_PIPELINE_STATE, &state); tray::refresh(&sink_handle); result
+                let result = sink_handle.emit(EVENT_PIPELINE_STATE, &state);
+                let app = sink_handle.clone();
+                if let Err(error) = sink_handle.run_on_main_thread(move || tray::refresh(&app)) {
+                    log::warn!("无法调度托盘更新：{error}");
+                }
+                result
             }
-            PipelineEvent::Level(rms) => { let payload = AudioLevelPayload { rms }; if let Ok(value) = serde_json::to_value(&payload) { broadcast("audio-level", value); } sink_handle.emit(EVENT_AUDIO_LEVEL, payload) }
+            PipelineEvent::Level(rms) => { let payload = AudioLevelPayload { rms }; sink_handle.emit(EVENT_AUDIO_LEVEL, payload) }
             PipelineEvent::Error { phase, message } => sink_handle.emit(EVENT_PIPELINE_ERROR, PipelineErrorPayload { phase, message }),
             PipelineEvent::Dropped { session_id, dropped } => sink_handle.emit(EVENT_PIPELINE_DROPPED, PipelineDroppedPayload { session_id, dropped }),
             PipelineEvent::RetranslateProgress { session_id, done, total } => sink_handle.emit(EVENT_RETRANSLATE_PROGRESS, RetranslateProgressPayload { session_id, done, total }),
@@ -66,10 +67,10 @@ pub(crate) fn handle_window_event<R: Runtime>(window: &tauri::Window<R>, event: 
             if window.label() == "main" { handle_main_close_requested(window, api); }
             else if !window.state::<AppState>().quitting.load(Ordering::SeqCst) { api.prevent_close(); let _ = window.hide(); tray::refresh(window.app_handle()); }
         }
-        WindowEvent::Moved(pos) if window.label() == "overlay" || window.label() == "overlay-secondary" => {
+        WindowEvent::Moved(pos) if window.label() == "overlay" => {
             if let Some(state) = window.try_state::<AppState>() { handle_overlay_moved_labeled(window.app_handle(), &state, window.label(), *pos, window.scale_factor().unwrap_or(1.0)); }
         }
-        WindowEvent::Resized(size) if window.label() == "overlay" || window.label() == "overlay-secondary" => handle_overlay_resized_labeled(window, window.label(), *size, window.scale_factor().unwrap_or(1.0)),
+        WindowEvent::Resized(size) if window.label() == "overlay" => handle_overlay_resized_labeled(window, window.label(), *size, window.scale_factor().unwrap_or(1.0)),
         WindowEvent::Resized(size) if window.label() == "main" => commands::handle_main_resized(window, *size, window.scale_factor().unwrap_or(1.0)),
         _ => {}
     }
@@ -94,7 +95,7 @@ pub fn run() {
         .plugin(build_log_plugin()).plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::Builder::new().args([MINIMIZED_LAUNCH_ARG]).build())
-        .plugin(Ws::default().with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED).with_denylist(&["overlay", "overlay-secondary"]).build())
+        .plugin(Ws::default().with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED).with_denylist(&["overlay"]).build())
         .plugin(tauri_plugin_updater::Builder::new().build()).plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -104,13 +105,11 @@ pub fn run() {
             let launch_at_login = settings.general.launch_at_login;
             app.manage(state);
             let managed = handle.state::<AppState>();
-            match managed.history.load_runtime_counters() { Ok(counters) => managed.runtime_stats.seed(&counters), Err(err) => log::warn!("加载持久化运行时计数失败：{err}") }
             match managed.history.purge_ephemeral_sessions() { Ok(count) if count > 0 => log::info!("已清理 {count} 个临时导入会话"), Ok(_) => {}, Err(err) => log::warn!("清理临时导入会话失败：{err}") }
             tray::setup_tray(&handle)?;
             apply_overlay_settings(&handle, &settings.overlay); adopt_main_window_size(&handle, &managed);
             commands::sync_autostart(&handle, launch_at_login); shortcuts::apply_shortcuts(&handle, &managed);
-            if let Err(err) = web_overlay::sync_server(&handle, &managed, &settings) { log::warn!("启动本地 Web overlay 服务失败：{err}"); }
-            automation::sync(&handle); commands::spawn_auto_start_watcher(&handle); commands::spawn_auto_sync(&handle);
+            commands::spawn_auto_start_watcher(&handle);
             if !launched_minimized(std::env::args()) { show_main(&handle); }
             log::info!("Shio 启动完成，数据目录：{}", paths::data_dir().display());
             Ok(())
@@ -119,13 +118,11 @@ pub fn run() {
         .invoke_handler(app_commands![
             get_settings patch_settings reset_settings reset_settings_section secret_status clear_api_key shortcut_status export_diagnostics check_update install_update list_audio_devices list_audio_processes
             start_session stop_session pause_session resume_session pipeline_state list_sessions_page session_segments retranslate_segment retranslate_session delete_session clear_history search_history rename_session export_session
-            export_library set_session_favorite delete_segment usage_stats session_diagnostics prune_history backup_data restore_backup session_audio_path last_open_session end_open_session set_history_encryption show_overlay hide_overlay
+            export_sessions set_session_favorite delete_segment usage_stats backup_data restore_backup session_audio_path last_open_session end_open_session set_history_encryption hide_overlay
             toggle_overlay toggle_overlay_show_original toggle_overlay_show_translation get_overlay_visible show_main_window open_overlay_settings set_overlay_click_through reset_overlay_position test_asr test_translation list_speech_models download_speech_model delete_speech_model
-            engine_readiness open_data_dir open_logs_dir data_stats app_info import_glossary export_glossary clear_translation_cache detect_docker runtime_stats notify_user toggle_mic_mute apply_scene_preset cycle_target_language
-            retranslate_segments cancel_retranslate update_segment list_tags set_session_tags list_bookmarks add_bookmark delete_bookmark rename_speaker list_voiceprints register_voiceprint delete_voiceprint glossary_candidates merge_sessions
-            split_session import_subtitles summarize_session usage_report export_usage_report sync_export sync_import sync_now set_sync_passphrase snap_overlay set_overlay_window_mode set_overlay_pin get_overlay_pin get_web_overlay_info import_speech_model
-            recommend_speech_model reset_runtime_stats export_presets import_presets pick_directory export_session_audio import_media_file cancel_media_import delete_sessions delete_segments set_sessions_tags replace_in_session update_segment_speaker
-            list_translation_memory delete_translation_memory clear_translation_memory export_sessions sync_status test_audio_capture
+            engine_readiness open_data_dir open_logs_dir data_stats app_info clear_translation_cache notify_user
+            retranslate_segments cancel_retranslate update_segment snap_overlay set_overlay_pin get_overlay_pin export_session_audio import_media_file cancel_media_import delete_sessions delete_segments
+            list_translation_memory delete_translation_memory clear_translation_memory test_audio_capture export_live_subtitles retry_live_segments
         ])
         .run(tauri::generate_context!())
         .expect("error while running Shio");
@@ -177,21 +174,15 @@ mod tests {
         let (_dir, app) = mock_app_with_state();
         let st = app.state::<AppState>();
         let sink = build_event_sink(app.handle().clone());
-        let mut rx = st.web_events.subscribe();
         let session = st.history.create_session("en", "zh-CN").unwrap();
-        let segment = st.history.segment(st.history.add_segment(session, NewSegment { ts_ms: 1_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), speaker: None, duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap()).unwrap();
+        let segment = st.history.segment(st.history.add_segment(session, NewSegment { ts_ms: 1_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap()).unwrap();
         sink(PipelineEvent::Subtitle(segment.clone()));
-        assert!(rx.try_recv().unwrap().contains("\"type\":\"subtitle\""));
         sink(PipelineEvent::Interim(crate::domain::subtitle::InterimSubtitle { session_id: 1, interim_id: 1, ts_ms: 1_000, original: "hel".into(), translated: None, detected_lang: Some("en".into()), target_lang: None, duration_ms: 300 }));
-        assert!(rx.try_recv().unwrap().contains("subtitle-interim"));
-        sink(PipelineEvent::State(PipelineState { running: true, session_id: Some(1), phase: crate::domain::subtitle::PipelinePhase::Listening, error: None }));
-        assert!(rx.try_recv().unwrap().contains("pipeline-state"));
+        sink(PipelineEvent::State(PipelineState { running: true, session_id: Some(1), phase: crate::domain::subtitle::PipelinePhase::Listening, ..PipelineState::idle() }));
         sink(PipelineEvent::Level(0.42));
-        assert!(rx.try_recv().unwrap().contains("audio-level"));
         sink(PipelineEvent::Error { phase: "翻译".into(), message: "boom".into() });
         sink(PipelineEvent::Dropped { session_id: 1, dropped: 2 });
         sink(PipelineEvent::RetranslateProgress { session_id: 1, done: 1, total: 2 });
-        assert!(rx.try_recv().is_err());
         // 窗口事件分发
         let main = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into())).build().unwrap();
         let overlay = WebviewWindowBuilder::new(&app, "overlay", WebviewUrl::App("index.html".into())).build().unwrap();

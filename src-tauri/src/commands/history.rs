@@ -1,19 +1,15 @@
-//! 历史记录命令：会话分页/搜索/重命名/删除/清空、多格式导出、统计诊断、清理、备份恢复、加密切换、
-//! 段编辑、标签/书签/声纹/用量、合并拆分、字幕导入、摘要与重译控制。
+//! 历史记录命令：会话分页/搜索/重命名/删除/清空、多格式导出、统计、备份恢复、加密切换、
+//! 段编辑、译文记忆与重译控制。
 use crate::commands::settings::emit_changed;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::Settings;
-use crate::domain::stats::{
-    ExportVariant, GlossaryCandidate, HistoryFilter, SessionDiagnostics, SessionPage, SummaryResult, TranslationMemoryEntry, UsageReport, UsageStats,
-    VoiceprintInfo,
-};
-use crate::domain::subtitle::{Bookmark, SessionSearchResult, SessionSummary, SubtitleSegment};
+use crate::domain::stats::{ExportVariant, SessionPage, TranslationMemoryEntry, UsageStats};
+use crate::domain::subtitle::{SessionSearchResult, SessionSummary, SubtitleSegment};
 use crate::paths;
-use crate::providers::llm_summary::summarize_transcript;
 use crate::state::AppState;
-use crate::storage::history_store::{db_sidecar, export_database, open_connection, remove_database_files, validate_db_key, ExportFormat, SqliteHistoryStore};
+use crate::storage::backup::{decrypt_with_passphrase, encrypt_with_passphrase, has_magic, BACKUP_MAGIC};
+use crate::storage::history_store::{db_sidecar, export_database, format_live_subtitles, open_connection, remove_database_files, validate_db_key, ExportFormat, SqliteHistoryStore};
 use crate::storage::secrets::{self, SecretStore};
-use crate::storage::sync::{decrypt_with_passphrase, encrypt_with_passphrase, has_magic, BACKUP_MAGIC};
 use chrono::{Local, SecondsFormat};
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read, Seek, Write};
@@ -26,8 +22,6 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const BACKUP_VERSION: u32 = 1;
 const MISSING_DB_KEY: &str = "数据库密钥缺失，无法打开加密历史库";
-const SUMMARY_TRANSCRIPT_MAX_CHARS: usize = 12_000;
-const USAGE_REPORT_DAYS: u32 = 30;
 type ExportFilter = (&'static str, &'static [&'static str]);
 type TextExportPayload = (String, String, ExportFilter);
 
@@ -39,7 +33,7 @@ macro_rules! history_cmd {
     };
 }
 
-history_cmd!(list_sessions_page(limit: u32, offset: u32, filter: Option<HistoryFilter>) -> AppResult<SessionPage> => |s| s.history.list_sessions_page_filtered(limit, offset, &filter.unwrap_or_default()));
+history_cmd!(list_sessions_page(limit: u32, offset: u32, favorite_only: Option<bool>) -> AppResult<SessionPage> => |s| s.history.list_sessions_page(limit, offset, favorite_only));
 history_cmd!(session_segments(session_id: i64, limit: Option<u32>, offset: Option<u32>) -> AppResult<Vec<SubtitleSegment>> => |s| match limit {
     Some(limit) => s.history.session_segments_page(session_id, limit, offset.unwrap_or(0)),
     None => s.history.session_segments(session_id),
@@ -47,38 +41,16 @@ history_cmd!(session_segments(session_id: i64, limit: Option<u32>, offset: Optio
 history_cmd!(cancel_retranslate(session_id: i64) -> AppResult<bool> => |s| Ok(s.pipeline.cancel_retranslate(session_id)));
 history_cmd!(delete_sessions(ids: Vec<i64>) -> AppResult<u32> => |s| s.history.delete_sessions(&ids));
 history_cmd!(delete_segments(ids: Vec<i64>) -> AppResult<u32> => |s| s.history.delete_segments(&ids));
-history_cmd!(set_sessions_tags(ids: Vec<i64>, tags: Vec<String>) -> AppResult<u32> => |s| s.history.set_sessions_tags(&ids, &tags));
-history_cmd!(replace_in_session(session_id: i64, query: String, replacement: String, fields: String) -> AppResult<u32> => |s| s.history.replace_in_session(session_id, &query, &replacement, &fields));
-history_cmd!(update_segment_speaker(segment_id: i64, speaker: Option<String>) -> AppResult<SubtitleSegment> => |s| s.history.update_segment_speaker(segment_id, speaker.as_deref()));
 history_cmd!(list_translation_memory() -> AppResult<Vec<TranslationMemoryEntry>> => |s| s.history.list_translation_memory());
 history_cmd!(delete_translation_memory(id: i64) -> AppResult<()> => |s| s.history.delete_translation_memory(id));
 history_cmd!(clear_translation_memory() -> AppResult<u32> => |s| s.history.clear_translation_memory());
 history_cmd!(delete_session(session_id: i64) -> AppResult<()> => |s| s.history.delete_session(session_id));
 history_cmd!(clear_history() -> AppResult<()> => |s| s.history.clear_all());
-history_cmd!(search_history(query: String, filter: Option<HistoryFilter>) -> AppResult<Vec<SessionSearchResult>> => |s| s.history.search_sessions_filtered(&query, &filter.unwrap_or_default()));
+history_cmd!(search_history(query: String) -> AppResult<Vec<SessionSearchResult>> => |s| s.history.search_sessions(&query));
 history_cmd!(rename_session(session_id: i64, title: Option<String>) -> AppResult<()> => |s| s.history.rename_session(session_id, title.as_deref()));
 history_cmd!(set_session_favorite(session_id: i64, favorite: bool) -> AppResult<()> => |s| s.history.set_session_favorite(session_id, favorite));
 history_cmd!(delete_segment(segment_id: i64) -> AppResult<()> => |s| s.history.delete_segment(segment_id));
-history_cmd!(list_tags() -> AppResult<Vec<String>> => |s| s.history.list_tags());
-history_cmd!(set_session_tags(session_id: i64, tags: Vec<String>) -> AppResult<Vec<String>> => |s| s.history.set_session_tags(session_id, &tags));
-history_cmd!(list_bookmarks(session_id: i64) -> AppResult<Vec<Bookmark>> => |s| s.history.list_bookmarks(session_id));
-history_cmd!(add_bookmark(session_id: i64, ts_ms: i64, label: String) -> AppResult<Bookmark> => |s| s.history.add_bookmark(session_id, ts_ms, &label));
-history_cmd!(delete_bookmark(bookmark_id: i64) -> AppResult<()> => |s| s.history.delete_bookmark(bookmark_id));
-history_cmd!(rename_speaker(session_id: i64, from: String, to: String) -> AppResult<u32> => |s| s.history.rename_speaker(session_id, &from, &to));
-history_cmd!(list_voiceprints() -> AppResult<Vec<VoiceprintInfo>> => |s| s.history.list_voiceprints());
-history_cmd!(register_voiceprint(name: String, segment_id: i64) -> AppResult<VoiceprintInfo> => |s| s.history.register_voiceprint(&name, segment_id));
-history_cmd!(delete_voiceprint(id: i64) -> AppResult<()> => |s| s.history.delete_voiceprint(id));
-history_cmd!(glossary_candidates(session_id: Option<i64>, limit: Option<u32>) -> AppResult<Vec<GlossaryCandidate>> => |s| s.history.glossary_candidates(session_id, limit));
-history_cmd!(merge_sessions(session_ids: Vec<i64>, title: Option<String>) -> AppResult<i64> => |s| s.history.merge_sessions(&session_ids, title.as_deref()));
-history_cmd!(split_session(session_id: i64, at_segment_id: i64) -> AppResult<i64> => |s| s.history.split_session(session_id, at_segment_id));
-history_cmd!(import_subtitles(format: String, content: String) -> AppResult<i64> => |s| s.history.import_subtitles(&format, &content));
 history_cmd!(usage_stats(days: u32) -> AppResult<UsageStats> => |s| s.history.usage_stats(days));
-history_cmd!(session_diagnostics(session_id: i64) -> AppResult<SessionDiagnostics> => |s| s.history.session_diagnostics(session_id));
-history_cmd!(prune_history() -> AppResult<u32> => |s| prune_with_settings(s));
-history_cmd!(usage_report(days: u32) -> AppResult<UsageReport> => |s| {
-    let settings = s.settings.read().unwrap();
-    s.history.usage_report(days, settings.translation.llm.price_input_per_million, settings.translation.llm.price_output_per_million)
-});
 history_cmd!(last_open_session() -> AppResult<Option<SessionSummary>> => |s| s.history.last_open_session());
 history_cmd!(end_open_session() -> AppResult<()> => |s| {
     if let Some(session) = s.history.last_open_session()? { s.history.end_session(session.id)?; }
@@ -119,7 +91,7 @@ pub async fn export_sessions(app: AppHandle, state: State<'_, AppState>, ids: Ve
     tauri::async_runtime::spawn_blocking(move || export_sessions_blocking(&handle, history.as_ref(), &ids, format, variant)).await.map_err(|err| AppError::Io(format!("导出任务异常终止：{err}")))?
 }
 pub(crate) fn export_sessions_to_path(history: &SqliteHistoryStore, ids: &[i64], format: ExportFormat, variant: ExportVariant, path: &Path) -> AppResult<()> {
-    let entries = ids.iter().map(|id| Ok((format!("session-{id}.{}", format.extension()), history.session_export(*id, format, variant, None, None)?))).collect::<AppResult<Vec<_>>>()?;
+    let entries = ids.iter().map(|id| Ok((format!("session-{id}.{}", format.extension()), history.session_export(*id, format, variant)?))).collect::<AppResult<Vec<_>>>()?;
     if entries.is_empty() { return Err(AppError::Validation("没有可导出的会话".into())); }
     write_zip(path, |zip| { for (name, content) in &entries { write_zip_text(zip, name, content)?; } Ok(()) })
 }
@@ -128,80 +100,29 @@ fn export_sessions_blocking(app: &AppHandle, history: &SqliteHistoryStore, ids: 
     export_sessions_to_path(history, ids, format, variant, &path)?;
     Ok(Some(path.to_string_lossy().into_owned()))
 }
-fn build_transcript(session: &SessionSummary, segments: &[SubtitleSegment]) -> String {
-    let title = session.title.as_deref().map(str::trim).filter(|value| !value.is_empty()).unwrap_or("未命名会话");
-    let mut out = format!("标题：{title}\n语言：{} → {}\n\n", session.source_lang, session.target_lang);
-    for segment in segments {
-        let mut line = String::new();
-        if let Some(speaker) = segment.speaker.as_deref().map(str::trim).filter(|value| !value.is_empty()) { line.push_str(&format!("[{speaker}] ")); }
-        line.push_str(segment.original.trim());
-        for translated in [segment.translated.as_deref(), segment.translated_secondary.as_deref()].into_iter().chain(segment.translated_extra.iter().map(|item| Some(item.as_str()))) {
-            if let Some(text) = translated.map(str::trim).filter(|value| !value.is_empty()) { line.push('\n'); line.push_str(text); }
-        }
-        let used = out.chars().count();
-        if used >= SUMMARY_TRANSCRIPT_MAX_CHARS { break; }
-        let remaining = SUMMARY_TRANSCRIPT_MAX_CHARS - used;
-        if line.chars().count() + 1 > remaining { out.extend(line.chars().take(remaining.saturating_sub(1))); out.push('\n'); break; }
-        out.push_str(&line);
-        out.push('\n');
-    }
-    out.trim_end().to_string()
-}
-#[tauri::command]
-pub async fn summarize_session(state: State<'_, AppState>, session_id: i64) -> AppResult<SummaryResult> {
-    let settings = state.settings.read().unwrap().clone(); let session = state.history.list_sessions()?.into_iter().find(|session| session.id == session_id).ok_or_else(|| AppError::NotFound(format!("会话不存在：{session_id}")))?;
-    let transcript = build_transcript(&session, &state.history.session_segments(session_id)?);
-    if transcript.trim().is_empty() { return Err(AppError::Validation("该会话没有可总结的字幕内容".into())); }
-    let result = summarize_transcript(&settings, &transcript).await?;
-    state.history.set_session_summary(session_id, Some(&result.summary))?;
-    Ok(result)
-}
-pub(crate) fn usage_report_export_payload(history: &SqliteHistoryStore, price_in: f32, price_out: f32, format: &str) -> AppResult<TextExportPayload> {
-    let format = format.trim().to_ascii_lowercase();
-    let report = history.usage_report(USAGE_REPORT_DAYS, price_in, price_out)?;
-    let (content, extension, filter): (String, &'static str, ExportFilter) = match format.as_str() {
-        "csv" => (usage_report_csv(&report), "csv", ("CSV", &["csv"])),
-        "json" => (format!("{}\n", serde_json::to_string_pretty(&report)?), "json", ("JSON", &["json"])),
-        other => return Err(AppError::Validation(format!("不支持的用量导出格式：{other}"))),
-    };
-    let file_name = format!("shio-usage-{}.{extension}", timestamp_slug());
-    Ok((file_name, content, filter))
-}
-#[tauri::command]
-pub async fn export_usage_report(app: AppHandle, state: State<'_, AppState>, format: String) -> AppResult<Option<String>> {
-    let (price_in, price_out) = { let settings = state.settings.read().unwrap(); (settings.translation.llm.price_input_per_million, settings.translation.llm.price_output_per_million) };
-    let (file_name, content, filter) = usage_report_export_payload(&state.history, price_in, price_out, &format)?;
-    tauri::async_runtime::spawn_blocking(move || save_text_with_dialog(&app, &file_name, &content, filter)).await.map_err(|err| AppError::Io(format!("用量导出任务异常终止：{err}")))?
-}
-fn usage_report_csv(report: &UsageReport) -> String {
-    let mut out = String::from("provider,requests,failures,chars,tokens_in,tokens_out,avg_latency_ms,estimated_cost\n");
-    for item in &report.providers {
-        out.push_str(&format!("{},{},{},{},{},{},{},{:.6}\n", item.provider.replace(',', " "), item.requests, item.failures, item.chars, item.tokens_in, item.tokens_out, item.avg_latency_ms, item.estimated_cost));
-    }
-    out.push_str(&format!("TOTAL,{},{},{},{},{},,{:.6}\n\n", report.total_requests, report.total_failures, report.total_chars, report.total_tokens_in, report.total_tokens_out, report.estimated_cost));
-    out.push_str("date,requests,chars,cost\n");
-    for day in &report.daily { out.push_str(&format!("{},{},{},{:.6}\n", day.date, day.requests, day.chars, day.cost)); }
-    out
-}
-pub(crate) fn export_session_payload(history: &SqliteHistoryStore, session_id: i64, format: &str, variant: Option<ExportVariant>, start_ms: Option<i64>, end_ms: Option<i64>) -> AppResult<TextExportPayload> {
+pub(crate) fn export_session_payload(history: &SqliteHistoryStore, session_id: i64, format: &str, variant: Option<ExportVariant>) -> AppResult<TextExportPayload> {
     let (format, variant) = (ExportFormat::parse(format)?, variant.unwrap_or_default());
-    let content = history.session_export(session_id, format, variant, start_ms, end_ms)?;
+    let content = history.session_export(session_id, format, variant)?;
     Ok((format!("shio-session-{session_id}.{}", format.extension()), content, format.filter()))
 }
 #[tauri::command]
-pub async fn export_session(app: AppHandle, state: State<'_, AppState>, session_id: i64, format: String, variant: Option<ExportVariant>, start_ms: Option<i64>, end_ms: Option<i64>) -> AppResult<Option<String>> {
-    let (file_name, content, filter) = export_session_payload(&state.history, session_id, &format, variant, start_ms, end_ms)?;
+pub async fn export_session(app: AppHandle, state: State<'_, AppState>, session_id: i64, format: String, variant: Option<ExportVariant>) -> AppResult<Option<String>> {
+    let (file_name, content, filter) = export_session_payload(&state.history, session_id, &format, variant)?;
     tauri::async_runtime::spawn_blocking(move || save_text_with_dialog(&app, &file_name, &content, filter)).await.map_err(|err| AppError::Io(format!("导出任务异常终止：{err}")))?
 }
 #[tauri::command]
-pub async fn export_library(app: AppHandle, state: State<'_, AppState>, format: String, variant: Option<ExportVariant>) -> AppResult<Option<String>> {
-    let (format, variant) = (ExportFormat::parse(&format)?, variant.unwrap_or_default());
-    let (history, handle) = (state.history.clone(), app.clone());
-    tauri::async_runtime::spawn_blocking(move || export_library_blocking(&handle, history.as_ref(), format, variant)).await.map_err(|err| AppError::Io(format!("导出任务异常终止：{err}")))?
+pub async fn export_live_subtitles(app: AppHandle, started_at_ms: i64, segments: Vec<SubtitleSegment>, format: String) -> AppResult<Option<String>> {
+    if segments.is_empty() { return Err(AppError::Validation("没有可导出的字幕".into())); }
+    let format = ExportFormat::parse(&format)?;
+    let name = format!("shio-live-{}.{}", timestamp_slug(), format.extension());
+    tauri::async_runtime::spawn_blocking(move || {
+        let content = format_live_subtitles(started_at_ms, &segments, format)?;
+        save_text_with_dialog(&app, &name, &content, format.filter())
+    }).await.map_err(|err| AppError::Io(format!("导出任务异常终止：{err}")))?
 }
-pub fn prune_with_settings(state: &AppState) -> AppResult<u32> {
-    let settings = state.settings.read().unwrap();
-    state.history.prune(settings.history.retention_days, settings.history.retention_max_sessions)
+#[tauri::command]
+pub async fn retry_live_segments(state: State<'_, AppState>, session_id: i64, segment_ids: Option<Vec<i64>>, segments: Option<Vec<SubtitleSegment>>) -> AppResult<Vec<SubtitleSegment>> {
+    state.pipeline.retry_live_segments(session_id, segment_ids, segments).await
 }
 #[tauri::command]
 pub async fn backup_data(app: AppHandle, state: State<'_, AppState>, passphrase: Option<String>) -> AppResult<Option<String>> {
@@ -275,40 +196,6 @@ fn build_zip_bytes(build: impl FnOnce(&mut ZipWriter<Cursor<Vec<u8>>>) -> AppRes
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     build(&mut zip)?;
     Ok(zip.finish().map_err(zip_error)?.into_inner())
-}
-fn sanitize_file_component(raw: &str) -> String {
-    let mut out = String::new();
-    for ch in raw.chars() {
-        let mapped = if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { ' ' } else { ch };
-        if mapped.is_whitespace() {
-            if !out.is_empty() && !out.ends_with(' ') { out.push(' '); }
-        } else { out.push(mapped); }
-    }
-    out.trim().trim_matches('.').trim().chars().take(60).collect::<String>().trim().to_string()
-}
-fn library_entry_name(session: &SessionSummary, extension: &str) -> String {
-    match session.title.as_deref().map(sanitize_file_component).filter(|title| !title.is_empty()) {
-        Some(title) => format!("session-{}-{title}.{extension}", session.id),
-        None => format!("session-{}.{extension}", session.id),
-    }
-}
-pub(crate) fn export_library_to_path(history: &SqliteHistoryStore, format: ExportFormat, variant: ExportVariant, path: &Path) -> AppResult<()> {
-    let sessions = history.list_sessions()?;
-    let entries = sessions.iter().map(|session| Ok((library_entry_name(session, format.extension()), history.session_export(session.id, format, variant, None, None)?))).collect::<AppResult<Vec<_>>>()?;
-    let manifest_sessions: Vec<serde_json::Value> = sessions.iter().zip(entries.iter()).map(|(session, (file, _))| {
-        serde_json::json!({ "id": session.id, "title": session.title, "startedAt": session.started_at, "endedAt": session.ended_at, "file": file })
-    }).collect();
-    let manifest = serde_json::json!({ "version": BACKUP_VERSION, "createdAt": now_rfc3339(), "format": format.extension(), "variant": variant, "sessions": manifest_sessions });
-    write_zip(path, |zip| {
-        write_zip_text(zip, "manifest.json", &serde_json::to_string_pretty(&manifest)?)?;
-        for (name, content) in &entries { write_zip_text(zip, name, content)?; }
-        Ok(())
-    })
-}
-fn export_library_blocking(app: &AppHandle, history: &SqliteHistoryStore, format: ExportFormat, variant: ExportVariant) -> AppResult<Option<String>> {
-    let Some(path) = pick_save(app, ("ZIP", &["zip"]), format!("shio-library-{}.zip", timestamp_slug()))? else { return Ok(None) };
-    export_library_to_path(history, format, variant, &path)?;
-    Ok(Some(path.to_string_lossy().into_owned()))
 }
 fn list_audio_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = fs::read_dir(dir)
@@ -487,12 +374,9 @@ fn schedule_restart(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::stats::{ProviderUsage, UsageDay};
     #[test]
-    fn format_csv_crypto_remove_transcript_and_roundtrip() {
-        assert_eq!((ExportFormat::parse(" ASS ").unwrap(), ExportFormat::Ass.extension(), ExportFormat::Ass.filter(), ExportFormat::parse("docx").is_err(), validate_db_key(&"a".repeat(64)).is_ok(), validate_db_key("not-hex").is_err()), (ExportFormat::Ass, "ass", ("Advanced SubStation Alpha", &["ass"][..]), true, true, true));
-        let report = UsageReport { days: 30, total_requests: 3, total_failures: 1, total_chars: 450, total_tokens_in: 1_000, total_tokens_out: 500, estimated_cost: 0.004, providers: vec![ProviderUsage { provider: "llm".into(), requests: 3, failures: 1, chars: 450, tokens_in: 1_000, tokens_out: 500, avg_latency_ms: 200, estimated_cost: 0.004 }], daily: vec![UsageDay { date: "2026-12-26".into(), requests: 3, chars: 450, cost: 0.004 }] };
-        assert!(usage_report_csv(&report).contains("llm,3,1,450,1000,500,200,0.004000\nTOTAL,3,1,450,1000,500,,0.004000\n\ndate,requests,chars,cost\n2026-12-26,3,450,0.004000\n"));
+    fn export_format_crypto_and_secure_remove() {
+        assert_eq!((ExportFormat::parse(" SRT ").unwrap(), ExportFormat::Srt.extension(), ExportFormat::Srt.filter(), ExportFormat::parse("vtt").is_err(), ExportFormat::parse("ass").is_err(), ExportFormat::parse("json").is_err(), validate_db_key(&"a".repeat(64)).is_ok(), validate_db_key("not-hex").is_err()), (ExportFormat::Srt, "srt", ("SubRip", &["srt"][..]), true, true, true, true, true));
         let plaintext = b"PK\x03\x04fake zip";
         let encrypted = encrypt_with_passphrase(&BACKUP_MAGIC, "backup-pass", plaintext).unwrap();
         assert!(has_magic(&encrypted, &BACKUP_MAGIC) && !has_magic(plaintext, &BACKUP_MAGIC) && decrypt_with_passphrase(&BACKUP_MAGIC, "backup-pass", &encrypted, "backup.bad_passphrase", "备份口令错误或文件已损坏").unwrap() == plaintext && decrypt_with_passphrase(&BACKUP_MAGIC, "wrong", &encrypted, "backup.bad_passphrase", "备份口令错误或文件已损坏").unwrap_err().code() == "backup.bad_passphrase");
@@ -501,22 +385,7 @@ mod tests {
         fs::write(dir.path().join("secret.db-wal"), b"wal").unwrap();
         secure_remove_database(&dir.path().join("secret.db"));
         assert!(!dir.path().join("secret.db").exists() && !dir.path().join("secret.db-wal").exists());
-        let session = SessionSummary { id: 1, started_at: "2026-12-26T10:00:00+08:00".into(), ended_at: None, source_lang: "en".into(), target_lang: "zh-CN".into(), title: Some("产品会议".into()), favorite: false, segment_count: 1, preview: None, tags: Vec::new(), summary: None };
-        let segment = SubtitleSegment { id: 1, session_id: 1, ts_ms: 1_000, original: "hello".into(), translated: Some("你好".into()), translated_secondary: Some("bonjour".into()), detected_lang: Some("en".into()), target_lang: Some("zh-CN".into()), speaker: Some("说话人 1".into()), duration_ms: 500, latency_ms: 10, translated_extra: vec!["こんにちは".into()], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 };
-        let many: Vec<SubtitleSegment> = (0..2000).map(|index| SubtitleSegment { id: index, original: "这是一段很长的字幕内容用于测试摘要输入上限".repeat(2), ..segment.clone() }).collect();
-        assert_eq!((build_transcript(&session, std::slice::from_ref(&segment)), build_transcript(&session, &many).chars().count() <= SUMMARY_TRANSCRIPT_MAX_CHARS), ("标题：产品会议\n语言：en → zh-CN\n\n[说话人 1] hello\n你好\nbonjour\nこんにちは".to_string(), true));
-        let store = SqliteHistoryStore::open(&dir.path().join("shio.db"), None).unwrap();
-        let session = store.import_subtitles("srt", "1\n00:00:00,500 --> 00:00:01,500\nHello\n").unwrap();
-        let json = store.session_export(session, ExportFormat::Json, ExportVariant::Bilingual, None, None).unwrap();
-        let reimported = store.import_subtitles("json", &json).unwrap();
-        let exported = store.session_export(reimported, ExportFormat::Json, ExportVariant::Bilingual, None, None).unwrap();
-        assert_ne!(reimported, session);
-        let (first, second) = (serde_json::from_str::<serde_json::Value>(&json).unwrap(), serde_json::from_str::<serde_json::Value>(&exported).unwrap());
-        let (left, right) = (first["segments"].as_array().unwrap(), second["segments"].as_array().unwrap());
-        assert_eq!(left.len(), right.len());
-        for (a, b) in left.iter().zip(right) { assert_eq!((&a["original"], &a["tsMs"], &a["durationMs"]), (&b["original"], &b["tsMs"], &b["durationMs"])); }
     }
-
     use crate::storage::secrets::MemorySecretStore;
     use tauri::Manager;
     fn test_app(dir: &tempfile::TempDir) -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
@@ -528,8 +397,8 @@ mod tests {
     fn seed_session(app: &tauri::App<tauri::test::MockRuntime>) -> (i64, i64, i64) {
         let st = app.state::<AppState>();
         let session = st.history.create_session("en", "zh-CN").unwrap();
-        let seg = st.history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 1_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), speaker: Some("Alice"), duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
-        let failed = st.history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 2_000, original: "world", translated: None, translated_secondary: None, detected_lang: Some("en"), target_lang: None, speaker: None, duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
+        let seg = st.history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 1_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
+        let failed = st.history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 2_000, original: "world", translated: None, translated_secondary: None, detected_lang: Some("en"), target_lang: None, duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
         (session, seg, failed)
     }
     #[test]
@@ -539,57 +408,35 @@ mod tests {
         let st = app.state::<AppState>();
         let (session, seg, failed) = seed_session(&app);
         assert_eq!(list_sessions_page(st.clone(), 10, 0, None).unwrap().items.len(), 1);
-        assert_eq!(list_sessions_page(st.clone(), 10, 0, Some(HistoryFilter { language: Some("en".into()), ..Default::default() })).unwrap().items.len(), 1);
+        assert_eq!(list_sessions_page(st.clone(), 10, 0, Some(true)).unwrap().total, 0);
         assert_eq!(session_segments(st.clone(), session, None, None).unwrap().len(), 2);
         assert_eq!(session_segments(st.clone(), session, Some(1), Some(0)).unwrap().len(), 1);
         assert!(!cancel_retranslate(st.clone(), session).unwrap());
         assert!(delete_segment(st.clone(), failed).is_ok());
         assert_eq!(delete_segments(st.clone(), vec![seg]).unwrap(), 1);
+        assert_eq!(delete_sessions(st.clone(), vec![]).unwrap(), 0);
         let s2 = st.history.create_session("en", "zh-CN").unwrap();
         let s3 = st.history.create_session("en", "zh-CN").unwrap();
-        assert_eq!(set_sessions_tags(st.clone(), vec![s2, s3], vec!["tag".into()]).unwrap(), 2);
         assert_eq!(st.history.session_segments(s2).unwrap().len(), 0);
-        assert_eq!(set_session_tags(st.clone(), s2, vec!["x".into()]).unwrap(), vec!["x".to_string()]);
-        assert_eq!(list_tags(st.clone()).unwrap(), vec!["tag".to_string(), "x".to_string()]);
-        let seg2 = st.history.add_segment(s2, crate::domain::subtitle::NewSegment { ts_ms: 1_000, original: "abc", translated: Some("甲"), translated_secondary: None, detected_lang: None, target_lang: None, speaker: None, duration_ms: 100, latency_ms: 0, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
-        assert_eq!(replace_in_session(st.clone(), s2, "abc".into(), "xyz".into(), "both".into()).unwrap(), 1);
-        assert_eq!(update_segment_speaker(st.clone(), seg2, Some("Bob".into())).unwrap().speaker.as_deref(), Some("Bob"));
-        assert_eq!(rename_speaker(st.clone(), s2, "Bob".into(), "Carol".into()).unwrap(), 1);
+        let seg2 = st.history.add_segment(s2, crate::domain::subtitle::NewSegment { ts_ms: 1_000, original: "abc", translated: Some("甲"), translated_secondary: None, detected_lang: None, target_lang: None, duration_ms: 100, latency_ms: 0, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
         assert_eq!(rename_session(st.clone(), s2, Some("新标题".into())).unwrap(), ());
         assert_eq!(rename_session(st.clone(), s2, None).unwrap(), ());
         set_session_favorite(st.clone(), s2, true).unwrap();
-        assert!(search_history(st.clone(), "abc".into(), None).unwrap().len() <= 1);
-        assert!(search_history(st.clone(), "abc".into(), Some(HistoryFilter::default())).unwrap().len() <= 1);
-        let bookmark = add_bookmark(st.clone(), s2, 500, "标记".into()).unwrap();
-        assert_eq!(list_bookmarks(st.clone(), s2).unwrap().len(), 1);
-        delete_bookmark(st.clone(), bookmark.id).unwrap();
-        st.history.set_segment_embedding(seg2, &[1.0, 0.0]).unwrap();
-        let vp = register_voiceprint(st.clone(), "Alice".into(), seg2).unwrap();
-        assert_eq!(list_voiceprints(st.clone()).unwrap().len(), 1);
-        delete_voiceprint(st.clone(), vp.id).unwrap();
-        assert_eq!(glossary_candidates(st.clone(), Some(s2), Some(10)).unwrap().len(), 1);
-        let merged = merge_sessions(st.clone(), vec![s2, s3], Some("合并".into())).unwrap();
-        let merged_segments = st.history.session_segments(merged).unwrap();
-        assert_eq!(merged_segments.len(), 1);
-        let split = split_session(st.clone(), merged, merged_segments[0].id).unwrap();
-        assert_eq!(st.history.session_segments(split).unwrap().len(), 1);
-        let imported = import_subtitles(st.clone(), "srt".into(), "1\n00:00:01,000 --> 00:00:02,000\nHi\n".into()).unwrap();
+        assert_eq!(list_sessions_page(st.clone(), 10, 0, Some(true)).unwrap().items.iter().map(|s| s.id).collect::<Vec<_>>(), vec![s2]);
+        assert!(search_history(st.clone(), "abc".into()).unwrap().len() <= 1);
         assert!(usage_stats(st.clone(), 30).unwrap().total_sessions >= 1);
-        assert_eq!(session_diagnostics(st.clone(), imported).unwrap().segment_count, 1);
-        assert_eq!(usage_report(st.clone(), 30).unwrap().days, 30);
         assert!(last_open_session(st.clone()).unwrap().is_some());
         while last_open_session(st.clone()).unwrap().is_some() { end_open_session(st.clone()).unwrap(); }
         assert!(last_open_session(st.clone()).unwrap().is_none());
-        prune_history(st.clone()).unwrap();
         let translations = list_translation_memory(st.clone()).unwrap();
         assert!(translations.is_empty());
         assert!(delete_translation_memory(st.clone(), 9999).is_err());
         assert_eq!(clear_translation_memory(st.clone()).unwrap(), 0);
-        delete_session(st.clone(), imported).unwrap();
+        delete_session(st.clone(), s3).unwrap();
         clear_history(st.clone()).unwrap();
         assert!(st.history.list_sessions().unwrap().is_empty());
         // update_segment 与内存记忆
-        let (s4, seg4, _) = seed_session(&app);
+        let (_s4, seg4, _) = seed_session(&app);
         let updated = update_segment(st.clone(), seg4, Some(" hi ".into()), Some(" 嗨 ".into()), Some("  ".into()), Some(vec!["extra".into()])).unwrap();
         assert_eq!((updated.original.as_str(), updated.translated.as_deref(), updated.translated_secondary.clone(), updated.translated_extra), ("hi", Some("嗨"), None, vec!["extra".to_string()]));
         assert!(st.history.lookup_translation_memory("hi", "zh-CN").unwrap().is_some());
@@ -597,10 +444,10 @@ mod tests {
         st.update_settings(|_| Ok(settings)).unwrap();
         update_segment(st.clone(), seg4, None, Some("再次".into()), None, None).unwrap();
         assert_eq!(st.history.lookup_translation_memory("hi", "zh-CN").unwrap().as_deref(), Some("嗨"));
-        let _ = s4;
+        let _ = seg2;
     }
     #[tokio::test]
-    async fn async_commands_retranslate_summarize_and_export_payloads() {
+    async fn async_commands_retranslate_and_export_payloads() {
         let dir = tempfile::tempdir().unwrap();
         let (app, _) = test_app(&dir);
         let st = app.state::<AppState>();
@@ -616,47 +463,24 @@ mod tests {
         st.update_settings(|_| Ok(settings.clone())).unwrap();
         assert_eq!(retranslate_segments(st.clone(), session, vec![], false).await.unwrap(), 0);
         assert!(matches!(retranslate_segment(st.clone(), 9999).await.unwrap_err(), AppError::NotFound(_)));
-        // summarize 错误路径与成功路径
-        assert!(matches!(summarize_session(st.clone(), 9999).await.unwrap_err(), AppError::NotFound(_)));
-        let server = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("POST")).and(wiremock::matchers::path("/v1/chat/completions"))
-            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({"choices": [{"message": {"content": "{\"summary\":\"摘要内容\",\"actionItems\":[],\"keywords\":[]}"}}]}))).mount(&server).await;
-        settings.translation.llm.base_url = format!("{}/v1", server.uri());
-        settings.translation.llm.model = "test-model".into();
-        st.update_settings(|_| Ok(settings.clone())).unwrap();
-        let result = summarize_session(st.clone(), session).await.unwrap();
-        assert_eq!(result.summary, "摘要内容");
-        assert_eq!(st.history.last_open_session().unwrap().and_then(|s| s.summary), Some("摘要内容".to_string()));
         // 导出 payload 辅助
-        assert!(matches!(usage_report_export_payload(&st.history, 1.0, 2.0, "xml").unwrap_err(), AppError::Validation(_)));
-        let (name, content, filter) = usage_report_export_payload(&st.history, 1.0, 2.0, " CSV ").unwrap();
-        assert!(name.starts_with("shio-usage-") && name.ends_with(".csv") && content.starts_with("provider,") && filter.0 == "CSV");
-        let (name, content, filter) = usage_report_export_payload(&st.history, 0.0, 0.0, "json").unwrap();
-        assert!(name.ends_with(".json") && serde_json::from_str::<serde_json::Value>(&content).is_ok() && filter.0 == "JSON");
-        assert!(matches!(export_session_payload(&st.history, session, "docx", None, None, None).unwrap_err(), AppError::Validation(_)));
-        let (name, content, filter) = export_session_payload(&st.history, session, "srt", Some(ExportVariant::Bilingual), Some(0), Some(100_000)).unwrap();
+        assert!(matches!(export_session_payload(&st.history, session, "docx", None).unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(export_session_payload(&st.history, session, "vtt", None).unwrap_err(), AppError::Validation(_)));
+        let (name, content, filter) = export_session_payload(&st.history, session, "srt", Some(ExportVariant::Bilingual)).unwrap();
         assert!(name == format!("shio-session-{session}.srt") && content.contains("hello") && filter.0 == "SubRip");
+        let (name, content, filter) = export_session_payload(&st.history, session, " md ", Some(ExportVariant::Translated)).unwrap();
+        assert!(name.ends_with(".md") && content.contains("# 翻译记录") && filter.0 == "Markdown");
+        let (name, content, _) = export_session_payload(&st.history, session, "txt", None).unwrap();
+        assert!(name.ends_with(".txt") && content.contains("hello"));
         let zip_path = dir.path().join("sessions.zip");
-        export_sessions_to_path(&st.history, &[session], ExportFormat::Json, ExportVariant::Bilingual, &zip_path).unwrap();
+        export_sessions_to_path(&st.history, &[session], ExportFormat::Markdown, ExportVariant::Bilingual, &zip_path).unwrap();
         let mut archive = ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
-        assert!(archive.by_name(&format!("session-{session}.json")).is_ok());
-        assert!(matches!(export_sessions_to_path(&st.history, &[], ExportFormat::Json, ExportVariant::Bilingual, &zip_path).unwrap_err(), AppError::Validation(_)));
-        assert!(export_sessions_to_path(&st.history, &[9999], ExportFormat::Json, ExportVariant::Bilingual, &zip_path).is_err());
-        // 导出整库
-        st.history.rename_session(session, Some("非法/名称:测试?")).unwrap();
-        let library_path = dir.path().join("library.zip");
-        export_library_to_path(&st.history, ExportFormat::Markdown, ExportVariant::Bilingual, &library_path).unwrap();
-        let mut archive = ZipArchive::new(File::open(&library_path).unwrap()).unwrap();
-        let manifest = read_zip_text(&mut archive, "manifest.json").unwrap().unwrap();
-        let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
-        assert_eq!(manifest["version"].as_u64(), Some(1));
-        let file_name = manifest["sessions"][0]["file"].as_str().unwrap();
-        assert!(file_name.contains("session-") && file_name.ends_with(".md"));
-        assert!(archive.by_name(file_name).is_ok());
-        assert!(read_zip_text(&mut archive, "missing.json").unwrap().is_none());
+        assert!(archive.by_name(&format!("session-{session}.md")).is_ok());
+        assert!(matches!(export_sessions_to_path(&st.history, &[], ExportFormat::Markdown, ExportVariant::Bilingual, &zip_path).unwrap_err(), AppError::Validation(_)));
+        assert!(export_sessions_to_path(&st.history, &[9999], ExportFormat::Markdown, ExportVariant::Bilingual, &zip_path).is_err());
         // 写 zip 失败时清理目标文件
         let bad_path = dir.path().join("missing-dir/out.zip");
-        assert!(export_library_to_path(&st.history, ExportFormat::Markdown, ExportVariant::Bilingual, &bad_path).is_err());
+        assert!(export_sessions_to_path(&st.history, &[session], ExportFormat::Markdown, ExportVariant::Bilingual, &bad_path).is_err());
         assert!(!bad_path.exists());
     }
     #[tokio::test]
@@ -717,7 +541,6 @@ mod tests {
         assert!(restore_backup_from_path(restore_enc.path(), &no_db, None).unwrap_err().to_string().contains("缺少 shio.db"));
         let invalid_db = write_zip_case("invalid-db.zip", &[("manifest.json", br#"{"version":1,"createdAt":"now"}"#), ("shio.db", b"not sqlite")]);
         assert!(restore_backup_from_path(restore_enc.path(), &invalid_db, None).is_err());
-        let empty_db = { let p = dir.path().join("empty.db"); let _ = SqliteHistoryStore::open(&p, None).unwrap(); fs::read(&p).unwrap() };
         let invalid_settings = write_zip_case("invalid-settings.zip", &[("manifest.json", br#"{"version":1,"createdAt":"now"}"#), ("shio.db", &extract_db), ("settings.json", b"{bad")]);
         assert!(restore_backup_from_path(restore_enc.path(), &invalid_settings, None).is_err());
         let invalid_settings_values = write_zip_case("invalid-settings2.zip", &[("manifest.json", br#"{"version":1,"createdAt":"now"}"#), ("shio.db", &extract_db), ("settings.json", br#"{"overlay":{"opacity":9.0}}"#)]);
@@ -728,7 +551,6 @@ mod tests {
         assert!(restore_min.path().join("settings.json.restore").is_file());
         assert!(restore_min.path().join("audio.restore").join("ok.WAV").is_file());
         assert!(!restore_min.path().join("audio.restore").join("y.txt").exists());
-        let _ = empty_db;
         // 加密历史库备份：缺少密钥报错，有密钥成功
         let mut enc_settings = settings.clone(); enc_settings.history.encrypt = true;
         let empty_store = MemorySecretStore::new();

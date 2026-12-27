@@ -13,10 +13,9 @@ macro_rules! ensure_range {
 macro_rules! ensure_ranges {
     ($($value:expr => $min:literal..=$max:literal, $label:expr, $unit:expr;)*) => { $(ensure_range!($value, $min..=$max, $label, $unit);)* };
 }
-pub const MAX_GLOSSARY_CHARS: usize = 4000;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "camelCase", default)]
-pub struct Settings { pub audio: AudioSettings, pub asr: AsrSettings, pub translation: TranslationSettings, pub proxy: ProxySettings, pub overlay: OverlaySettings, pub general: GeneralSettings, pub history: HistorySettings, pub sync: SyncSettings }
+pub struct Settings { pub audio: AudioSettings, pub asr: AsrSettings, pub translation: TranslationSettings, pub proxy: ProxySettings, pub overlay: OverlaySettings, pub general: GeneralSettings, pub history: HistorySettings }
 impl Settings {
     pub fn validate(&self) -> AppResult<()> {
         let (o, a, t) = (&self.overlay, &self.audio, &self.translation);
@@ -25,7 +24,6 @@ impl Settings {
             o.width => 320..=2400, "悬浮窗宽度", ""; o.height => 120..=1200, "悬浮窗高度", "";
             o.text_shadow => 0..=100, "文字阴影强度", ""; o.text_stroke => 0..=100, "文字描边强度", "";
         }
-        if o.web_overlay_port < 1024 { return Err(AppError::Validation(format!("Web 悬浮窗端口必须在 1024 到 65535 之间，当前为 {}", o.web_overlay_port))); }
         ensure_hex_color(&o.background_color, "悬浮窗背景颜色")?;
         ensure_hex_color(&o.text_color, "悬浮窗文字颜色")?;
         ensure_ranges! {
@@ -39,14 +37,11 @@ impl Settings {
         if !is_valid_target_language(&t.target_language) { return Err(AppError::Validation(format!("不支持的目标语言：{}", t.target_language))); }
         ensure_base_url(&self.asr.openai.base_url, "OpenAI 兼容识别")?;
         ensure_base_url(&t.llm.base_url, "LLM 翻译")?;
-        ensure_base_url(&t.libretranslate.base_url, "LibreTranslate")?;
-        if t.glossary.chars().count() > MAX_GLOSSARY_CHARS { return Err(AppError::Validation(format!("术语表不能超过 {MAX_GLOSSARY_CHARS} 个字符"))); }
         ensure_ranges! {
-            a.queue_capacity => 2..=32, "分段队列容量", ""; a.mic_gain => 0.0..=2.0, "麦克风增益", ""; self.asr.sherpa.num_threads => 1..=16, "Sherpa 线程数", "";
-            self.asr.local.num_threads => 0..=32, "Whisper 线程数", "";
-            self.asr.diarization.max_speakers => 1..=8, "最大说话人数", ""; self.asr.diarization.threshold => 0.3..=0.95, "说话人聚类阈值", ""; t.retry_max_attempts => 1..=5, "翻译重试次数", "";
+            a.mic_gain => 0.0..=2.0, "麦克风增益", ""; self.asr.sherpa.num_threads => 1..=16, "Sherpa 线程数", "";
+            self.asr.local.num_threads => 0..=32, "Whisper 线程数", ""; t.retry_max_attempts => 1..=5, "翻译重试次数", "";
             t.llm.temperature => 0.0..=2.0, "LLM 温度", ""; t.llm.max_tokens => 0..=32768, "LLM 最大输出长度", ""; t.llm.context_size => 0..=20, "LLM 上下文条数", "";
-            t.llm.price_input_per_million => 0.0..=10000.0, "LLM 输入价格", ""; t.llm.price_output_per_million => 0.0..=10000.0, "LLM 输出价格", "";
+            t.retry_base_delay_ms => 100..=5000, "重试基础间隔", "毫秒";
         }
         if t.provider == TranslationProviderKind::Custom { ensure_base_url(&t.custom.url, "自定义翻译")?; }
         let mut seen_targets = std::collections::HashSet::new();
@@ -55,32 +50,8 @@ impl Settings {
             if *lang == t.target_language { return Err(AppError::Validation(format!("额外目标语言不能与主目标语言相同：{lang}"))); }
             if !seen_targets.insert(lang.as_str()) { return Err(AppError::Validation(format!("额外目标语言重复：{lang}"))); }
         }
-        for (speaker, lang) in &t.speaker_languages {
-            if speaker.trim().is_empty() { return Err(AppError::Validation("说话人语言映射的说话人名称不能为空".into())); }
-            if !is_valid_target_language(lang) { return Err(AppError::Validation(format!("说话人「{speaker}」的目标语言无效：{lang}"))); }
-        }
-        if self.sync.enabled && self.sync.dir.trim().is_empty() { return Err(AppError::Validation("开启同步时必须设置同步目录".into())); }
-        ensure_ranges! {
-            self.sync.auto_sync_interval_min => 0..=1440, "自动同步间隔", "分钟"; t.retry_base_delay_ms => 100..=5000, "重试基础间隔", "毫秒";
-            self.history.retention_days => 0..=3650, "历史保留天数", "天"; self.history.retention_max_sessions => 0..=100_000, "历史保留会话数", "";
-        }
         if !is_valid_target_language(&t.secondary_target_language) { return Err(AppError::Validation(format!("不支持的次要目标语言：{}", t.secondary_target_language))); }
         if t.bidirectional && t.secondary_target_language == t.target_language { return Err(AppError::Validation("双向翻译的两个目标语言不能相同".into())); }
-        for profile in &t.glossary_profiles {
-            if profile.content.chars().count() > MAX_GLOSSARY_CHARS { return Err(AppError::Validation(format!("术语表「{}」不能超过 {MAX_GLOSSARY_CHARS} 个字符", profile.name))); }
-        }
-        for preset in &self.general.presets {
-            if let Some(silence_ms) = preset.silence_ms { ensure_range!(silence_ms, 150..=3000, "预设静音结束时长", "毫秒"); }
-            if let Some(max_segment_ms) = preset.max_segment_ms { ensure_range!(max_segment_ms, 1000..=15000, "预设最长分段时长", "毫秒"); }
-            if let Some(source_language) = preset.source_language.as_deref() {
-                if !is_valid_source_language(source_language) { return Err(AppError::Validation(format!("场景预设「{}」的源语言无效：{source_language}", preset.name))); }
-            }
-            if let Some(font_size) = preset.overlay_font_size { ensure_range!(font_size, 14..=48, "预设悬浮窗字号", ""); }
-            if let Some(opacity) = preset.overlay_opacity { ensure_range!(opacity, 0.2..=1.0, "预设悬浮窗透明度", ""); }
-            if let Some(font_family) = preset.overlay_font_family.as_deref() {
-                if font_family.chars().count() > 120 { return Err(AppError::Validation("预设悬浮窗字体名称过长".into())); }
-            }
-        }
         self.proxy.validate()?;
         ensure_ranges! {
             self.general.main_window_width => 720..=2400, "主窗口宽度", ""; self.general.main_window_height => 480..=1600, "主窗口高度", "";
@@ -88,9 +59,6 @@ impl Settings {
         self.general.shortcuts.validate()
     }
 }
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase", default)]
-pub struct SyncSettings { pub enabled: bool, pub dir: String, pub auto_sync_interval_min: u32 }
 fn ensure_base_url(value: &str, label: &str) -> AppResult<()> {
     let raw = value.trim();
     if raw.is_empty() { return Err(AppError::Validation(format!("{label}的服务地址不能为空"))); }
@@ -115,63 +83,49 @@ fn ensure_hex_color(value: &str, label: &str) -> AppResult<()> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)]
 pub struct AudioSettings {
     pub source: AudioSourceKind, pub device_id: Option<String>, pub mic_device_id: Option<String>, pub process_names: Vec<String>, pub exclude_processes: Vec<String>, pub silence_ms: u32,
-    pub min_speech_ms: u32, pub max_segment_ms: u32, pub threshold: f32, pub auto_reconnect: bool, pub queue_capacity: u32, pub mic_gain: f32, pub noise_suppression: bool,
+    pub min_speech_ms: u32, pub max_segment_ms: u32, pub threshold: f32, pub auto_reconnect: bool, pub mic_gain: f32, pub noise_suppression: bool,
     pub auto_gain: bool, pub echo_cancel: bool, pub record_original_quality: bool, pub auto_start_on_voice: bool,
 }
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { source: AudioSourceKind::Loopback, device_id: None, mic_device_id: None, process_names: Vec::new(), exclude_processes: Vec::new(), silence_ms: 450, min_speech_ms: 600, max_segment_ms: 10000, threshold: 0.012, auto_reconnect: true, queue_capacity: 8, mic_gain: 1.0, noise_suppression: true, auto_gain: false, echo_cancel: false, record_original_quality: false, auto_start_on_voice: false }
+        Self { source: AudioSourceKind::Loopback, device_id: None, mic_device_id: None, process_names: Vec::new(), exclude_processes: Vec::new(), silence_ms: 450, min_speech_ms: 600, max_segment_ms: 10000, threshold: 0.012, auto_reconnect: true, mic_gain: 1.0, noise_suppression: true, auto_gain: false, echo_cancel: false, record_original_quality: false, auto_start_on_voice: false }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum AudioSourceKind { #[default] Loopback, Microphone, Mix, Process }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct AsrSettings { pub provider: AsrProviderKind, pub openai: OpenAiAsrConfig, pub local: LocalWhisperConfig, pub sherpa: SherpaConfig, pub diarization: DiarizationSettings }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct AsrSettings { pub provider: AsrProviderKind, pub openai: OpenAiAsrConfig, pub local: LocalWhisperConfig, pub sherpa: SherpaConfig }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "snake_case")] pub enum AsrProviderKind { #[default] WhisperLocal, #[serde(rename = "openai")] OpenAi, Sherpa }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct SherpaConfig { pub model_dir: String, pub download_source: ModelDownloadSource, pub num_threads: u32 }
 impl Default for SherpaConfig { fn default() -> Self { Self { model_dir: "~/.shio/models/sherpa/sense-voice".into(), download_source: ModelDownloadSource::Official, num_threads: 8 } } }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct DiarizationSettings { pub enabled: bool, pub embedding_model_id: String, pub max_speakers: u32, pub threshold: f32, pub voiceprint_enabled: bool }
-impl Default for DiarizationSettings { fn default() -> Self { Self { enabled: false, embedding_model_id: "3dspeaker-embedding".into(), max_speakers: 4, threshold: 0.55, voiceprint_enabled: false } } }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct OpenAiAsrConfig { pub base_url: String, pub api_key: String, pub model: String }
 impl Default for OpenAiAsrConfig { fn default() -> Self { Self { base_url: "https://api.openai.com/v1".into(), api_key: String::new(), model: "whisper-1".into() } } }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum ModelDownloadSource { #[default] Official, Mirror }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct LocalWhisperConfig { pub model_path: String, pub download_source: ModelDownloadSource, pub use_gpu: bool, pub num_threads: u32 }
-impl Default for LocalWhisperConfig { fn default() -> Self { Self { model_path: "~/.shio/models/ggml-base.bin".into(), download_source: ModelDownloadSource::Official, use_gpu: false, num_threads: 0 } } }
+impl Default for LocalWhisperConfig { fn default() -> Self { Self { model_path: "~/.shio/models/ggml-large-v3-turbo-q5_0.bin".into(), download_source: ModelDownloadSource::Official, use_gpu: false, num_threads: 0 } } }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)]
 pub struct TranslationSettings {
-    pub provider: TranslationProviderKind, pub source_language: String, pub target_language: String, pub glossary: String, pub deepl: DeepLConfig, pub microsoft: MicrosoftConfig, pub llm: LlmConfig,
-    pub libretranslate: LibreTranslateConfig, pub fallback_providers: Vec<TranslationProviderKind>, pub retry_max_attempts: u32, pub retry_base_delay_ms: u32, pub cache_enabled: bool, pub glossary_check: bool,
-    pub glossary_profiles: Vec<GlossaryProfile>, pub bidirectional: bool, pub secondary_target_language: String, pub enabled: bool, pub extra_target_languages: Vec<String>, pub speculative_translation: bool,
-    pub memory_enabled: bool, pub speaker_languages: std::collections::BTreeMap<String, String>, pub baidu: BaiduConfig, pub youdao: YoudaoConfig, pub tencent: TencentConfig, pub azure: AzureConfig,
-    pub volcengine: VolcengineConfig, pub custom: CustomConfig,
+    pub provider: TranslationProviderKind, pub source_language: String, pub target_language: String, pub deepl: DeepLConfig, pub llm: LlmConfig,
+    pub fallback_providers: Vec<TranslationProviderKind>, pub retry_max_attempts: u32, pub retry_base_delay_ms: u32, pub cache_enabled: bool,
+    pub bidirectional: bool, pub secondary_target_language: String, pub enabled: bool, pub extra_target_languages: Vec<String>, pub speculative_translation: bool,
+    pub memory_enabled: bool, pub custom: CustomConfig,
 }
 impl Default for TranslationSettings {
     fn default() -> Self {
         Self {
-            provider: TranslationProviderKind::Google, source_language: "auto".into(), target_language: "zh-CN".into(), glossary: String::new(), deepl: DeepLConfig::default(), microsoft: MicrosoftConfig::default(),
-            llm: LlmConfig::default(), libretranslate: LibreTranslateConfig::default(), fallback_providers: Vec::new(), retry_max_attempts: 3, retry_base_delay_ms: 500, cache_enabled: true, glossary_check: false,
-            glossary_profiles: Vec::new(), bidirectional: false, secondary_target_language: "en".into(), enabled: true, extra_target_languages: Vec::new(), speculative_translation: true, memory_enabled: true,
-            speaker_languages: std::collections::BTreeMap::new(), baidu: BaiduConfig::default(), youdao: YoudaoConfig::default(), tencent: TencentConfig::default(), azure: AzureConfig::default(), volcengine: VolcengineConfig::default(), custom: CustomConfig::default(),
+            provider: TranslationProviderKind::Google, source_language: "auto".into(), target_language: "zh-CN".into(), deepl: DeepLConfig::default(),
+            llm: LlmConfig::default(), fallback_providers: Vec::new(), retry_max_attempts: 3, retry_base_delay_ms: 500, cache_enabled: true,
+            bidirectional: false, secondary_target_language: "en".into(), enabled: true, extra_target_languages: Vec::new(), speculative_translation: true, memory_enabled: true,
+            custom: CustomConfig::default(),
         }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct GlossaryProfile { pub id: String, pub name: String, pub content: String }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum TranslationProviderKind { #[default] Google, DeepL, Microsoft, Llm, LibreTranslate, Baidu, Youdao, Tencent, Azure, Volcengine, Custom }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum TranslationProviderKind { #[default] Google, DeepL, Llm, Custom }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct DeepLConfig { pub api_key: String, pub pro: bool }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct MicrosoftConfig { pub api_key: String, pub region: String }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct BaiduConfig { pub app_id: String, pub secret_key: String }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct YoudaoConfig { pub app_key: String, pub app_secret: String }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct TencentConfig { pub secret_id: String, pub secret_key: String, pub region: String, pub project_id: String }
-impl Default for TencentConfig { fn default() -> Self { Self { secret_id: String::new(), secret_key: String::new(), region: "ap-guangzhou".into(), project_id: "0".into() } } }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct AzureConfig { pub api_key: String, pub region: String }
-impl Default for AzureConfig { fn default() -> Self { Self { api_key: String::new(), region: "eastasia".into() } } }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct VolcengineConfig { pub access_key: String, pub secret_key: String, pub app_id: String }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct CustomHeader { pub name: String, pub value: String }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct CustomConfig { pub url: String, pub api_key: String, pub headers: Vec<CustomHeader> }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum LlmDomainPreset { #[default] General, Game, Anime, Tech, Meeting }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)]
-pub struct LlmConfig { pub base_url: String, pub api_key: String, pub model: String, pub temperature: f32, pub max_tokens: u32, pub context_size: u32, pub prompt_template: String, pub domain_preset: LlmDomainPreset, pub price_input_per_million: f32, pub price_output_per_million: f32 }
-impl Default for LlmConfig { fn default() -> Self { Self { base_url: "http://localhost:11434/v1".into(), api_key: String::new(), model: "qwen3:4b-instruct-2507-q4_K_M".into(), temperature: 0.2, max_tokens: 0, context_size: 4, prompt_template: String::new(), domain_preset: LlmDomainPreset::General, price_input_per_million: 0.0, price_output_per_million: 0.0 } } }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct LibreTranslateConfig { pub base_url: String, pub api_key: String }
-impl Default for LibreTranslateConfig { fn default() -> Self { Self { base_url: "https://libretranslate.com".into(), api_key: String::new() } } }
+pub struct LlmConfig { pub base_url: String, pub api_key: String, pub model: String, pub temperature: f32, pub max_tokens: u32, pub context_size: u32, pub prompt_template: String, pub domain_preset: LlmDomainPreset }
+impl Default for LlmConfig { fn default() -> Self { Self { base_url: "http://localhost:11434/v1".into(), api_key: String::new(), model: "qwen3:4b-instruct-2507-q4_K_M".into(), temperature: 0.2, max_tokens: 0, context_size: 4, prompt_template: String::new(), domain_preset: LlmDomainPreset::General } } }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct ProxySettings { pub mode: ProxyMode, pub url: String }
 impl Default for ProxySettings { fn default() -> Self { Self { mode: ProxyMode::Auto, url: String::new() } } }
 impl ProxySettings {
@@ -207,88 +161,54 @@ impl ProxySettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)]
 pub struct OverlaySettings {
     pub opacity: f32, pub font_size: u32, pub show_original: bool, pub width: u32, pub height: u32, pub x: i32, pub y: i32, pub click_through: bool, pub locked: bool,
-    pub contrast: OverlayContrast, pub background_color: String, pub text_color: String, pub show_translation: bool, pub auto_font: bool, pub font_family: String, pub style_preset: OverlayStylePreset,
-    pub highlight_terms: bool, pub speaker_labels: bool, pub direction_labels: bool, pub per_monitor_positions: std::collections::BTreeMap<String, OverlayPosition>, pub window_mode: OverlayWindowMode,
+    pub background_color: String, pub text_color: String, pub show_translation: bool, pub auto_font: bool, pub font_family: String, pub style_preset: OverlayStylePreset,
+    pub direction_labels: bool, pub per_monitor_positions: std::collections::BTreeMap<String, OverlayPosition>,
     pub layout: OverlayLayout, pub text_shadow: u32, pub text_stroke: u32, pub highlight_current: bool, pub snap_position: OverlaySnap,
-    pub follow_active_monitor: bool, pub auto_direction: bool, pub secondary_positions: std::collections::BTreeMap<String, OverlayPosition>, pub web_overlay_enabled: bool,
-    pub web_overlay_port: u16, pub web_overlay_token: String, pub remote_control_enabled: bool,
+    pub follow_active_monitor: bool, pub auto_direction: bool,
 }
 impl Default for OverlaySettings {
     fn default() -> Self {
         Self {
-            opacity: 0.86, font_size: 22, show_original: true, width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false, contrast: OverlayContrast::Normal,
-            background_color: String::new(), text_color: String::new(), show_translation: true, auto_font: false, font_family: String::new(), style_preset: OverlayStylePreset::Classic, highlight_terms: false,
-            speaker_labels: true, direction_labels: false, per_monitor_positions: std::collections::BTreeMap::new(), window_mode: OverlayWindowMode::Single, layout: OverlayLayout::Stacked,
-            text_shadow: 50, text_stroke: 0, highlight_current: true, snap_position: OverlaySnap::None, follow_active_monitor: true, auto_direction: true, secondary_positions: std::collections::BTreeMap::new(),
-            web_overlay_enabled: false, web_overlay_port: 17890, web_overlay_token: String::new(), remote_control_enabled: false,
+            opacity: 0.86, font_size: 22, show_original: true, width: 760, height: 260, x: 100, y: 100, click_through: false, locked: false,
+            background_color: String::new(), text_color: String::new(), show_translation: true, auto_font: false, font_family: String::new(), style_preset: OverlayStylePreset::Classic,
+            direction_labels: false, per_monitor_positions: std::collections::BTreeMap::new(), layout: OverlayLayout::Stacked,
+            text_shadow: 50, text_stroke: 0, highlight_current: true, snap_position: OverlaySnap::None, follow_active_monitor: true, auto_direction: true,
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum OverlayContrast { #[default] Normal, High }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum OverlayStylePreset { #[default] Classic, Cinema, Minimal, #[serde(rename = "high-contrast")] HighContrast, Custom }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase")] pub struct OverlayPosition { pub x: i32, pub y: i32 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum OverlayWindowMode { #[default] Single, Split }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "kebab-case")] pub enum OverlayLayout { #[default] Stacked, SideBySide }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "kebab-case")] pub enum OverlaySnap { #[default] None, TopCenter, BottomCenter, TopLeft, TopRight, BottomLeft, BottomRight }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)]
 pub struct GeneralSettings {
     pub theme: ThemeMode, pub shortcuts: ShortcutSettings, pub close_behavior: CloseBehavior, pub launch_at_login: bool, pub onboarded: bool, pub tray_hint_shown: bool, pub main_window_width: u32,
-    pub main_window_height: u32, pub language: UiLanguage, pub notify_on_error: bool, pub presets: Vec<ScenePreset>, pub auto_switch_presets: bool, pub app_rules: Vec<AppRule>, pub auto_summary: bool,
-    pub diagnostics_include_content: bool,
+    pub main_window_height: u32, pub language: UiLanguage, pub notify_on_error: bool, pub diagnostics_include_content: bool,
 }
 impl Default for GeneralSettings {
     fn default() -> Self {
-        Self { theme: ThemeMode::System, shortcuts: ShortcutSettings::default(), close_behavior: CloseBehavior::Tray, launch_at_login: false, onboarded: false, tray_hint_shown: false, main_window_width: 980, main_window_height: 680, language: UiLanguage::Zh, notify_on_error: true, presets: default_presets(), auto_switch_presets: false, app_rules: Vec::new(), auto_summary: false, diagnostics_include_content: false }
+        Self { theme: ThemeMode::System, shortcuts: ShortcutSettings::default(), close_behavior: CloseBehavior::Tray, launch_at_login: false, onboarded: false, tray_hint_shown: false, main_window_width: 980, main_window_height: 680, language: UiLanguage::Zh, notify_on_error: true, diagnostics_include_content: false }
     }
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct AppRule { pub process_name: String, pub preset_id: String }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum CloseBehavior { #[default] Tray, Quit }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum ThemeMode { #[default] System, Light, Dark }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum UiLanguage { #[default] Zh, En }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)]
-pub struct ScenePreset {
-    pub id: String, pub name: String, pub audio_source: AudioSourceKind, pub asr_provider: AsrProviderKind, pub translation_provider: TranslationProviderKind, pub target_language: String,
-    pub overlay_style: OverlayStylePreset, pub builtin: bool, pub glossary_profile_id: String, pub fallback_providers: Vec<TranslationProviderKind>, pub diarization_enabled: bool,
-    pub llm_domain_preset: LlmDomainPreset, pub show_overlay: bool, pub snap_position: OverlaySnap,
-    // 完整快照字段：None 表示不覆盖当前设置，保持旧预设兼容。
-    pub audio_device_id: Option<String>, pub audio_mic_device_id: Option<String>, pub audio_process_names: Vec<String>, pub noise_suppression: Option<bool>, pub auto_gain: Option<bool>,
-    pub echo_cancel: Option<bool>, pub silence_ms: Option<u32>, pub max_segment_ms: Option<u32>, pub source_language: Option<String>, pub asr_model_path: Option<String>,
-    pub asr_use_gpu: Option<bool>, pub sherpa_model_dir: Option<String>, pub overlay_font_size: Option<u32>, pub overlay_opacity: Option<f32>, pub overlay_show_original: Option<bool>,
-    pub overlay_show_translation: Option<bool>, pub overlay_font_family: Option<String>,
-}
-impl Default for ScenePreset {
-    fn default() -> Self {
-        Self {
-            id: String::new(), name: String::new(), audio_source: AudioSourceKind::Loopback, asr_provider: AsrProviderKind::WhisperLocal, translation_provider: TranslationProviderKind::Google,
-            target_language: "zh-CN".into(), overlay_style: OverlayStylePreset::Classic, builtin: false, glossary_profile_id: String::new(), fallback_providers: Vec::new(), diarization_enabled: false,
-            llm_domain_preset: LlmDomainPreset::General, show_overlay: true, snap_position: OverlaySnap::None, audio_device_id: None, audio_mic_device_id: None, audio_process_names: Vec::new(),
-            noise_suppression: None, auto_gain: None, echo_cancel: None, silence_ms: None, max_segment_ms: None, source_language: None, asr_model_path: None, asr_use_gpu: None, sherpa_model_dir: None,
-            overlay_font_size: None, overlay_opacity: None, overlay_show_original: None, overlay_show_translation: None, overlay_font_family: None,
-        }
-    }
-}
-pub fn default_presets() -> Vec<ScenePreset> {
-    let p = |id: &str, name: &str, audio_source, overlay_style, diarization_enabled| ScenePreset { id: id.into(), name: name.into(), audio_source, overlay_style, builtin: true, diarization_enabled, ..ScenePreset::default() };
-    vec![p("video", "看视频", AudioSourceKind::Loopback, OverlayStylePreset::Classic, false), p("meeting", "会议", AudioSourceKind::Mix, OverlayStylePreset::Classic, true), p("gaming", "游戏", AudioSourceKind::Loopback, OverlayStylePreset::Minimal, false)]
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct HistorySettings { pub enabled: bool, pub retention_days: u32, pub retention_max_sessions: u32, pub encrypt: bool, pub keep_audio: bool }
-impl Default for HistorySettings { fn default() -> Self { Self { enabled: true, retention_days: 0, retention_max_sessions: 0, encrypt: false, keep_audio: false } } }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct HistorySettings { pub enabled: bool, pub encrypt: bool, pub keep_audio: bool }
+impl Default for HistorySettings { fn default() -> Self { Self { enabled: true, encrypt: false, keep_audio: false } } }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)]
 pub struct ShortcutSettings {
-    pub toggle_session: String, pub toggle_overlay: String, pub toggle_click_through: String, pub toggle_original: String, pub toggle_pause: String, pub toggle_mic_mute: String,
-    pub toggle_translation: String, pub switch_target_language: String, pub cycle_preset: String,
+    pub toggle_session: String, pub toggle_overlay: String, pub toggle_click_through: String, pub toggle_pause: String,
 }
 impl Default for ShortcutSettings {
     fn default() -> Self {
-        Self { toggle_session: "Ctrl+Shift+Space".into(), toggle_overlay: "Ctrl+Shift+H".into(), toggle_click_through: "Ctrl+Shift+L".into(), toggle_original: "Ctrl+Shift+O".into(), toggle_pause: "Ctrl+Shift+P".into(), toggle_mic_mute: "Ctrl+Shift+M".into(), toggle_translation: "Ctrl+Shift+T".into(), switch_target_language: "Ctrl+Shift+G".into(), cycle_preset: String::new() }
+        Self { toggle_session: "Ctrl+Shift+Space".into(), toggle_overlay: "Ctrl+Shift+H".into(), toggle_click_through: "Ctrl+Shift+L".into(), toggle_pause: "Ctrl+Shift+P".into() }
     }
 }
 impl ShortcutSettings {
-    pub fn bindings(&self) -> [(&'static str, &'static str, &str); 9] {
+    pub fn bindings(&self) -> [(&'static str, &'static str, &str); 4] {
         [
             ("toggleSession", "开始/停止翻译", &self.toggle_session), ("togglePause", "暂停/继续翻译", &self.toggle_pause), ("toggleOverlay", "显示/隐藏悬浮字幕窗", &self.toggle_overlay),
-            ("toggleOriginal", "显示/隐藏原文", &self.toggle_original), ("toggleClickThrough", "切换点击穿透", &self.toggle_click_through), ("toggleMicMute", "麦克风静音/取消静音", &self.toggle_mic_mute),
-            ("toggleTranslation", "显示/隐藏译文", &self.toggle_translation), ("switchTargetLanguage", "切换目标语言", &self.switch_target_language), ("cyclePreset", "切换场景预设", &self.cycle_preset),
+            ("toggleClickThrough", "切换点击穿透", &self.toggle_click_through),
         ]
     }
     pub fn validate(&self) -> AppResult<()> {
@@ -338,21 +258,24 @@ mod tests {
     #[test]
     fn defaults_roundtrip_and_legacy_load() {
         let s = Settings::default();
-        assert_eq!((s.audio.silence_ms, s.audio.min_speech_ms, s.audio.max_segment_ms, s.audio.queue_capacity, s.audio.auto_reconnect, s.asr.sherpa.num_threads, s.asr.local.num_threads), (450, 600, 10000, 8, true, 8, 0));
-        assert_eq!((s.asr.sherpa.model_dir.as_str(), s.asr.diarization.embedding_model_id.as_str(), s.translation.source_language.as_str(), s.translation.target_language.as_str(), s.translation.secondary_target_language.as_str(), s.translation.retry_max_attempts), ("~/.shio/models/sherpa/sense-voice", "3dspeaker-embedding", "auto", "zh-CN", "en", 3));
-        assert_eq!((s.general.main_window_width, s.general.main_window_height, s.general.presets.len(), s.general.theme, s.general.shortcuts.toggle_mic_mute.as_str(), s.general.shortcuts.cycle_preset.as_str()), (980, 680, 3, ThemeMode::System, "Ctrl+Shift+M", ""));
-        assert!(s.general.presets.iter().all(|p| p.builtin));
-        assert_eq!((s.history.enabled, s.history.retention_days, s.history.encrypt, s.overlay.style_preset), (true, 0, false, OverlayStylePreset::Classic));
+        assert_eq!((s.audio.silence_ms, s.audio.min_speech_ms, s.audio.max_segment_ms, s.audio.auto_reconnect, s.asr.sherpa.num_threads, s.asr.local.num_threads), (450, 600, 10000, true, 8, 0));
+        assert_eq!((s.asr.sherpa.model_dir.as_str(), s.asr.local.model_path.as_str(), s.translation.source_language.as_str(), s.translation.target_language.as_str(), s.translation.secondary_target_language.as_str(), s.translation.retry_max_attempts), ("~/.shio/models/sherpa/sense-voice", "~/.shio/models/ggml-large-v3-turbo-q5_0.bin", "auto", "zh-CN", "en", 3));
+        assert_eq!((s.general.main_window_width, s.general.main_window_height, s.general.theme, s.general.shortcuts.toggle_pause.as_str(), s.general.shortcuts.toggle_click_through.as_str()), (980, 680, ThemeMode::System, "Ctrl+Shift+P", "Ctrl+Shift+L"));
+        assert_eq!((s.history.enabled, s.history.encrypt, s.overlay.style_preset), (true, false, OverlayStylePreset::Classic));
         assert!(s.validate().is_ok());
         let mut m = Settings::default();
-        m.translation.bidirectional = true; m.history.retention_days = 30; m.overlay.style_preset = OverlayStylePreset::HighContrast; m.overlay.per_monitor_positions.insert("DISPLAY1".into(), OverlayPosition { x: 12, y: 34 });
+        m.translation.bidirectional = true; m.overlay.style_preset = OverlayStylePreset::HighContrast; m.overlay.per_monitor_positions.insert("DISPLAY1".into(), OverlayPosition { x: 12, y: 34 });
         let json = serde_json::to_string(&m).unwrap();
-        for expected in ["\"maxSegmentMs\":10000", "\"numThreads\":8", "\"queueCapacity\":8", "\"micGain\":1.0", "\"retryMaxAttempts\":3", "\"secondaryTargetLanguage\":\"en\"", "\"bidirectional\":true", "\"retentionDays\":30", "\"stylePreset\":\"high-contrast\"", "\"perMonitorPositions\":{\"DISPLAY1\":{\"x\":12,\"y\":34}}", "\"provider\":\"whisper_local\""] { assert!(json.contains(expected), "JSON 缺少 {expected}：{json}"); }
+        for expected in ["\"maxSegmentMs\":10000", "\"numThreads\":8", "\"micGain\":1.0", "\"retryMaxAttempts\":3", "\"secondaryTargetLanguage\":\"en\"", "\"bidirectional\":true", "\"stylePreset\":\"high-contrast\"", "\"perMonitorPositions\":{\"DISPLAY1\":{\"x\":12,\"y\":34}}", "\"provider\":\"whisper_local\""] { assert!(json.contains(expected), "JSON 缺少 {expected}：{json}"); }
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), m);
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap(), Settings::default());
-        let legacy = r#"{"audio":{"source":"microphone","silenceMs":500},"asr":{"local":{"modelPath":"C:/models/base.bin"}},"translation":{"targetLanguage":"en","provider":"deepl"},"overlay":{"opacity":0.5,"showOriginal":false},"general":{"theme":"dark"}}"#;
+        let legacy = r#"{"audio":{"source":"microphone","silenceMs":500,"queueCapacity":1},"asr":{"local":{"modelPath":"C:/models/base.bin"}},"translation":{"targetLanguage":"en","provider":"deepl","glossary":"a = b","glossaryCheck":true,"glossaryProfiles":[{"id":"p","name":"n","content":"c"}]},"overlay":{"opacity":0.5,"showOriginal":false,"highlightTerms":true,"windowMode":"split","webOverlayEnabled":true},"general":{"theme":"dark","presets":[{"id":"x"}],"autoSwitchPresets":true},"history":{"retentionDays":30},"sync":{"enabled":true}}"#;
         let p: Settings = serde_json::from_str(legacy).unwrap();
-        assert_eq!((p.audio.source, p.audio.silence_ms, p.audio.queue_capacity, p.audio.auto_reconnect, p.asr.local.model_path.as_str()), (AudioSourceKind::Microphone, 500, 8, true, "C:/models/base.bin"));
+        assert_eq!((p.audio.source, p.audio.silence_ms, p.audio.auto_reconnect, p.asr.local.model_path.as_str()), (AudioSourceKind::Microphone, 500, true, "C:/models/base.bin"));
+        let value = serde_json::to_value(&p).unwrap();
+        assert!(value["audio"].get("queueCapacity").is_none());
+        assert!(value["translation"].get("glossary").is_none() && value["translation"].get("glossaryCheck").is_none() && value["translation"].get("glossaryProfiles").is_none());
+        assert!(value["overlay"].get("highlightTerms").is_none());
         assert_eq!((p.asr.sherpa.clone(), p.translation.provider, p.translation.target_language.as_str()), (SherpaConfig::default(), TranslationProviderKind::DeepL, "en"));
         assert_eq!((p.overlay.opacity, p.overlay.show_original, p.overlay.style_preset, p.general.theme, p.general.language), (0.5, false, OverlayStylePreset::Classic, ThemeMode::Dark, UiLanguage::Zh));
         assert_eq!((p.general.shortcuts.clone(), p.history.clone()), (ShortcutSettings::default(), HistorySettings::default()));
@@ -364,25 +287,22 @@ mod tests {
         for (opacity, ok) in [(0.19, false), (0.2, true), (1.0, true), (1.01, false)] { s.overlay.opacity = opacity; assert_eq!(s.validate().is_ok(), ok, "opacity={opacity}"); }
         s.overlay.opacity = 0.86;
         #[allow(clippy::type_complexity)]
-        let cases: [(&str, fn(&mut Settings)); 27] = [
+        let cases: [(&str, fn(&mut Settings)); 21] = [
             ("悬浮窗字号", |s| s.overlay.font_size = 13), ("悬浮窗宽度", |s| s.overlay.width = 319),
             ("悬浮窗高度", |s| s.overlay.height = 1201), ("悬浮窗背景颜色", |s| s.overlay.background_color = "#12345".into()), ("悬浮窗背景颜色", |s| s.overlay.background_color = "123456".into()),
             ("悬浮窗文字颜色", |s| s.overlay.text_color = "#12345g".into()), ("主窗口宽度", |s| s.general.main_window_width = 719), ("主窗口高度", |s| s.general.main_window_height = 479),
-            ("最长分段时长", |s| s.audio.max_segment_ms = 500), ("分段队列容量", |s| s.audio.queue_capacity = 1), ("麦克风增益", |s| s.audio.mic_gain = 2.01), ("语音检测阈值", |s| s.audio.threshold = 0.0009),
+            ("最长分段时长", |s| s.audio.max_segment_ms = 500), ("麦克风增益", |s| s.audio.mic_gain = 2.01), ("语音检测阈值", |s| s.audio.threshold = 0.0009),
             ("静音结束时长", |s| s.audio.silence_ms = 149), ("最短语音时长", |s| s.audio.min_speech_ms = 99), ("不支持的目标语言", |s| s.translation.target_language = "xx-YY".into()),
             ("不支持的目标语言", |s| s.translation.target_language = "auto".into()), ("不支持的源语言", |s| s.translation.source_language = "nope".into()),
             ("不支持的次要目标语言", |s| s.translation.secondary_target_language = "auto".into()), ("翻译重试次数", |s| s.translation.retry_max_attempts = 0), ("重试基础间隔", |s| s.translation.retry_base_delay_ms = 99),
-            ("历史保留天数", |s| s.history.retention_days = 3651), ("历史保留会话数", |s| s.history.retention_max_sessions = 100_001), ("Sherpa 线程数", |s| s.asr.sherpa.num_threads = 0),
-            ("Whisper 线程数", |s| s.asr.local.num_threads = 33),
-            ("最大说话人数", |s| s.asr.diarization.max_speakers = 9), ("术语表不能超过", |s| s.translation.glossary = "术".repeat(MAX_GLOSSARY_CHARS + 1)),
-            ("超长术语表", |s| s.translation.glossary_profiles = vec![GlossaryProfile { id: "b".into(), name: "超长术语表".into(), content: "术".repeat(MAX_GLOSSARY_CHARS + 1) }]),
+            ("Sherpa 线程数", |s| s.asr.sherpa.num_threads = 0), ("Whisper 线程数", |s| s.asr.local.num_threads = 33),
         ];
         for (needle, apply) in cases { let mut bad = s.clone(); apply(&mut bad); assert_invalid(&bad, needle); }
         s.translation.secondary_target_language = "zh-CN".into(); s.translation.bidirectional = true;
         assert_invalid(&s, "两个目标语言不能相同");
-        s.translation.bidirectional = false; s.translation.glossary = "术".repeat(MAX_GLOSSARY_CHARS);
+        s.translation.bidirectional = false;
         assert!(s.validate().is_ok(), "关闭双向翻译时允许次要语言与主语言相同");
-        s.overlay.background_color = "#aAbBcC".into(); s.overlay.text_color = String::new(); s.general.main_window_width = 2400; s.general.main_window_height = 1600; s.audio.max_segment_ms = 6000; s.audio.queue_capacity = 32; s.audio.mic_gain = 2.0;
+        s.overlay.background_color = "#aAbBcC".into(); s.overlay.text_color = String::new(); s.general.main_window_width = 2400; s.general.main_window_height = 1600; s.audio.max_segment_ms = 6000; s.audio.mic_gain = 2.0;
         s.asr.local.num_threads = 32;
         assert!(s.validate().is_ok());
         s.asr.local.num_threads = 0;
@@ -391,11 +311,11 @@ mod tests {
     #[test]
     fn validates_urls_proxy_and_shortcuts() {
         for (bad, needle) in [("", "不能为空"), ("   ", "不能为空"), ("api.openai.com/v1", "http:// 或 https://"), ("ftp://example.com/v1", "仅支持 http 或 https"), ("https://", "缺少有效主机名"), ("https://:8080/v1", "缺少有效主机名"), ("https://bad host/v1", "缺少有效主机名")] {
-            for which in 0..3 { let mut s = Settings::default(); match which { 0 => s.asr.openai.base_url = bad.into(), 1 => s.translation.llm.base_url = bad.into(), _ => s.translation.libretranslate.base_url = bad.into() } assert_invalid(&s, needle); }
+            for which in 0..2 { let mut s = Settings::default(); match which { 0 => s.asr.openai.base_url = bad.into(), _ => s.translation.llm.base_url = bad.into() } assert_invalid(&s, needle); }
         }
         let mut good = Settings::default();
         for url in ["http://localhost:11434/v1", "https://user:pass@example.com:8443/v1?x=1"] {
-            good.asr.openai.base_url = url.into(); good.translation.llm.base_url = url.into(); good.translation.libretranslate.base_url = url.into();
+            good.asr.openai.base_url = url.into(); good.translation.llm.base_url = url.into();
             assert!(good.validate().is_ok(), "应接受 {url}");
         }
         let proxy = |url: &str| ProxySettings { mode: ProxyMode::Custom, url: url.into() };
@@ -405,7 +325,7 @@ mod tests {
         for ok in ["", "http://127.0.0.1:7890", "https://user:pass@proxy.local:8443/path", "socks5h://127.0.0.1:1080", "socks4://proxy", "http://[::1]:8080"] { assert!(proxy(ok).validate().is_ok(), "应接受代理地址 {ok}"); }
         assert!(ProxySettings { mode: ProxyMode::Auto, url: "bad".into() }.validate().is_ok() && ProxySettings { mode: ProxyMode::Off, url: "bad".into() }.validate().is_ok());
         let mut s = Settings::default();
-        assert_eq!(s.general.shortcuts.bindings().len(), 9);
+        assert_eq!(s.general.shortcuts.bindings().len(), 4);
         for bad in ["Space", "Ctrl+Shift", "Hyper+H", "Ctrl+", "Ctrl+Hyper+H"] { let mut next = s.clone(); next.general.shortcuts.toggle_session = bad.into(); assert_invalid(&next, "「开始/停止翻译」"); }
         for ok in ["Ctrl+Shift+Space", "Control+Alt+X", "alt+F1", "Super+K", "CmdOrCtrl+Z", "CommandOrControl+Z", "Command+K", "   "] { s.general.shortcuts.toggle_session = ok.into(); assert!(s.validate().is_ok(), "应接受合法快捷键：{ok}"); }
         s.general.shortcuts.toggle_session = "Ctrl+Shift+Space".into(); s.general.shortcuts.toggle_pause = "ctrl+shift+space".into(); assert_invalid(&s, "快捷键冲突");

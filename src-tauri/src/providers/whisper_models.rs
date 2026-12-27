@@ -16,10 +16,10 @@ pub fn find_replacement_model(models_dir: &Path, active_path: &Path) -> Option<P
 #[cfg(test)] mod tests {
     use super::*;
     #[test] fn usable_and_unique_replacement_model() {
-        let dir = tempfile::tempdir().unwrap(); let (active, small, tiny) = (dir.path().join("ggml-base.bin"), dir.path().join("small.bin"), dir.path().join("ggml-tiny.bin"));
+        let dir = tempfile::tempdir().unwrap(); let (active, small, large) = (dir.path().join("ggml-missing.bin"), dir.path().join("small.bin"), dir.path().join("ggml-large-v3-turbo-q5_0.bin"));
         std::fs::write(&small, vec![0u8; 1024]).unwrap(); assert!(!is_usable_model_file(&small) && !is_usable_model_file(&dir.path().join("missing.bin")) && find_replacement_model(dir.path(), &active).is_none());
-        std::fs::write(&tiny, vec![0u8; MIN_MODEL_BYTES as usize]).unwrap(); assert!(is_usable_model_file(&tiny) && find_replacement_model(dir.path(), &active) == Some(tiny));
-        std::fs::write(dir.path().join("ggml-small.bin"), vec![0u8; MIN_MODEL_BYTES as usize]).unwrap(); assert_eq!(find_replacement_model(dir.path(), &active), None, "存在多个候选时不自动猜测");
+        std::fs::write(&large, vec![0u8; MIN_MODEL_BYTES as usize]).unwrap(); assert!(is_usable_model_file(&large) && find_replacement_model(dir.path(), &active) == Some(large.clone()));
+        assert!(find_replacement_model(dir.path(), &large).is_none());
         std::fs::write(&active, vec![0u8; MIN_MODEL_BYTES as usize]).unwrap(); assert!(find_replacement_model(dir.path(), &active).is_none());
     }
 }

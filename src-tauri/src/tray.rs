@@ -12,16 +12,16 @@ const TRAY_ID: &str = "shio-tray";
 const MENU_SHOW_OVERLAY: &str = "toggle_overlay"; const MENU_SHOW_ORIGINAL: &str = "toggle_overlay_original"; const MENU_SHOW_TRANSLATION: &str = "toggle_overlay_translation";
 const MENU_CLICK_THROUGH: &str = "toggle_click_through"; const MENU_LOCKED: &str = "toggle_overlay_locked"; const MENU_TOGGLE_SESSION: &str = "toggle_session"; const MENU_TOGGLE_PAUSE: &str = "toggle_pause";
 const MENU_SHOW_MAIN: &str = "show_main"; const MENU_OPEN_SETTINGS: &str = "open_settings"; const MENU_OPEN_HISTORY: &str = "open_history"; const MENU_PRIVACY: &str = "privacy_mode";
-const MENU_CYCLE_TARGET: &str = "cycle_target_language"; const MENU_QUIT: &str = "quit";
+const MENU_QUIT: &str = "quit";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TrayText { OpenMainWindow, OpenSettings, OpenHistory, PrivacyMode, ShowOverlay, ShowOriginal, ShowTranslation, ClickThrough, LockPosition, StartTranslation, StopTranslation, PauseTranslation, ResumeTranslation, CycleTargetLanguage, Quit }
+enum TrayText { OpenMainWindow, OpenSettings, OpenHistory, PrivacyMode, ShowOverlay, ShowOriginal, ShowTranslation, ClickThrough, LockPosition, StartTranslation, StopTranslation, PauseTranslation, ResumeTranslation, Quit }
 fn tray_text(language: UiLanguage, key: TrayText) -> &'static str {
     let (zh, en) = match key {
         TrayText::OpenMainWindow => ("打开主窗口", "Open Main Window"), TrayText::OpenSettings => ("打开设置…", "Open Settings…"), TrayText::OpenHistory => ("打开历史记录…", "Open History…"),
         TrayText::PrivacyMode => ("隐私模式（不保存历史）", "Privacy Mode (no history)"), TrayText::ShowOverlay => ("显示悬浮窗", "Show Overlay"), TrayText::ShowOriginal => ("显示原文", "Show Original"),
         TrayText::ShowTranslation => ("显示译文", "Show Translation"), TrayText::ClickThrough => ("点击穿透", "Click-through"), TrayText::LockPosition => ("锁定位置", "Lock Position"),
         TrayText::StartTranslation => ("开始翻译", "Start Translation"), TrayText::StopTranslation => ("停止翻译", "Stop Translation"), TrayText::PauseTranslation => ("暂停翻译", "Pause Translation"),
-        TrayText::ResumeTranslation => ("继续翻译", "Resume Translation"), TrayText::CycleTargetLanguage => ("切换目标语言", "Cycle Target Language"), TrayText::Quit => ("退出", "Quit"),
+        TrayText::ResumeTranslation => ("继续翻译", "Resume Translation"), TrayText::Quit => ("退出", "Quit"),
     };
     match language { UiLanguage::Zh => zh, UiLanguage::En => en }
 }
@@ -48,14 +48,14 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, m: &TrayMenuModel) -> tauri::Resul
     let item = |id, text, on| MenuItem::with_id(app, id, text, on, None::<&str>);
     let (show_overlay, show_original, show_translation) = (check(MENU_SHOW_OVERLAY, tray_text(l, TrayText::ShowOverlay), m.overlay_visible)?, check(MENU_SHOW_ORIGINAL, tray_text(l, TrayText::ShowOriginal), m.show_original)?, check(MENU_SHOW_TRANSLATION, tray_text(l, TrayText::ShowTranslation), m.show_translation)?);
     let (click_through, locked) = (check(MENU_CLICK_THROUGH, tray_text(l, TrayText::ClickThrough), m.click_through)?, check(MENU_LOCKED, tray_text(l, TrayText::LockPosition), m.locked)?);
-    let (toggle_session, toggle_pause, cycle_target) = (item(MENU_TOGGLE_SESSION, m.session_label, true)?, item(MENU_TOGGLE_PAUSE, m.pause_label(), m.pause_enabled())?, item(MENU_CYCLE_TARGET, tray_text(l, TrayText::CycleTargetLanguage), true)?);
+    let (toggle_session, toggle_pause) = (item(MENU_TOGGLE_SESSION, m.session_label, true)?, item(MENU_TOGGLE_PAUSE, m.pause_label(), m.pause_enabled())?);
     let (show_main, open_settings, open_history) = (item(MENU_SHOW_MAIN, tray_text(l, TrayText::OpenMainWindow), true)?, item(MENU_OPEN_SETTINGS, tray_text(l, TrayText::OpenSettings), true)?, item(MENU_OPEN_HISTORY, tray_text(l, TrayText::OpenHistory), true)?);
     let (privacy, quit) = (item(MENU_PRIVACY, tray_text(l, TrayText::PrivacyMode), false)?, item(MENU_QUIT, tray_text(l, TrayText::Quit), true)?);
     let (s0, s1, s2, s3) = (PredefinedMenuItem::separator(app)?, PredefinedMenuItem::separator(app)?, PredefinedMenuItem::separator(app)?, PredefinedMenuItem::separator(app)?);
     let items: Vec<&dyn IsMenuItem<R>> = if m.privacy_mode {
-        vec![&privacy, &s0, &show_overlay, &show_original, &show_translation, &click_through, &locked, &s1, &toggle_session, &toggle_pause, &cycle_target, &s2, &show_main, &open_settings, &open_history, &s3, &quit]
+        vec![&privacy, &s0, &show_overlay, &show_original, &show_translation, &click_through, &locked, &s1, &toggle_session, &toggle_pause, &s2, &show_main, &open_settings, &open_history, &s3, &quit]
     } else {
-        vec![&show_overlay, &show_original, &show_translation, &click_through, &locked, &s1, &toggle_session, &toggle_pause, &cycle_target, &s2, &show_main, &open_settings, &open_history, &s3, &quit]
+        vec![&show_overlay, &show_original, &show_translation, &click_through, &locked, &s1, &toggle_session, &toggle_pause, &s2, &show_main, &open_settings, &open_history, &s3, &quit]
     };
     Menu::with_items(app, &items)
 }
@@ -82,7 +82,6 @@ pub(crate) fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, menu_id: &str) {
         MENU_LOCKED => we(cmd::toggle_overlay_locked(app), "托盘切换悬浮窗锁定失败"),
         MENU_TOGGLE_SESSION => toggle_session(app),
         MENU_TOGGLE_PAUSE => toggle_pause_with(app, "托盘切换暂停/继续失败"),
-        MENU_CYCLE_TARGET => we(cmd::cycle_target_language_inner(app, &app.state::<AppState>()), "托盘切换目标语言失败"),
         MENU_SHOW_MAIN => focus_main_window(app),
         MENU_QUIT => quit_app(app),
         other => if let Some(page) = navigation_target(other) {
@@ -133,7 +132,7 @@ pub(crate) fn quit_app<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn running(phase: PipelinePhase) -> PipelineState { PipelineState { running: true, session_id: Some(1), phase, error: None } }
+    fn running(phase: PipelinePhase) -> PipelineState { PipelineState { running: true, session_id: Some(1), phase, ..PipelineState::idle() } }
     #[test]
     fn menu_model_reflects_flags_privacy_and_phase() {
         let overlay = OverlaySettings { show_original: false, show_translation: false, click_through: true, locked: true, ..OverlaySettings::default() };
@@ -152,9 +151,9 @@ mod tests {
     }
     #[test]
     fn tray_text_localizes_every_label_and_navigation_targets() {
-        let labels = [(TrayText::OpenMainWindow, "打开主窗口", "Open Main Window"), (TrayText::OpenSettings, "打开设置…", "Open Settings…"), (TrayText::OpenHistory, "打开历史记录…", "Open History…"), (TrayText::PrivacyMode, "隐私模式（不保存历史）", "Privacy Mode (no history)"), (TrayText::ShowOverlay, "显示悬浮窗", "Show Overlay"), (TrayText::ShowOriginal, "显示原文", "Show Original"), (TrayText::ShowTranslation, "显示译文", "Show Translation"), (TrayText::ClickThrough, "点击穿透", "Click-through"), (TrayText::LockPosition, "锁定位置", "Lock Position"), (TrayText::StartTranslation, "开始翻译", "Start Translation"), (TrayText::StopTranslation, "停止翻译", "Stop Translation"), (TrayText::PauseTranslation, "暂停翻译", "Pause Translation"), (TrayText::ResumeTranslation, "继续翻译", "Resume Translation"), (TrayText::CycleTargetLanguage, "切换目标语言", "Cycle Target Language"), (TrayText::Quit, "退出", "Quit")];
+        let labels = [(TrayText::OpenMainWindow, "打开主窗口", "Open Main Window"), (TrayText::OpenSettings, "打开设置…", "Open Settings…"), (TrayText::OpenHistory, "打开历史记录…", "Open History…"), (TrayText::PrivacyMode, "隐私模式（不保存历史）", "Privacy Mode (no history)"), (TrayText::ShowOverlay, "显示悬浮窗", "Show Overlay"), (TrayText::ShowOriginal, "显示原文", "Show Original"), (TrayText::ShowTranslation, "显示译文", "Show Translation"), (TrayText::ClickThrough, "点击穿透", "Click-through"), (TrayText::LockPosition, "锁定位置", "Lock Position"), (TrayText::StartTranslation, "开始翻译", "Start Translation"), (TrayText::StopTranslation, "停止翻译", "Stop Translation"), (TrayText::PauseTranslation, "暂停翻译", "Pause Translation"), (TrayText::ResumeTranslation, "继续翻译", "Resume Translation"), (TrayText::Quit, "退出", "Quit")];
         for (key, zh, en) in labels { assert_eq!((tray_text(UiLanguage::Zh, key), tray_text(UiLanguage::En, key)), (zh, en)); }
-        assert_eq!((MENU_PRIVACY, MENU_CYCLE_TARGET, navigation_target(MENU_PRIVACY), navigation_target(MENU_CYCLE_TARGET), navigation_target(MENU_OPEN_SETTINGS), navigation_target(MENU_OPEN_HISTORY)), ("privacy_mode", "cycle_target_language", None, None, Some("settings"), Some("history")));
+        assert_eq!((MENU_PRIVACY, navigation_target(MENU_PRIVACY), navigation_target(MENU_OPEN_SETTINGS), navigation_target(MENU_OPEN_HISTORY)), ("privacy_mode", None, Some("settings"), Some("history")));
         for id in [MENU_SHOW_MAIN, MENU_TOGGLE_SESSION, MENU_SHOW_TRANSLATION, "unknown"] { assert_eq!(navigation_target(id), None); }
     }
 
@@ -190,7 +189,6 @@ mod tests {
         handle_menu_event(app.handle(), MENU_LOCKED);
         handle_menu_event(app.handle(), MENU_TOGGLE_SESSION);
         handle_menu_event(app.handle(), MENU_TOGGLE_PAUSE);
-        handle_menu_event(app.handle(), MENU_CYCLE_TARGET);
         handle_menu_event(app.handle(), MENU_SHOW_MAIN);
         handle_menu_event(app.handle(), MENU_OPEN_SETTINGS);
         handle_menu_event(app.handle(), MENU_OPEN_HISTORY);

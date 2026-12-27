@@ -12,6 +12,20 @@ use std::sync::Arc;
 use std::time::Instant;
 const PROVIDER_NAME: &str = "sensevoice";
 const SAMPLE_RATE: i32 = 16_000;
+fn is_cjk(ch: char) -> bool { matches!(ch as u32, 0x3000..=0x303F | 0x3400..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF) }
+/// 压缩空白并去掉中日韩字符之间的空格（sherpa 的 BPE 结果常带分隔空格）。
+pub(crate) fn tidy_text(text: &str) -> String {
+    let (mut out, mut prev_cjk, mut pending_space) = (String::with_capacity(text.len()), false, false);
+    for ch in text.chars() {
+        if ch.is_whitespace() { pending_space = true; continue; }
+        let cjk = is_cjk(ch);
+        if pending_space && !out.is_empty() && !(prev_cjk && cjk) { out.push(' '); }
+        pending_space = false;
+        out.push(ch);
+        prev_cjk = cjk;
+    }
+    out
+}
 /// 内嵌 Silero VAD 模型（sherpa-onnx 格式），加载时写入模型目录，用于背景音乐/噪声下的语音端点检测。
 const VAD_MODEL_FILE: &str = "silero_vad.onnx";
 const VAD_MODEL_BYTES: &[u8] = include_bytes!("../../assets/silero_vad.onnx");
@@ -101,7 +115,7 @@ fn decode_samples(recognizer: &OfflineRecognizer, samples: &[f32]) -> DecodeOutc
     recognizer.decode(&stream);
     let elapsed = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
     match stream.get_result() {
-        Some(result) => (crate::providers::asr_sherpa::tidy_text(&result.text), map_language(&result.lang), elapsed),
+        Some(result) => (tidy_text(&result.text), map_language(&result.lang), elapsed),
         None => (String::new(), None, elapsed),
     }
 }
@@ -127,9 +141,9 @@ impl AsrProvider for SenseVoiceProvider {
 struct SenseVoiceStreamingRecognizer { recognizer: Arc<OfflineRecognizer>, vad_model: PathBuf }
 impl StreamingRecognizer for SenseVoiceStreamingRecognizer {
     fn create_stream(&self) -> AppResult<Box<dyn StreamingStream + Send>> {
-        self.create_stream_with_config(None, &StreamConfig::default())
+        self.create_stream_with_config(&StreamConfig::default())
     }
-    fn create_stream_with_config(&self, _glossary: Option<&str>, config: &StreamConfig) -> AppResult<Box<dyn StreamingStream + Send>> {
+    fn create_stream_with_config(&self, config: &StreamConfig) -> AppResult<Box<dyn StreamingStream + Send>> {
         let vad = create_vad(&self.vad_model, config)?;
         let recognizer = Arc::clone(&self.recognizer);
         Ok(Box::new(SenseVoiceStream::with_vad(vad, config.clone(), Arc::new(move |samples| decode_samples(&recognizer, samples)))))
@@ -330,6 +344,15 @@ mod tests {
     use super::*;
     use crate::domain::settings::SherpaConfig;
     fn touch(path: &Path, content: &[u8]) { std::fs::create_dir_all(path.parent().unwrap()).unwrap(); std::fs::write(path, content).unwrap(); }
+    #[test]
+    fn tidy_text_handles_cjk_and_ascii_spacing() {
+        assert_eq!(tidy_text("  hello   world  "), "hello world");
+        assert_eq!(tidy_text("你 好 世 界"), "你好世界");
+        assert_eq!(tidy_text("hello 你 好 world"), "hello 你好 world");
+        assert_eq!(tidy_text(""), "");
+        assert_eq!(tidy_text("， 。"), "，。");
+        assert!(is_cjk('中') && is_cjk('、') && is_cjk('Ａ') && !is_cjk('a') && !is_cjk('1'));
+    }
     #[test]
     fn looks_like_sense_voice_detects_offline_layout_only() {
         let dir = tempfile::tempdir().unwrap();

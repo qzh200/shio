@@ -1,4 +1,4 @@
-use crate::{audio, automation::AutomationHandle, domain::{error::{AppError, AppResult}, settings::Settings, subtitle::SubtitleSegment}, paths, pipeline::{EventSink, PipelineService, ProviderFactory, SourceFactory}, providers::{cache::TranslationCache, expand_tilde, whisper_models}, runtime_stats::RuntimeStats, shortcuts::ShortcutRegistration, storage::{history_store::{remove_database_files, SqliteHistoryStore}, secrets::{self, MemorySecretStore, SecretStore}, settings_store::SettingsStore}, web_overlay::WebOverlayHandle};
+use crate::{audio, domain::{error::{AppError, AppResult}, settings::Settings, subtitle::{LiveSessionOptions, PipelineState, SubtitleSegment}}, paths, pipeline::{EventSink, PipelineService, ProviderFactory, SourceFactory}, providers::{cache::TranslationCache, expand_tilde, whisper_models}, shortcuts::ShortcutRegistration, storage::{history_store::{remove_database_files, SqliteHistoryStore}, secrets::{self, SecretStore}, settings_store::SettingsStore}};
 use std::{collections::{HashMap, HashSet}, fs, io::ErrorKind, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex, RwLock}};
 type Sink = EventSink; type Sec = Arc<dyn SecretStore>;
 pub struct AppState {
@@ -6,13 +6,12 @@ pub struct AppState {
     pub settings: RwLock<Settings>, pub settings_store: SettingsStore, pub secrets: Arc<dyn SecretStore>, pub history: Arc<SqliteHistoryStore>, pub pipeline: Arc<PipelineService>,
     pub quitting: AtomicBool, pub downloading_models: Mutex<HashSet<String>>,
     pub overlay_move_generation: AtomicU64, pub overlay_resize_generation: AtomicU64, pub main_resize_generation: AtomicU64, pub pending_main_size: Mutex<Option<(u32, u32)>>,
-    pub settings_write: Mutex<()>, pub shortcut_status: Mutex<Vec<ShortcutRegistration>>, pub translation_cache: Arc<TranslationCache>, pub runtime_stats: Arc<RuntimeStats>,
-    pub web_overlay: Mutex<Option<WebOverlayHandle>>, pub automation: Mutex<Option<AutomationHandle>>, pub pinned_segment: Mutex<Option<SubtitleSegment>>,
-    pub media_tasks: Mutex<HashMap<String, Arc<AtomicBool>>>, pub web_events: tokio::sync::broadcast::Sender<String>,
-    pub last_sync: Mutex<Option<crate::domain::stats::SyncResult>>, pub auto_sync_anchor: Mutex<Option<std::time::Instant>>,
+    pub settings_write: Mutex<()>, pub shortcut_status: Mutex<Vec<ShortcutRegistration>>, pub translation_cache: Arc<TranslationCache>,
+    pub pinned_segment: Mutex<Option<SubtitleSegment>>, pub media_tasks: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 impl AppState {
-    pub fn initialize(data_dir: PathBuf, sink: EventSink) -> AppResult<Self> { Self::initialize_with_secrets(data_dir, sink, Arc::new(MemorySecretStore::new())) }
+    #[cfg(test)]
+    pub fn initialize(data_dir: PathBuf, sink: EventSink) -> AppResult<Self> { Self::initialize_with_secrets(data_dir, sink, Arc::new(crate::storage::secrets::MemorySecretStore::new())) }
     pub fn initialize_with_secrets(dir: PathBuf, sink: Sink, secrets: Sec) -> AppResult<Self> {
         apply_pending_files(&dir)?;
         let settings_store = SettingsStore::new(dir.join("settings.json"));
@@ -24,16 +23,21 @@ impl AppState {
         }
         if rewrite { if let Err(err) = settings_store.save(&secrets::redact(&settings)) { log::warn!("回写脱敏设置文件失败：{err}"); } }
         let db_key = if settings.history.encrypt { Some(secrets::db_key(secrets.as_ref())?.ok_or_else(|| AppError::Storage("数据库密钥缺失，无法打开加密历史库".into()))?) } else { None };
-        let history = Arc::new(SqliteHistoryStore::open(&dir.join("shio.db"), db_key.as_deref())?); if let Err(err) = history.prune(settings.history.retention_days, settings.history.retention_max_sessions) { log::warn!("启动时清理历史记录失败：{err}"); }
-        let (sources, translation_cache, runtime_stats): (SourceFactory, _, _) = (Arc::new(audio::open_source_for), Arc::new(TranslationCache::new(512)), Arc::new(RuntimeStats::default()));
-        let pipeline = Arc::new(PipelineService::new(history.clone(), sink, ProviderFactory::production(), sources, translation_cache.clone(), runtime_stats.clone()));
+        let history = Arc::new(SqliteHistoryStore::open(&dir.join("shio.db"), db_key.as_deref())?);
+        let (sources, translation_cache): (SourceFactory, _) = (Arc::new(audio::open_source_for), Arc::new(TranslationCache::new(512)));
+        let pipeline = Arc::new(PipelineService::new(history.clone(), sink, ProviderFactory::production(), sources, translation_cache.clone()));
+        pipeline.apply_settings(&settings)?;
         Ok(Self {
             data_dir: dir,
             settings: RwLock::new(settings), settings_store, secrets, history, pipeline, quitting: AtomicBool::new(false), downloading_models: Mutex::new(HashSet::new()),
             overlay_move_generation: AtomicU64::new(0), overlay_resize_generation: AtomicU64::new(0), main_resize_generation: AtomicU64::new(0), pending_main_size: Mutex::new(None),
-            settings_write: Mutex::new(()), shortcut_status: Mutex::new(Vec::new()), translation_cache, runtime_stats, web_overlay: Mutex::new(None), automation: Mutex::new(None),
-            pinned_segment: Mutex::new(None), media_tasks: Mutex::new(HashMap::new()), web_events: tokio::sync::broadcast::channel(256).0, last_sync: Mutex::new(None), auto_sync_anchor: Mutex::new(None),
+            settings_write: Mutex::new(()), shortcut_status: Mutex::new(Vec::new()), translation_cache,
+            pinned_segment: Mutex::new(None), media_tasks: Mutex::new(HashMap::new()),
         })
+    }
+    pub async fn start_live_session(&self, resume: bool, options: Option<LiveSessionOptions>) -> AppResult<PipelineState> {
+        let saved = self.settings.read().unwrap().clone();
+        self.pipeline.start(&saved, resume, options).await
     }
     pub fn write_settings_file(&self, settings: &Settings) -> AppResult<()> { self.settings_store.save(&secrets::redact(settings)) }
     pub fn persist_settings(&self, settings: Settings) -> AppResult<Settings> { let (_, saved) = self.update_settings(|_| Ok(settings))?; Ok(saved) }
@@ -51,6 +55,9 @@ impl AppState {
         next.validate()?;
         secrets::persist_diff(prev, &next, self.secrets.as_ref())?;
         self.write_settings_file(&next)?;
+        if prev.history.enabled != next.history.enabled || prev.history.keep_audio != next.history.keep_audio || prev.translation != next.translation || prev.proxy != next.proxy || prev.audio != next.audio || prev.asr != next.asr {
+            if let Err(err) = self.pipeline.apply_settings(&next) { log::warn!("运行中的翻译管线应用新设置失败：{err}"); }
+        }
         *self.settings.write().unwrap() = next.clone();
         self.overlay_move_generation.fetch_add(1, Ordering::SeqCst);
         self.main_resize_generation.fetch_add(1, Ordering::SeqCst);
@@ -96,7 +103,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let models = dir.path().join("models");
         fs::create_dir_all(&models).unwrap();
-        let replacement = models.join("ggml-base.bin");
+        let replacement = models.join("ggml-large-v3-turbo-q5_0.bin");
         fs::write(&replacement, vec![0u8; MIN_MODEL_BYTES as usize]).unwrap();
         let mut initial = Settings::default();
         initial.asr.local.model_path = dir.path().join("missing.bin").to_string_lossy().into_owned();

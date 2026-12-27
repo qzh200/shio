@@ -1,20 +1,19 @@
 use super::settings::{emit_changed, persist_settings_emit};
 use crate::domain::error::{AppError, AppResult};
-use crate::domain::settings::{OverlayPosition, OverlaySettings, OverlaySnap, OverlayWindowMode, Settings};
-use crate::domain::stats::WebOverlayInfo;
+use crate::domain::settings::{OverlayPosition, OverlaySettings, OverlaySnap, Settings};
 use crate::domain::subtitle::SubtitleSegment;
 use crate::frontend_events::{NavigatePayload, OverlayPinPayload, EVENT_NAVIGATE, EVENT_OVERLAY_PIN, EVENT_OVERLAY_VISIBILITY};
 use crate::state::AppState;
 use crate::storage::secrets;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize, Runtime, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize, Runtime, State, WebviewWindow, Window};
 type H = AppHandle; type St<'a> = State<'a, AppState>; type Res<T> = AppResult<T>; type Str = String; type PPos = PhysicalPosition<i32>; type OS = OverlaySettings; type MA = MonitorArea; type MS = [MonitorArea];
 const POS: i32 = 100;
 const MAIN_MIN_WIDTH: u32 = 720; const MAIN_MAX_WIDTH: u32 = 2400; const MAIN_MIN_HEIGHT: u32 = 480; const MAIN_MAX_HEIGHT: u32 = 1600;
-const VIS_W: f64 = 80.0; const VIS_H: f64 = 40.0; const MARGIN: f64 = 24.0; const SECONDARY_GAP: f64 = 12.0;
+const VIS_W: f64 = 80.0; const VIS_H: f64 = 40.0; const MARGIN: f64 = 24.0;
 const DEBOUNCE_MS: u64 = 300; const SNAP_TOLERANCE: i32 = 2;
-pub(crate) const PRIMARY_OVERLAY_LABEL: &str = "overlay"; pub(crate) const SECONDARY_OVERLAY_LABEL: &str = "overlay-secondary";
+pub(crate) const PRIMARY_OVERLAY_LABEL: &str = "overlay";
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MonitorArea { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
 pub(crate) fn snap_overlay_position(snap: OverlaySnap, w: f64, h: f64, a: MA) -> (i32, i32) {
@@ -26,18 +25,7 @@ pub(crate) fn snap_overlay_position(snap: OverlaySnap, w: f64, h: f64, a: MA) ->
     };
     (x.clamp(a.x + MARGIN, mx).round() as i32, y.clamp(a.y + MARGIN, my).round() as i32)
 }
-pub(crate) fn secondary_snap_position(snap: OverlaySnap, primary: (i32, i32), w: f64, h: f64, a: MA) -> (i32, i32) {
-    let (px, py) = (primary.0 as f64, primary.1 as f64);
-    let (top, bottom) = (a.y + MARGIN, (a.y + a.height - h - MARGIN).max(a.y + MARGIN));
-    let (below, above) = (py + h + SECONDARY_GAP, py - h - SECONDARY_GAP);
-    let prefer_below = !matches!(snap, OverlaySnap::BottomCenter | OverlaySnap::BottomLeft | OverlaySnap::BottomRight);
-    let (first, fallback) = if prefer_below { (below, above) } else { (above, below) };
-    let (y, min_x, max_x) = ((if (top..=bottom).contains(&first) { first } else { fallback }).clamp(top, bottom), a.x + MARGIN, (a.x + a.width - w - MARGIN).max(a.x + MARGIN));
-    (px.clamp(min_x, max_x).round() as i32, y.round() as i32)
-}
-fn default_secondary_position(primary: (i32, i32), h: f64) -> (i32, i32) { (primary.0, primary.1 + h.round() as i32 + SECONDARY_GAP as i32) }
 fn parse_snap(slot: &str) -> AppResult<OverlaySnap> { serde_json::from_value(serde_json::Value::String(slot.to_string())).map_err(|_| AppError::Validation(format!("不支持的贴靠位置：{slot}"))) }
-fn parse_window_mode(mode: &str) -> AppResult<OverlayWindowMode> { serde_json::from_value(serde_json::Value::String(mode.to_string())).map_err(|_| AppError::Validation(format!("不支持的悬浮窗模式：{mode}"))) }
 fn inside(a: &MonitorArea, x: f64, y: f64) -> bool { (a.x..a.x + a.width).contains(&x) && (a.y..a.y + a.height).contains(&y) }
 pub(crate) fn clamp_overlay_position(x: f64, y: f64, w: f64, h: f64, ms: &MS) -> (f64, f64) {
     let d = |a: &MonitorArea| { let dx = (a.x - x).max(x - a.x - a.width).max(0.0); let dy = (a.y - y).max(y - a.y - a.height).max(0.0); dx * dx + dy * dy };
@@ -55,16 +43,16 @@ fn marea(m: &Monitor) -> Option<MonitorArea> {
     Some(MonitorArea { x: a.position.x as f64 / s, y: a.position.y as f64 / s, width: a.size.width as f64 / s, height: a.size.height as f64 / s })
 }
 fn monitor_info(m: &Monitor) -> Option<(MonitorArea, String)> { marea(m).map(|a| (a, monitor_key(m))) }
-fn cursor_monitor<R: Runtime>(app: &AppHandle<R>) -> Option<(MonitorArea, String)> {
-    let (cursor, monitors) = (app.cursor_position().ok()?, app.available_monitors().ok()?);
+fn cursor_monitor<R: Runtime>(win: &WebviewWindow<R>) -> Option<(MonitorArea, String)> {
+    let (cursor, monitors) = (win.cursor_position().ok()?, win.available_monitors().ok()?);
     let hit = monitors.iter().find(|m| { let (p, s) = (m.position(), m.size()); (p.x as f64..p.x as f64 + s.width as f64).contains(&cursor.x) && (p.y as f64..p.y as f64 + s.height as f64).contains(&cursor.y) });
-    let monitor = match hit { Some(m) => m.clone(), None => app.primary_monitor().ok().flatten()? };
+    let monitor = match hit { Some(m) => m.clone(), None => win.primary_monitor().ok().flatten()? };
     monitor_info(&monitor)
 }
-fn primary_monitor_info<R: Runtime>(app: &AppHandle<R>) -> Option<(MonitorArea, String)> { app.primary_monitor().ok().flatten().and_then(|m| monitor_info(&m)) }
+fn primary_monitor_info<R: Runtime>(win: &WebviewWindow<R>) -> Option<(MonitorArea, String)> { win.primary_monitor().ok().flatten().and_then(|m| monitor_info(&m)) }
 /// 依据 `follow_active_monitor` 选择贴靠目标显示器：开启时取光标所在显示器，否则主显示器；都拿不到时回退到另一来源。
-fn target_monitor<R: Runtime>(app: &AppHandle<R>, overlay: &OverlaySettings) -> Option<(MonitorArea, String)> {
-    if overlay.follow_active_monitor { cursor_monitor(app).or_else(|| primary_monitor_info(app)) } else { primary_monitor_info(app).or_else(|| cursor_monitor(app)) }
+fn target_monitor<R: Runtime>(win: &WebviewWindow<R>, overlay: &OverlaySettings) -> Option<(MonitorArea, String)> {
+    if overlay.follow_active_monitor { cursor_monitor(win).or_else(|| primary_monitor_info(win)) } else { primary_monitor_info(win).or_else(|| cursor_monitor(win)) }
 }
 fn warea(c: Option<Monitor>, p: Option<Monitor>, av: Vec<Monitor>) -> Option<MonitorArea> {
     c.and_then(|m| marea(&m)).or_else(|| p.and_then(|m| marea(&m))).or_else(|| av.iter().find_map(marea))
@@ -72,7 +60,6 @@ fn warea(c: Option<Monitor>, p: Option<Monitor>, av: Vec<Monitor>) -> Option<Mon
 macro_rules! win_area { ($w:expr) => { warea($w.current_monitor().ok().flatten(), $w.primary_monitor().ok().flatten(), $w.available_monitors().unwrap_or_default()) }; }
 fn werr(err: tauri::Error) -> AppError { AppError::Io(err.to_string()) }
 fn owin<R: Runtime>(app: &AppHandle<R>) -> AppResult<WebviewWindow<R>> { app.get_webview_window(PRIMARY_OVERLAY_LABEL).ok_or(AppError::NotFound("悬浮窗不存在".into())) }
-fn overlay_windows<R: Runtime>(app: &AppHandle<R>) -> Vec<WebviewWindow<R>> { [PRIMARY_OVERLAY_LABEL, SECONDARY_OVERLAY_LABEL].iter().filter_map(|label| app.get_webview_window(label)).collect() }
 fn monitor_key(m: &Monitor) -> String {
     match m.name() {
         Some(name) if !name.trim().is_empty() => name.clone(),
@@ -85,61 +72,13 @@ pub fn apply_overlay_settings<R: Runtime>(app: &AppHandle<R>, overlay: &OverlayS
     let (w, h) = (overlay.width as f64, overlay.height as f64);
     let _ = win.set_size(LogicalSize::new(w, h));
     let areas: Vec<_> = win.available_monitors().unwrap_or_default().iter().filter_map(marea).collect();
-    let snap_area = (overlay.snap_position != OverlaySnap::None).then(|| target_monitor(app, overlay).map(|(area, _)| area).or_else(|| win_area!(win))).flatten();
+    let snap_area = (overlay.snap_position != OverlaySnap::None).then(|| target_monitor(&win, overlay).map(|(area, _)| area).or_else(|| win_area!(win))).flatten();
     let (x, y) = match snap_area {
         Some(area) => { let (sx, sy) = snap_overlay_position(overlay.snap_position, w, h, area); (sx as f64, sy as f64) }
         None => { let (x, y) = overlay_monitor_key(&win).and_then(|name| overlay.per_monitor_positions.get(&name).copied()).map_or((overlay.x as f64, overlay.y as f64), |p| (p.x as f64, p.y as f64)); clamp_overlay_position(x, y, w, h, &areas) }
     };
     let _ = win.set_position(LogicalPosition::new(x, y));
     let _ = win.set_ignore_cursor_events(overlay.click_through);
-    apply_secondary_overlay(app, overlay, w, h, (x.round() as i32, y.round() as i32), snap_area);
-}
-fn create_secondary_window<R: Runtime>(app: &AppHandle<R>, overlay: &OverlaySettings, w: f64, h: f64, primary: (i32, i32), visible: bool) -> Result<WebviewWindow<R>, tauri::Error> {
-    let (x, y) = default_secondary_position(primary, h);
-    let win = WebviewWindowBuilder::new(app, SECONDARY_OVERLAY_LABEL, WebviewUrl::App("index.html?mode=secondary".into())).title("Shio Overlay Translation").inner_size(w, h).position(x as f64, y as f64).decorations(false).transparent(true).always_on_top(true).skip_taskbar(true).shadow(false).resizable(true).visible(visible).build()?;
-    let _ = win.set_ignore_cursor_events(overlay.click_through);
-    Ok(win)
-}
-fn place_secondary<R: Runtime>(sec: &WebviewWindow<R>, overlay: &OverlaySettings, w: f64, h: f64, primary: (i32, i32), snap_area: Option<MonitorArea>, primary_visible: bool) {
-    let _ = sec.set_size(LogicalSize::new(w, h));
-    let (sx, sy) = match snap_area {
-        Some(area) => secondary_snap_position(overlay.snap_position, primary, w, h, area),
-        None => {
-            let areas: Vec<_> = sec.available_monitors().unwrap_or_default().iter().filter_map(marea).collect();
-            let fallback = default_secondary_position(primary, h);
-            let (ox, oy) = overlay_monitor_key(sec).and_then(|name| overlay.secondary_positions.get(&name).copied()).map_or((fallback.0 as f64, fallback.1 as f64), |p| (p.x as f64, p.y as f64));
-            let (cx, cy) = clamp_overlay_position(ox, oy, w, h, &areas);
-            (cx.round() as i32, cy.round() as i32)
-        }
-    };
-    let _ = sec.set_position(LogicalPosition::new(sx, sy)); let _ = sec.set_ignore_cursor_events(overlay.click_through); let _ = sec.set_always_on_top(true);
-    if primary_visible && !sec.is_visible().unwrap_or(false) { let _ = sec.show(); }
-}
-/// Windows 上在同步命令或事件回调（WebView2 回调线程即主线程）里调用 `WebviewWindowBuilder::build` 会死锁，创建副悬浮窗必须放到独立线程。
-fn create_secondary_async<R: Runtime>(app: AppHandle<R>, fallback: OverlaySettings, primary: (i32, i32)) {
-    tauri::async_runtime::spawn_blocking(move || {
-        let current = app.try_state::<AppState>().map(|st| st.settings.read().unwrap().overlay.clone()).unwrap_or(fallback);
-        if current.window_mode != OverlayWindowMode::Split || app.get_webview_window(SECONDARY_OVERLAY_LABEL).is_some() { return; }
-        let (w, h) = (current.width as f64, current.height as f64);
-        let primary_visible = app.get_webview_window(PRIMARY_OVERLAY_LABEL).and_then(|win| win.is_visible().ok()).unwrap_or(false);
-        let win = match create_secondary_window(&app, &current, w, h, primary, primary_visible) { Ok(win) => win, Err(err) => { log::warn!("创建副悬浮窗失败：{err}"); return; } };
-        let latest = app.try_state::<AppState>().map(|st| st.settings.read().unwrap().overlay.clone()).unwrap_or(current);
-        if latest.window_mode != OverlayWindowMode::Split { let _ = win.destroy(); return; }
-        let snap_area = (latest.snap_position != OverlaySnap::None).then(|| target_monitor(&app, &latest).map(|(area, _)| area).or_else(|| win_area!(&win))).flatten();
-        place_secondary(&win, &latest, latest.width as f64, latest.height as f64, primary, snap_area, primary_visible);
-    });
-}
-fn apply_secondary_overlay<R: Runtime>(app: &AppHandle<R>, overlay: &OverlaySettings, w: f64, h: f64, primary: (i32, i32), snap_area: Option<MonitorArea>) {
-    if overlay.window_mode != OverlayWindowMode::Split {
-        if let Some(sec) = app.get_webview_window(SECONDARY_OVERLAY_LABEL) { let _ = sec.destroy(); }
-        return;
-    }
-    if let Some(sec) = app.get_webview_window(SECONDARY_OVERLAY_LABEL) {
-        let primary_visible = app.get_webview_window(PRIMARY_OVERLAY_LABEL).and_then(|win| win.is_visible().ok()).unwrap_or(false);
-        place_secondary(&sec, overlay, w, h, primary, snap_area, primary_visible);
-        return;
-    }
-    create_secondary_async(app.clone(), overlay.clone(), primary);
 }
 pub(crate) fn clamp_main_window_size(w: u32, h: u32, a: Option<&MonitorArea>) -> (u32, u32) {
     let (w, h) = (w.clamp(MAIN_MIN_WIDTH, MAIN_MAX_WIDTH), h.clamp(MAIN_MIN_HEIGHT, MAIN_MAX_HEIGHT));
@@ -183,20 +122,14 @@ pub(crate) fn merge_live_overlay_position(o: &mut OverlaySettings, pos: Option<P
 }
 pub fn merge_live_overlay_window<R: Runtime>(app: &AppHandle<R>, overlay: &mut OverlaySettings) {
     if let Some(win) = app.get_webview_window(PRIMARY_OVERLAY_LABEL) { merge_live_overlay_position(overlay, win.outer_position().ok(), win.scale_factor().unwrap_or(1.0)); }
-    if let Some(win) = app.get_webview_window(SECONDARY_OVERLAY_LABEL) {
-        if let Ok(pos) = win.outer_position() {
-            let (x, y) = logical_overlay_position(pos, win.scale_factor().unwrap_or(1.0));
-            if let Some(name) = overlay_monitor_key(&win) { overlay.secondary_positions.insert(name, OverlayPosition { x, y }); }
-        }
-    }
 }
 /// 把 `merge_live_overlay_window` 读到的实时位置快照合并进持锁后读到的设置。
 pub(crate) fn apply_live_overlay_window(target: &mut OverlaySettings, live: &OverlaySettings) {
-    target.x = live.x; target.y = live.y; target.secondary_positions.clone_from(&live.secondary_positions);
+    target.x = live.x; target.y = live.y;
 }
-/// 按窗口标签分派移动事件：`overlay` 持久化主窗口位置（并清除被手动拖动脱离的贴靠状态），`overlay-secondary` 按显示器持久化副窗口位置。
+/// 仅处理 `overlay` 窗口的移动事件：持久化位置（并清除被手动拖动脱离的贴靠状态）。
 pub fn handle_overlay_moved_labeled<R: Runtime>(app: &AppHandle<R>, state: &AppState, label: &str, pos: PPos, scale: f64) {
-    if label == SECONDARY_OVERLAY_LABEL { handle_secondary_moved(app, state, label, pos, scale); } else { handle_overlay_moved(app, state, pos, scale); }
+    if label == PRIMARY_OVERLAY_LABEL { handle_overlay_moved(app, state, pos, scale); }
 }
 pub fn handle_overlay_moved<R: Runtime>(app: &AppHandle<R>, state: &AppState, pos: PPos, scale: f64) {
     let (x, y) = logical_overlay_position(pos, scale);
@@ -217,18 +150,6 @@ pub fn handle_overlay_moved<R: Runtime>(app: &AppHandle<R>, state: &AppState, po
     };
     schedule_overlay_persist(app, generation);
 }
-fn handle_secondary_moved<R: Runtime>(app: &AppHandle<R>, state: &AppState, label: &str, pos: PPos, scale: f64) {
-    let (x, y) = logical_overlay_position(pos, scale);
-    let monitor = app.get_webview_window(label).and_then(|win| overlay_monitor_key(&win));
-    let generation = {
-        let _write = state.settings_write.lock().unwrap();
-        let mut s = state.settings.write().unwrap();
-        if let Some(name) = monitor { s.overlay.secondary_positions.insert(name, OverlayPosition { x, y }); }
-        drop(s);
-        state.overlay_move_generation.fetch_add(1, Ordering::SeqCst) + 1
-    };
-    schedule_overlay_persist(app, generation);
-}
 fn schedule_overlay_persist<R: Runtime>(app: &AppHandle<R>, generation: u64) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -243,13 +164,9 @@ pub(crate) fn persist_overlay_move(state: &AppState, generation: u64) {
     if let Err(err) = state.write_settings_file(&snapshot) { log::warn!("保存悬浮窗位置失败：{err}"); }
 }
 pub(crate) fn clamp_overlay_size(w: u32, h: u32) -> (u32, u32) { (w.clamp(320, 2400), h.clamp(120, 1200)) }
-/// 按窗口标签分派尺寸事件：副悬浮窗跟随主悬浮窗尺寸设置，不允许单独改变。
+/// 仅处理 `overlay` 窗口的尺寸事件。
 pub fn handle_overlay_resized_labeled<R: Runtime>(window: &Window<R>, label: &str, size: PhysicalSize<u32>, scale_factor: f64) {
-    if label != SECONDARY_OVERLAY_LABEL { handle_overlay_resized(window, size, scale_factor); return; }
-    let Some(state) = window.try_state::<AppState>() else { return; };
-    let (tw, th) = { let o = state.settings.read().unwrap().overlay.clone(); clamp_overlay_size(o.width, o.height) };
-    let s = if scale_factor > 0.0 { scale_factor } else { 1.0 };
-    if ((size.width as f64 / s).round() as u32, (size.height as f64 / s).round() as u32) != (tw, th) { let _ = window.set_size(LogicalSize::new(tw as f64, th as f64)); }
+    if label == PRIMARY_OVERLAY_LABEL { handle_overlay_resized(window, size, scale_factor); }
 }
 pub fn handle_overlay_resized<R: Runtime>(window: &Window<R>, size: PhysicalSize<u32>, scale_factor: f64) {
     let Some(state) = window.try_state::<AppState>() else { return; };
@@ -320,23 +237,16 @@ pub(crate) fn toggle_overlay_translation_generic<R: Runtime>(app: &AppHandle<R>)
 #[tauri::command] pub fn toggle_overlay_show_translation(app: H) -> Res<Settings> { let saved = toggle_overlay_translation_generic(&app)?; crate::tray::refresh(&app); Ok(saved) }
 pub(crate) fn overlay_visible_generic<R: Runtime>(app: &AppHandle<R>) -> AppResult<bool> { owin(app)?.is_visible().map_err(werr) }
 fn emit_overlay_visibility<R: Runtime>(app: &AppHandle<R>) { let _ = app.emit(EVENT_OVERLAY_VISIBILITY, overlay_visible_generic(app).unwrap_or(false)); }
-pub fn show_overlay_generic<R: Runtime>(app: &AppHandle<R>) -> Res<()> {
-    owin(app)?.show().map_err(werr)?;
-    if let Some(sec) = app.get_webview_window(SECONDARY_OVERLAY_LABEL) { let _ = sec.show(); }
-    emit_overlay_visibility(app);
-    Ok(())
-}
-#[tauri::command] pub fn show_overlay(app: H) -> Res<()> { show_overlay_generic(&app)?; crate::tray::refresh(&app); Ok(()) }
 pub fn hide_overlay_generic<R: Runtime>(app: &AppHandle<R>) -> Res<()> {
     owin(app)?.hide().map_err(werr)?;
-    if let Some(sec) = app.get_webview_window(SECONDARY_OVERLAY_LABEL) { let _ = sec.hide(); }
     emit_overlay_visibility(app);
     Ok(())
 }
 #[tauri::command] pub fn hide_overlay(app: H) -> Res<()> { hide_overlay_generic(&app)?; crate::tray::refresh(&app); Ok(()) }
 pub fn toggle_overlay_generic<R: Runtime>(app: &AppHandle<R>) -> Res<()> {
-    let show = !owin(app)?.is_visible().map_err(werr)?;
-    for w in overlay_windows(app) { let _ = if show { w.show() } else { w.hide() }; }
+    let win = owin(app)?;
+    let show = !win.is_visible().map_err(werr)?;
+    let _ = if show { win.show() } else { win.hide() };
     emit_overlay_visibility(app);
     Ok(())
 }
@@ -357,29 +267,23 @@ pub(crate) fn open_overlay_settings_generic<R: Runtime>(app: &AppHandle<R>) -> R
 #[tauri::command] pub fn open_overlay_settings(app: H) -> Res<()> { open_overlay_settings_generic(&app) }
 #[tauri::command] pub fn set_overlay_click_through(app: H, state: St<'_>, enabled: bool) -> Res<Settings> { let saved = upd(&app, &state, |o| o.click_through = enabled)?; crate::tray::refresh(&app); Ok(saved) }
 #[tauri::command] pub fn reset_overlay_position(app: H, state: St<'_>) -> Res<Settings> {
-    let saved = upd(&app, &state, |o| { o.per_monitor_positions.clear(); o.secondary_positions.clear(); o.snap_position = OverlaySnap::None; (o.x, o.y) = (POS, POS); })?;
+    let saved = upd(&app, &state, |o| { o.per_monitor_positions.clear(); o.snap_position = OverlaySnap::None; (o.x, o.y) = (POS, POS); })?;
     crate::tray::refresh(&app); Ok(saved)
 }
 #[tauri::command] pub fn snap_overlay(app: H, state: St<'_>, slot: Str) -> Res<()> {
     let snap = parse_snap(&slot)?;
     let overlay = state.settings.read().unwrap().overlay.clone();
     let (w, h) = (overlay.width as f64, overlay.height as f64);
-    let Some((area, monitor_name)) = target_monitor(&app, &overlay) else { return Err(AppError::NotFound("未找到可用显示器".into())); };
+    let win = owin(&app)?;
+    let Some((area, monitor_name)) = target_monitor(&win, &overlay) else { return Err(AppError::NotFound("未找到可用显示器".into())); };
     let primary = snap_overlay_position(snap, w, h, area);
-    let secondary = (snap != OverlaySnap::None && overlay.window_mode == OverlayWindowMode::Split).then(|| secondary_snap_position(snap, primary, w, h, area));
     save_overlay(&app, &state, |o| {
         o.snap_position = snap;
         if snap != OverlaySnap::None {
             (o.x, o.y) = primary;
             o.per_monitor_positions.insert(monitor_name.clone(), OverlayPosition { x: primary.0, y: primary.1 });
-            if let Some((sx, sy)) = secondary { o.secondary_positions.insert(monitor_name.clone(), OverlayPosition { x: sx, y: sy }); }
         }
     })?;
-    Ok(())
-}
-#[tauri::command] pub fn set_overlay_window_mode(app: H, state: St<'_>, mode: Str) -> Res<()> {
-    let mode = parse_window_mode(&mode)?;
-    save_overlay(&app, &state, |o| o.window_mode = mode)?;
     Ok(())
 }
 pub fn set_overlay_pin_inner<R: Runtime>(app: &AppHandle<R>, state: &AppState, segment_id: Option<i64>) -> AppResult<Option<SubtitleSegment>> {
@@ -390,20 +294,17 @@ pub fn set_overlay_pin_inner<R: Runtime>(app: &AppHandle<R>, state: &AppState, s
 }
 #[tauri::command] pub fn set_overlay_pin(app: H, state: St<'_>, segment_id: Option<i64>) -> Res<Option<SubtitleSegment>> { set_overlay_pin_inner(&app, &state, segment_id) }
 #[tauri::command] pub fn get_overlay_pin(state: St<'_>) -> Res<Option<SubtitleSegment>> { Ok(state.pinned_segment.lock().unwrap().clone()) }
-#[tauri::command] pub fn get_web_overlay_info(state: St<'_>) -> Res<WebOverlayInfo> { Ok(crate::web_overlay::info(&state)) }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     fn area(x: f64, y: f64, width: f64, height: f64) -> MonitorArea { MonitorArea { x, y, width, height } }
     #[test]
-    fn parses_slots_modes_and_snaps_positions() {
+    fn parses_slots_and_snaps_positions() {
         for (raw, expected) in [("none", OverlaySnap::None), ("top-center", OverlaySnap::TopCenter), ("bottom-center", OverlaySnap::BottomCenter), ("top-left", OverlaySnap::TopLeft), ("top-right", OverlaySnap::TopRight), ("bottom-left", OverlaySnap::BottomLeft), ("bottom-right", OverlaySnap::BottomRight)] {
             assert_eq!(parse_snap(raw).unwrap(), expected);
         }
         for bad in ["center", ""] { assert!(matches!(parse_snap(bad), Err(AppError::Validation(_)))); }
-        assert_eq!((parse_window_mode("single").unwrap(), parse_window_mode("split").unwrap()), (OverlayWindowMode::Single, OverlayWindowMode::Split));
-        assert!(matches!(parse_window_mode("dual"), Err(AppError::Validation(_))));
         let a = area(0.0, 0.0, 1920.0, 1040.0);
         for (snap, expected) in [(OverlaySnap::TopLeft, (24, 24)), (OverlaySnap::TopCenter, (580, 24)), (OverlaySnap::TopRight, (1136, 24)), (OverlaySnap::BottomLeft, (24, 756)), (OverlaySnap::BottomCenter, (580, 756)), (OverlaySnap::BottomRight, (1136, 756)), (OverlaySnap::None, (24, 24))] {
             assert_eq!(snap_overlay_position(snap, 760.0, 260.0, a), expected);
@@ -412,11 +313,9 @@ mod tests {
         assert_eq!((snap_overlay_position(OverlaySnap::BottomLeft, 760.0, 260.0, left), snap_overlay_position(OverlaySnap::TopRight, 760.0, 260.0, left), snap_overlay_position(OverlaySnap::BottomRight, 760.0, 260.0, left)), ((-1896, 556), (-784, -176), (-784, 556)));
         let tiny = area(0.0, 0.0, 500.0, 200.0);
         assert_eq!((snap_overlay_position(OverlaySnap::BottomRight, 760.0, 260.0, tiny), snap_overlay_position(OverlaySnap::TopLeft, 760.0, 260.0, tiny)), ((24, 24), (24, 24)));
-        let (top, bottom, top_left, bottom_right) = (snap_overlay_position(OverlaySnap::TopCenter, 760.0, 260.0, a), snap_overlay_position(OverlaySnap::BottomCenter, 760.0, 260.0, a), snap_overlay_position(OverlaySnap::TopLeft, 760.0, 260.0, a), snap_overlay_position(OverlaySnap::BottomRight, 760.0, 260.0, a));
-        assert_eq!((secondary_snap_position(OverlaySnap::TopCenter, top, 760.0, 260.0, a), secondary_snap_position(OverlaySnap::BottomCenter, bottom, 760.0, 260.0, a), secondary_snap_position(OverlaySnap::TopLeft, top_left, 760.0, 260.0, a), secondary_snap_position(OverlaySnap::BottomRight, bottom_right, 760.0, 260.0, a)), ((580, 296), (580, 484), (24, 296), (1136, 484)));
-        let short = area(0.0, 0.0, 1920.0, 560.0); let (_, flipped) = secondary_snap_position(OverlaySnap::TopCenter, snap_overlay_position(OverlaySnap::TopCenter, 760.0, 260.0, short), 760.0, 260.0, short); assert_eq!(flipped, 24);
-        let b = snap_overlay_position(OverlaySnap::BottomCenter, 760.0, 260.0, short); assert_eq!((b.1, secondary_snap_position(OverlaySnap::BottomCenter, b, 760.0, 260.0, short).1), (276, 276));
-        assert_eq!((default_secondary_position((100, 200), 260.0), logical_overlay_position(PhysicalPosition::new(300, 150), 1.5), logical_overlay_position(PhysicalPosition::new(300, 150), 1.0), logical_overlay_position(PhysicalPosition::new(10, 20), 0.0)), ((100, 472), (200, 100), (300, 150), (10, 20)));
+        let short = area(0.0, 0.0, 1920.0, 560.0);
+        let b = snap_overlay_position(OverlaySnap::BottomCenter, 760.0, 260.0, short); assert_eq!(b.1, 276);
+        assert_eq!((logical_overlay_position(PhysicalPosition::new(300, 150), 1.5), logical_overlay_position(PhysicalPosition::new(300, 150), 1.0), logical_overlay_position(PhysicalPosition::new(10, 20), 0.0)), ((200, 100), (300, 150), (10, 20)));
     }
     #[test]
     fn clamps_overlay_positions_inside_work_areas() {
@@ -446,16 +345,10 @@ mod tests {
         let main = add_window(&app, "main");
         let overlay_win = add_window(&app, PRIMARY_OVERLAY_LABEL);
         let mut overlay = st.settings.read().unwrap().overlay.clone();
-        overlay.click_through = true; overlay.snap_position = OverlaySnap::None; overlay.window_mode = OverlayWindowMode::Single;
+        overlay.click_through = true; overlay.snap_position = OverlaySnap::None;
         st.settings.write().unwrap().overlay = overlay.clone();
         apply_overlay_settings(app.handle(), &overlay);
-        assert!(app.get_webview_window(SECONDARY_OVERLAY_LABEL).is_none());
-        overlay.window_mode = OverlayWindowMode::Split; overlay.click_through = false;
-        st.settings.write().unwrap().overlay = overlay.clone();
-        apply_overlay_settings(app.handle(), &overlay);
-        tokio::time::timeout(Duration::from_secs(2), async { loop { if app.get_webview_window(SECONDARY_OVERLAY_LABEL).is_some() { break; } tokio::time::sleep(Duration::from_millis(10)).await; } }).await.expect("副悬浮窗未在超时内创建");
-        apply_secondary_overlay(app.handle(), &overlay, 760.0, 260.0, (10, 20), None);
-        overlay.window_mode = OverlayWindowMode::Single;
+        overlay.click_through = false;
         st.settings.write().unwrap().overlay = overlay.clone();
         apply_overlay_settings(app.handle(), &overlay);
         // 主窗口尺寸
@@ -476,8 +369,8 @@ mod tests {
         assert_eq!(st.overlay_move_generation.load(Ordering::SeqCst), gen_before + 1);
         let moved = st.settings.read().unwrap().overlay.clone();
         assert_eq!((moved.x, moved.y), (200, 133));
-        handle_overlay_moved_labeled(app.handle(), &st, SECONDARY_OVERLAY_LABEL, PhysicalPosition::new(100, 100), 1.0);
-        assert_eq!(st.overlay_move_generation.load(Ordering::SeqCst), gen_before + 2);
+        handle_overlay_moved_labeled(app.handle(), &st, "main", PhysicalPosition::new(100, 100), 1.0);
+        assert_eq!(st.overlay_move_generation.load(Ordering::SeqCst), gen_before + 1);
         persist_overlay_move(&st, st.overlay_move_generation.load(Ordering::SeqCst));
         persist_overlay_move(&st, 0);
         let window = overlay_win.as_ref().window();
@@ -486,8 +379,7 @@ mod tests {
         assert_eq!(st.overlay_resize_generation.load(Ordering::SeqCst), resize_before + 1);
         assert_eq!({ let s = st.settings.read().unwrap(); (s.overlay.width, s.overlay.height) }, (1000, 500));
         handle_overlay_resized_labeled(&window, PRIMARY_OVERLAY_LABEL, PhysicalSize::new(1000, 500), 1.0);
-        handle_overlay_resized_labeled(&window, SECONDARY_OVERLAY_LABEL, PhysicalSize::new(10, 10), 1.0);
-        handle_overlay_resized_labeled(&window, SECONDARY_OVERLAY_LABEL, PhysicalSize::new(1000, 500), 0.0);
+        handle_overlay_resized_labeled(&window, "other", PhysicalSize::new(1000, 500), 0.0);
         let main_window = main.as_ref().window();
         let main_before = st.main_resize_generation.load(Ordering::SeqCst);
         handle_main_resized(&main_window, PhysicalSize::new(1000, 600), 1.0);
@@ -501,7 +393,6 @@ mod tests {
         assert!(persist_main_resize(&st, 0).is_none());
         tokio::time::sleep(Duration::from_millis(380)).await;
         // 显示/隐藏/切换
-        show_overlay_generic(app.handle()).unwrap();
         assert!(overlay_visible_generic(app.handle()).is_ok());
         hide_overlay_generic(app.handle()).unwrap();
         toggle_overlay_generic(app.handle()).unwrap();
@@ -509,25 +400,22 @@ mod tests {
         open_overlay_settings_generic(app.handle()).unwrap();
         // 固定字幕与状态命令
         let session = st.history.create_session("en", "zh-CN").unwrap();
-        let segment_id = st.history.add_segment(session, NewSegment { ts_ms: 1_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), speaker: None, duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
+        let segment_id = st.history.add_segment(session, NewSegment { ts_ms: 1_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, translated_extra: &[], edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
         assert_eq!(set_overlay_pin_inner(app.handle(), &st, Some(segment_id)).unwrap().unwrap().id, segment_id);
         assert!(get_overlay_pin(st.clone()).unwrap().is_some());
         assert!(set_overlay_pin_inner(app.handle(), &st, Some(-1)).unwrap().is_none());
         assert!(get_overlay_pin(st.clone()).unwrap().is_none());
-        let info = get_web_overlay_info(st.clone()).unwrap();
-        assert!(info.url.contains("/overlay?token="));
         // 切换开关与保存
         assert!(toggle_overlay_click_through(app.handle()).unwrap().overlay.click_through);
         assert!(toggle_overlay_locked(app.handle()).unwrap().overlay.locked);
         let saved = upd(app.handle(), &st, |o| { o.x = 111; o.y = 222; o.per_monitor_positions.clear(); }).unwrap();
         assert_eq!((saved.overlay.x, saved.overlay.y), (111, 222));
-        let saved = save_overlay(app.handle(), &st, |o| o.window_mode = OverlayWindowMode::Split).unwrap();
-        assert_eq!(saved.overlay.window_mode, OverlayWindowMode::Split);
+        let saved = save_overlay(app.handle(), &st, |o| o.snap_position = OverlaySnap::TopCenter).unwrap();
+        assert_eq!(saved.overlay.snap_position, OverlaySnap::TopCenter);
         assert_eq!(set_overlay_pin_inner(app.handle(), &st, None).unwrap(), None);
-        assert!(saved.overlay.window_mode == OverlayWindowMode::Split);
+        assert!(saved.overlay.snap_position == OverlaySnap::TopCenter);
         // 缺少窗口时的安全返回
         let (_dir2, empty_app) = mock_app_with_state();
-        assert!(show_overlay_generic(empty_app.handle()).is_err());
         assert!(hide_overlay_generic(empty_app.handle()).is_err());
         assert!(toggle_overlay_generic(empty_app.handle()).is_err());
         assert!(overlay_visible_generic(empty_app.handle()).is_err());
@@ -544,6 +432,7 @@ mod tests {
         handle_overlay_resized(&other_window, PhysicalSize::new(100, 100), 1.0);
         handle_main_resized(&other_window, PhysicalSize::new(100, 100), 1.0);
         handle_overlay_moved_labeled(empty_app.handle(), &empty_state, PRIMARY_OVERLAY_LABEL, PhysicalPosition::new(1, 1), 1.0);
+        handle_overlay_resized_labeled(&other_window, "other", PhysicalSize::new(100, 100), 1.0);
         assert_eq!(clamp_overlay_size(0, 0), (320, 120));
         assert_eq!(clamp_overlay_size(9999, 9999), (2400, 1200));
     }

@@ -19,16 +19,14 @@ pub fn from_iso639_1(code: &str) -> Option<&'static str> {
 }
 pub fn google_code(code: &str) -> &str { code }
 pub fn deepl_code(code: &str) -> Option<&'static str> { lookup(code).and_then(|(_, deepl, _)| *deepl) }
-pub fn microsoft_code(code: &str) -> &str { match code { "zh-CN" => "zh-Hans", "zh-TW" => "zh-Hant", other => other } }
-pub fn libretranslate_code(code: &str) -> &str { match code { "zh-CN" | "zh-TW" => "zh", other => iso639_1(other).unwrap_or(other) } }
 pub fn llm_language_name(code: &str) -> &str { lookup(code).map(|(_, _, name)| *name).unwrap_or(code) }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn language_code_maps_and_validity() { assert_eq!((deepl_code("zh-CN"), deepl_code("zh-TW"), deepl_code("en"), deepl_code("th"), deepl_code("auto"), microsoft_code("zh-CN"), microsoft_code("zh-TW"), microsoft_code("en"), google_code("zh-CN")), (Some("ZH-HANS"), Some("ZH-HANT"), Some("EN"), None, None, "zh-Hans", "zh-Hant", "en", "zh-CN"));
-        assert_eq!((iso639_1("zh-CN"), iso639_1("pt"), iso639_1("en"), iso639_1("auto"), llm_language_name("zh-CN"), llm_language_name("unknown"), libretranslate_code("zh-CN"), libretranslate_code("zh-TW"), libretranslate_code("pt"), libretranslate_code("ja")), (Some("zh"), Some("pt"), Some("en"), None, "Simplified Chinese", "unknown", "zh", "zh", "pt", "ja"));
+    fn language_code_maps_and_validity() { assert_eq!((deepl_code("zh-CN"), deepl_code("zh-TW"), deepl_code("en"), deepl_code("th"), deepl_code("auto"), google_code("zh-CN")), (Some("ZH-HANS"), Some("ZH-HANT"), Some("EN"), None, None, "zh-CN"));
+        assert_eq!((iso639_1("zh-CN"), iso639_1("pt"), iso639_1("en"), iso639_1("auto"), llm_language_name("zh-CN"), llm_language_name("unknown")), (Some("zh"), Some("pt"), Some("en"), None, "Simplified Chinese", "unknown"));
         assert!(is_valid_target_language("zh-CN") && !is_valid_target_language("auto") && !is_valid_target_language("xx") && is_valid_source_language("auto") && is_valid_source_language("en") && !is_valid_source_language("nope"));
         assert_eq!((from_iso639_1("zh"), from_iso639_1("pt"), from_iso639_1("ja"), from_iso639_1("en"), from_iso639_1("xx")), (Some("zh-CN"), Some("pt-BR"), Some("ja"), Some("en"), None));
         for (canonical, _, _) in LANGUAGES { assert!(from_iso639_1(iso639_1(canonical).unwrap()).is_some()); }

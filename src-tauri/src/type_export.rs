@@ -3,14 +3,13 @@
 mod tests {
     use crate::audio::{AudioDeviceInfo, AudioProcessInfo};
     use crate::commands::{ApiKeyField, AppInfo, AsrTestOutput, DataStats, EngineReadiness, ReadinessIssue, ReadinessItem, SecretStatus, SettingsResetSection, TranslationTestOutput, UpdateInfo};
-    use crate::domain::model::{ModelFileSpec, ModelRecommendation, SpeechModelKind, SpeechModelSpec, SpeechModelStatus};
+    use crate::domain::model::{ModelFileSpec, SpeechModelKind, SpeechModelSpec, SpeechModelStatus};
     use crate::domain::settings::Settings;
     use crate::domain::stats::{
-        AudioCaptureTestResult, DailyUsage, ExportVariant, GlossaryCandidate, HistoryFilter, MediaImportTask, MediaProgressPayload, ProviderUsage, RuntimeStatsSnapshot, SessionDiagnostics,
-        SessionPage, SummaryResult, SyncConflict, SyncResult, TranslationMemoryEntry, UsageDay, UsageReport, UsageStats, VoiceprintInfo, WebOverlayInfo,
+        AudioCaptureTestResult, DailyUsage, ExportVariant, MediaImportTask, MediaProgressPayload, SessionPage, TranslationMemoryEntry, UsageStats,
     };
-    use crate::domain::subtitle::{Bookmark, InterimSubtitle, PipelinePhase, PipelineState, SessionSearchResult, SessionSummary, SubtitleSegment};
-    use crate::frontend_events::{AudioLevelPayload, ModelDownloadPayload, NavigatePayload, OverlayPinPayload, PipelineDroppedPayload, PipelineErrorPayload, PresetAutoSwitchedPayload, RetranslateProgressPayload, UpdateProgressPayload};
+    use crate::domain::subtitle::{InterimSubtitle, LiveSessionOptions, PipelinePhase, PipelineState, SessionSearchResult, SessionSummary, SubtitleSegment};
+    use crate::frontend_events::{AudioLevelPayload, ModelDownloadPayload, NavigatePayload, OverlayPinPayload, PipelineDroppedPayload, PipelineErrorPayload, RetranslateProgressPayload, UpdateProgressPayload};
     use crate::shortcuts::ShortcutRegistration;
     use crate::storage::history_store::ExportFormat;
     use std::path::Path;
@@ -27,14 +26,13 @@ mod tests {
             }
         }
         export::<Settings>(&cfg);
-        export::<SubtitleSegment>(&cfg); export::<SessionSummary>(&cfg); export::<InterimSubtitle>(&cfg); export::<Bookmark>(&cfg); export::<SessionSearchResult>(&cfg); export::<PipelineState>(&cfg); export::<PipelinePhase>(&cfg);
-        export::<SpeechModelKind>(&cfg); export::<ModelFileSpec>(&cfg); export::<SpeechModelSpec>(&cfg); export::<SpeechModelStatus>(&cfg); export::<ModelRecommendation>(&cfg);
-        export::<SessionPage>(&cfg); export::<DailyUsage>(&cfg); export::<UsageStats>(&cfg); export::<SessionDiagnostics>(&cfg); export::<RuntimeStatsSnapshot>(&cfg); export::<HistoryFilter>(&cfg);
-        export::<ExportVariant>(&cfg); export::<GlossaryCandidate>(&cfg); export::<VoiceprintInfo>(&cfg); export::<SummaryResult>(&cfg); export::<ProviderUsage>(&cfg); export::<UsageDay>(&cfg);
-        export::<UsageReport>(&cfg); export::<MediaImportTask>(&cfg); export::<MediaProgressPayload>(&cfg); export::<SyncResult>(&cfg); export::<SyncConflict>(&cfg); export::<TranslationMemoryEntry>(&cfg);
-        export::<AudioCaptureTestResult>(&cfg); export::<WebOverlayInfo>(&cfg);
+        export::<SubtitleSegment>(&cfg); export::<SessionSummary>(&cfg); export::<InterimSubtitle>(&cfg); export::<SessionSearchResult>(&cfg); export::<PipelineState>(&cfg); export::<PipelinePhase>(&cfg); export::<LiveSessionOptions>(&cfg);
+        export::<SpeechModelKind>(&cfg); export::<ModelFileSpec>(&cfg); export::<SpeechModelSpec>(&cfg); export::<SpeechModelStatus>(&cfg);
+        export::<SessionPage>(&cfg); export::<DailyUsage>(&cfg); export::<UsageStats>(&cfg);
+        export::<ExportVariant>(&cfg); export::<MediaImportTask>(&cfg); export::<MediaProgressPayload>(&cfg); export::<TranslationMemoryEntry>(&cfg);
+        export::<AudioCaptureTestResult>(&cfg);
         export::<PipelineDroppedPayload>(&cfg); export::<RetranslateProgressPayload>(&cfg); export::<PipelineErrorPayload>(&cfg); export::<AudioLevelPayload>(&cfg);
-        export::<ModelDownloadPayload>(&cfg); export::<UpdateProgressPayload>(&cfg); export::<PresetAutoSwitchedPayload>(&cfg); export::<OverlayPinPayload>(&cfg); export::<NavigatePayload>(&cfg);
+        export::<ModelDownloadPayload>(&cfg); export::<UpdateProgressPayload>(&cfg); export::<OverlayPinPayload>(&cfg); export::<NavigatePayload>(&cfg);
         export::<ReadinessItem>(&cfg); export::<ReadinessIssue>(&cfg); export::<EngineReadiness>(&cfg); export::<DataStats>(&cfg); export::<AppInfo>(&cfg); export::<AsrTestOutput>(&cfg);
         export::<TranslationTestOutput>(&cfg); export::<SecretStatus>(&cfg); export::<ApiKeyField>(&cfg); export::<SettingsResetSection>(&cfg); export::<UpdateInfo>(&cfg);
         export::<AudioDeviceInfo>(&cfg); export::<AudioProcessInfo>(&cfg); export::<ShortcutRegistration>(&cfg); export::<ExportFormat>(&cfg);

@@ -5,23 +5,11 @@ use std::{collections::HashMap, sync::Mutex};
 pub const KEYRING_SERVICE: &str = "com.shio.translator";
 pub const ACCOUNT_ASR_OPENAI: &str = "asr.openai.apiKey";
 pub const ACCOUNT_TRANSLATION_DEEPL: &str = "translation.deepl.apiKey";
-pub const ACCOUNT_TRANSLATION_MICROSOFT: &str = "translation.microsoft.apiKey";
 pub const ACCOUNT_TRANSLATION_LLM: &str = "translation.llm.apiKey";
-pub const ACCOUNT_TRANSLATION_LIBRETRANSLATE: &str = "translation.libretranslate.apiKey";
-pub const ACCOUNT_TRANSLATION_BAIDU: &str = "translation.baidu.secretKey";
-pub const ACCOUNT_TRANSLATION_YOUDAO: &str = "translation.youdao.appSecret";
-pub const ACCOUNT_TRANSLATION_TENCENT: &str = "translation.tencent.secretKey";
-pub const ACCOUNT_TRANSLATION_AZURE: &str = "translation.azure.apiKey";
-pub const ACCOUNT_TRANSLATION_VOLCENGINE: &str = "translation.volcengine.secretKey";
 pub const ACCOUNT_TRANSLATION_CUSTOM: &str = "translation.custom.apiKey";
-pub const ACCOUNT_SYNC_PASSPHRASE: &str = "sync.passphrase";
 pub const ACCOUNT_DB_KEY: &str = "db_key";
 fn non_empty(store: &dyn SecretStore, account: &str) -> AppResult<Option<String>> {
     Ok(store.get(account)?.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()))
-}
-pub fn sync_passphrase(store: &dyn SecretStore) -> AppResult<Option<String>> { non_empty(store, ACCOUNT_SYNC_PASSPHRASE) }
-pub fn set_sync_passphrase(store: &dyn SecretStore, value: Option<&str>) -> AppResult<()> {
-    match value.map(str::trim).filter(|value| !value.is_empty()) { Some(passphrase) => store.set(ACCOUNT_SYNC_PASSPHRASE, passphrase), None => store.delete(ACCOUNT_SYNC_PASSPHRASE) }
 }
 /// 读取历史库加密密钥（64 位十六进制原始密钥）；不存在或为空时返回 `None`。
 pub fn db_key(store: &dyn SecretStore) -> AppResult<Option<String>> { non_empty(store, ACCOUNT_DB_KEY) }
@@ -71,17 +59,10 @@ impl SecretStore for SystemSecretStore {
     fn available(&self) -> bool { matches!(Self::entry("__probe__").map(|entry| entry.get_password()), Ok(Ok(_) | Err(keyring::Error::NoEntry))) }
 }
 type ApiKeyAccessor = fn(&mut Settings) -> &mut String;
-pub const API_KEY_FIELDS: [(&str, ApiKeyAccessor); 11] = [
+pub const API_KEY_FIELDS: [(&str, ApiKeyAccessor); 4] = [
     (ACCOUNT_ASR_OPENAI, |s| &mut s.asr.openai.api_key),
     (ACCOUNT_TRANSLATION_DEEPL, |s| &mut s.translation.deepl.api_key),
-    (ACCOUNT_TRANSLATION_MICROSOFT, |s| &mut s.translation.microsoft.api_key),
     (ACCOUNT_TRANSLATION_LLM, |s| &mut s.translation.llm.api_key),
-    (ACCOUNT_TRANSLATION_LIBRETRANSLATE, |s| &mut s.translation.libretranslate.api_key),
-    (ACCOUNT_TRANSLATION_BAIDU, |s| &mut s.translation.baidu.secret_key),
-    (ACCOUNT_TRANSLATION_YOUDAO, |s| &mut s.translation.youdao.app_secret),
-    (ACCOUNT_TRANSLATION_TENCENT, |s| &mut s.translation.tencent.secret_key),
-    (ACCOUNT_TRANSLATION_AZURE, |s| &mut s.translation.azure.api_key),
-    (ACCOUNT_TRANSLATION_VOLCENGINE, |s| &mut s.translation.volcengine.secret_key),
     (ACCOUNT_TRANSLATION_CUSTOM, |s| &mut s.translation.custom.api_key),
 ];
 pub fn keep_stored_keys(stored: &Settings, draft: &mut Settings) {
@@ -146,18 +127,8 @@ mod tests {
         fn delete(&self, account: &str) -> AppResult<()> { self.calls.lock().unwrap().push(format!("delete:{account}")); self.inner.delete(account) }
     }
     #[test]
-    fn memory_store_sync_passphrase_db_key_and_helpers() {
+    fn memory_store_db_key_and_helpers() {
         let store = MemorySecretStore::new();
-        assert_eq!(sync_passphrase(&store).unwrap(), None);
-        set_sync_passphrase(&store, Some("  pass  ")).unwrap();
-        assert_eq!(sync_passphrase(&store).unwrap().as_deref(), Some("pass"));
-        store.set(ACCOUNT_SYNC_PASSPHRASE, "   ").unwrap();
-        assert_eq!(sync_passphrase(&store).unwrap(), None);
-        set_sync_passphrase(&store, Some("   ")).unwrap();
-        assert!(!store.entries().contains_key(ACCOUNT_SYNC_PASSPHRASE));
-        set_sync_passphrase(&store, Some("again")).unwrap();
-        set_sync_passphrase(&store, None).unwrap();
-        assert_eq!(sync_passphrase(&store).unwrap(), None);
         assert_eq!(db_key(&store).unwrap(), None);
         let key = generate_db_key();
         assert_eq!(key.len(), 64);
@@ -189,14 +160,14 @@ mod tests {
         assert!(!hydration.needs_rewrite);
         let failing = FailingStore { fail_set: true, ..Default::default() };
         let mut settings = Settings::default();
-        settings.translation.baidu.secret_key = "legacy-baidu".into();
+        settings.translation.custom.api_key = "legacy-custom".into();
         let hydration = hydrate(&mut settings, &failing);
-        assert_eq!((settings.translation.baidu.secret_key.as_str(), hydration.needs_rewrite), ("legacy-baidu", false));
+        assert_eq!((settings.translation.custom.api_key.as_str(), hydration.needs_rewrite), ("legacy-custom", false));
         let failing = FailingStore { fail_get: true, ..Default::default() };
         let mut settings = Settings::default();
-        settings.translation.baidu.secret_key = "legacy-baidu".into();
+        settings.translation.custom.api_key = "legacy-custom".into();
         let hydration = hydrate(&mut settings, &failing);
-        assert_eq!((settings.translation.baidu.secret_key.as_str(), hydration.needs_rewrite), ("", false));
+        assert_eq!((settings.translation.custom.api_key.as_str(), hydration.needs_rewrite), ("", false));
         let mut settings = Settings::default();
         let hydration = hydrate(&mut settings, &failing);
         assert!(!hydration.needs_rewrite);

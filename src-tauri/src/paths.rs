@@ -6,7 +6,6 @@ pub fn data_dir() -> PathBuf {
         _ => dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".shio"),
     }
 }
-pub fn settings_path() -> PathBuf { data_dir().join("settings.json") }
 pub fn db_path() -> PathBuf { data_dir().join("shio.db") }
 pub fn models_dir() -> PathBuf { data_dir().join("models") }
 pub fn log_dir() -> PathBuf { data_dir().join("logs") }

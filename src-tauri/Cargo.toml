@@ -40,7 +40,6 @@ rusqlite = { version = "0.44", features = ["bundled-sqlcipher"] }
 aws-lc-sqlcipher = { version = "0.1", features = ["prebuilt-nasm"] }
 async-trait = "0.1"
 thiserror = "2"
-anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 hound = "3.5"
@@ -49,14 +48,9 @@ whisper-rs = "0.16"
 sherpa-onnx = "2.0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 rand = "0.8"
-axum = { version = "0.8", features = ["ws"] }
 aes-gcm = "0.10"
 argon2 = "0.5"
-hex = "0.4"
-md5 = "0.7"
-hmac = "0.12"
 uuid = { version = "1", features = ["v4"] }
-sysinfo = "0.33"
 symphonia = { version = "0.5", features = ["mp3", "wav", "flac", "ogg", "aac", "isomp4"] }
 ts-rs = { version = "12", features = ["serde-compat", "no-serde-warnings"] }
 

@@ -2,7 +2,6 @@
 pub mod enhance; pub mod mix; pub mod pcm; pub mod platform; pub mod segmenter;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::{AudioSettings, AudioSourceKind};
-use crate::runtime_stats::RuntimeStats;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use ts_rs::TS;
@@ -22,11 +21,11 @@ pub trait AudioSource: Send {
     /// 附加原始采样录音器；默认忽略。
     fn set_raw_recorder(&mut self, _recorder: Arc<dyn RawAudioSink>) {}
 }
-/// 按完整音频设置打开采集源（含混音 / 指定应用 / 麦克风静音），供管线与重连使用；音频增强由管线直接使用 `AudioEnhancer`。
-pub fn open_source_for(settings: &AudioSettings, runtime: &Arc<RuntimeStats>) -> AppResult<Box<dyn AudioSource + Send>> {
+/// 按完整音频设置打开采集源（含混音 / 指定应用），供管线与重连使用；音频增强由管线直接使用 `AudioEnhancer`。
+pub fn open_source_for(settings: &AudioSettings) -> AppResult<Box<dyn AudioSource + Send>> {
     match settings.source {
         AudioSourceKind::Loopback | AudioSourceKind::Microphone => open_single_source(settings.source, settings.device_id.as_deref()),
-        AudioSourceKind::Mix => Ok(Box::new(mix::MixedSource::open(settings.device_id.as_deref(), settings.mic_device_id.as_deref(), settings.mic_gain, settings.echo_cancel, runtime.clone())?)),
+        AudioSourceKind::Mix => Ok(Box::new(mix::MixedSource::open(settings.device_id.as_deref(), settings.mic_device_id.as_deref(), settings.mic_gain, settings.echo_cancel)?)),
         AudioSourceKind::Process => platform::open_process_sources(&settings.process_names, &settings.exclude_processes),
     }
 }

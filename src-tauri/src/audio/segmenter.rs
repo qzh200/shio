@@ -36,8 +36,6 @@ impl Segmenter {
         match self.speech.take() { Some(s) if s.speech_ms >= self.config.min_speech_ms => Some(s.buf), _ => None }
     }
     pub fn last_rms(&self) -> f32 { self.last_rms }
-    /// 当前正在累积、尚未结束的语音段（含预卷）；无语音时为 None。
-    pub fn in_progress(&self) -> Option<&[f32]> { self.speech.as_ref().map(|speech| speech.buf.as_slice()) }
     fn end_speech(&mut self, speech: Speech) -> Option<Vec<f32>> {
         let keep = self.pre_roll_samples.min(speech.buf.len()); self.pre_roll.clear(); self.pre_roll.extend_from_slice(&speech.buf[speech.buf.len() - keep..]);
         (speech.speech_ms >= self.config.min_speech_ms).then_some(speech.buf)
@@ -99,18 +97,5 @@ mod tests {
         let mut flush = Segmenter::new(cfg(2000)); assert!(flush.push(&silence(100)).is_empty() && flush.push(&tone(300)).is_empty() && flush.flush().expect("pending speech").len() >= 16 * 300 && flush.flush().is_none());
         let mut long = Segmenter::new(cfg(600)); let mut out = long.push(&silence(100)); out.extend(long.push(&tone(1500))); out.extend(long.push(&silence(300))); assert!(out.len() >= 2 && out.iter().all(|seg| !seg.is_empty() && seg.len() <= 16 * 700));
         let mut chunked = Segmenter::new(cfg(2000)); let mut stream = silence(100); stream.extend(tone(300)); stream.extend(silence(400)); let mut out = Vec::new(); for chunk in stream.chunks(37) { out.extend(chunked.push(chunk)); } assert_eq!(out.len(), 1);
-    }
-    #[test]
-    fn in_progress_tracks_speech_buffer_until_segment_ends() {
-        let mut s = Segmenter::new(cfg(2000));
-        assert!(s.in_progress().is_none());
-        assert!(s.push(&silence(200)).is_empty() && s.in_progress().is_none());
-        assert!(s.push(&tone(300)).is_empty());
-        let active = s.in_progress().expect("speech in progress").to_vec();
-        assert!(active.len() >= 16 * 300 && rms(&active) > 0.05);
-        let done = s.push(&silence(400));
-        assert_eq!(done.len(), 1);
-        assert!(s.in_progress().is_none());
-        assert!(done[0].starts_with(&active));
     }
 }
