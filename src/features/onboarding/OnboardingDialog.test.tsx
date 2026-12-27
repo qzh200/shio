@@ -1,96 +1,200 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { applySettingsPatch, IDLE_PIPELINE_STATE, makeSettings } from "@/test/fixtures";
+import { applySettingsPatch, makeSettings } from "@/test/fixtures";
 import { handleInvoke } from "@/test/tauri";
 import { renderWithProviders } from "@/test/render";
+import type { AudioCaptureTestResult, EngineReadiness, Settings, SpeechModelStatus } from "@/types";
 import { OnboardingDialog } from "./OnboardingDialog";
+
 const invokeMock = vi.hoisted(() => vi.fn());
-// vi.hoisted 在静态 import 之前执行，只能用动态 import 复用测试辅助模块。
-const bus = await vi.hoisted(async () => (await import("@/test/tauri")).createEventMocks());
-vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock, convertFileSrc: (path: string) => `asset://${path}` }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
-vi.mock("@/lib/api/events", () => bus.api);
-const settings = makeSettings({ general: { ...makeSettings().general, onboarded: false } });
-const readyReadiness = { asr: { ready: true, detail: "Whisper 模型已就绪" }, translation: { ready: true, detail: "Google 可用" }, issues: [] };
-const issueReadiness = { asr: { ready: true, detail: "Whisper 模型已就绪" }, translation: { ready: false, detail: "未配置 API Key" }, issues: [{ section: "translation", code: "translation.deepl_key_missing", detail: "未配置 API Key" }] };
-function setupInvoke(overrides: Record<string, unknown> = {}) {
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
+
+const settings = makeSettings();
+const asrReady = { ready: true, code: "asr.model_ready", detail: "模型已就绪" };
+const translationReady = { ready: true, code: "translation.ready", detail: "可直接使用" };
+const readyReadiness: EngineReadiness = { asr: asrReady, translation: translationReady, issues: [] };
+const missingModel = { ready: false, code: "asr.sherpa_missing", detail: "尚未下载 SenseVoice 识别模型，请在设置中下载" };
+const missingTranslation = { ready: false, code: "translation.deepl_key_missing", detail: "请填写 DeepL API Key" };
+const recognized: AudioCaptureTestResult = { text: "This came from my audio source.", detectedLanguage: "en", rms: 0.08, peak: 0.2, threshold: 0.012, voicedMs: 1100, durationMs: 3000 };
+const captureButton = () => screen.getByRole("button", { name: "试音 3 秒" });
+const finishButton = () => screen.getByRole("button", { name: "开始使用" });
+const next = (user: UserEvent) => user.click(screen.getByRole("button", { name: "下一步" }));
+const back = (user: UserEvent) => user.click(screen.getByRole("button", { name: "上一步" }));
+
+async function open(overrides: Record<string, unknown> = {}, initial: Settings = settings) {
+  let saved = initial;
   invokeMock.mockImplementation(handleInvoke({
-    get_settings: settings, pipeline_state: IDLE_PIPELINE_STATE, list_audio_devices: [{ id: "dev-1", name: "扬声器", isDefault: true }], list_audio_processes: [], list_speech_models: [],
-    test_asr: { text: "hello", detectedLanguage: "en" }, test_translation: { text: "你好", detectedSource: "en", provider: "google", tokensIn: null, tokensOut: null },
-    engine_readiness: readyReadiness, patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(settings, args?.patch), ...overrides,
+    get_settings: () => saved,
+    list_audio_devices: [{ id: "dev-1", name: "扬声器", isDefault: true }], list_audio_processes: [], list_speech_models: [],
+    secret_status: { asrOpenai: false, translationDeepl: false, translationLlm: false, translationCustom: false, keyringAvailable: true },
+    engine_readiness: readyReadiness, test_audio_capture: recognized,
+    patch_settings: (args?: Record<string, unknown>) => saved = applySettingsPatch(saved, args?.patch),
+    ...overrides,
   }));
-}
-async function open(overrides?: Record<string, unknown>) {
-  if (overrides) setupInvoke(overrides);
   const user = userEvent.setup();
-  renderWithProviders(<OnboardingDialog settings={settings} />);
-  expect(await screen.findByText("欢迎使用 Shio")).toBeInTheDocument();
+  renderWithProviders(<OnboardingDialog settings={initial} />);
+  expect(await screen.findByRole("heading", { name: "欢迎使用 Shio" })).toBeInTheDocument();
   return user;
 }
-const next = async (user: UserEvent) => { await user.click(screen.getByRole("button", { name: "下一步" })); };
-beforeEach(() => { invokeMock.mockReset(); bus.reset(); setupInvoke(); });
+
+async function tryAudio(user: UserEvent) {
+  await waitFor(() => expect(captureButton()).toBeEnabled());
+  await user.click(captureButton());
+}
+
+beforeEach(() => { invokeMock.mockReset(); });
+
 describe("OnboardingDialog", () => {
-  it("walks through audio, engine and completion steps and completes onboarding", async () => {
+  it("requires a downloaded model before testing and offers an inline SenseVoice download", async () => {
+    let downloaded = false;
+    const model: SpeechModelStatus = { id: "sense-voice", kind: "sherpa_offline", label: "SenseVoice", dir: "C:/models/sense-voice", downloaded: false, sizeBytes: 0, active: false };
+    const user = await open({
+      engine_readiness: () => downloaded ? readyReadiness : { ...readyReadiness, asr: missingModel, issues: [{ ...missingModel, section: "asr" }] },
+      list_speech_models: () => [{ ...model, downloaded, active: downloaded }],
+      download_speech_model: () => { downloaded = true; return model.dir; },
+    });
+    await next(user);
+    await user.click(screen.getByRole("button", { name: "SenseVoice（推荐）" }));
+    expect(await screen.findByText("Sherpa 模型未就绪，请下载模型")).toBeInTheDocument();
+    expect(captureButton()).toBeDisabled();
+    await user.click(await screen.findByRole("button", { name: "下载 SenseVoice" }));
+    await waitFor(() => expect(captureButton()).toBeEnabled());
+  });
+
+  it("keeps finish locked on silence and unlocks it only with recognized text from the selected audio source", async () => {
+    const capture = vi.fn()
+      .mockResolvedValueOnce({ ...recognized, text: "", voicedMs: 0, rms: 0, peak: 0 })
+      .mockResolvedValueOnce({ ...recognized, text: "   " })
+      .mockResolvedValueOnce(recognized);
+    const user = await open({ test_audio_capture: capture });
+    await next(user);
+    await tryAudio(user);
+    expect(await screen.findByText(/没有检测到语音/)).toBeInTheDocument();
+    await next(user);
+    expect(finishButton()).toBeDisabled();
+    await back(user);
+    await tryAudio(user);
+    expect(await screen.findByText(/没有识别出文字/)).toBeInTheDocument();
+    await next(user);
+    expect(finishButton()).toBeDisabled();
+    await back(user);
+    await tryAudio(user);
+    expect(await screen.findByText(recognized.text)).toBeInTheDocument();
+    await next(user);
+    await user.click(finishButton());
+    expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { general: { onboarded: true }, translation: { enabled: false } } });
+  });
+
+  it.each(["麦克风", "SenseVoice（推荐）"])("requires a new audio test after changing to %s", async (option) => {
     const user = await open();
-    expect(screen.getByText("选择音频来源，Shio 会实时捕获声音并生成双语字幕。")).toBeInTheDocument();
-    expect(screen.getByRole("progressbar", { name: "步骤 1 / 3" })).toBeInTheDocument();
-    expect(await screen.findByText("输入设备")).toBeInTheDocument();
     await next(user);
-    expect(await screen.findByText("配置引擎")).toBeInTheDocument();
-    expect(await screen.findByText("一切就绪，可以开始翻译了。")).toBeInTheDocument();
-    expect(screen.getByText("Whisper 模型已就绪")).toBeInTheDocument();
+    await tryAudio(user);
+    expect(await screen.findByText(recognized.text)).toBeInTheDocument();
+    if (option === "麦克风") await back(user);
+    await user.click(screen.getByRole("button", { name: option }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "下一步" })).toBeEnabled());
+    if (option === "麦克风") await next(user);
+    expect(screen.queryByText(recognized.text)).not.toBeInTheDocument();
     await next(user);
-    expect(await screen.findByText("完成设置")).toBeInTheDocument();
-    expect(screen.getByText("随时按 ? 查看快捷键")).toBeInTheDocument();
-    expect(screen.queryByText("开始/停止翻译")).not.toBeInTheDocument(); expect(screen.queryByText("Ctrl")).not.toBeInTheDocument();
-    const finish = screen.getByRole("button", { name: "开始使用" });
-    await waitFor(() => expect(finish).toBeEnabled()); await user.click(finish);
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { general: { onboarded: true } } }));
+    expect(finishButton()).toBeDisabled();
   });
-  it("skips onboarding and persists onboarded true", async () => { const user = await open(); await user.click(screen.getByRole("button", { name: "跳过引导" })); await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { general: { onboarded: true } } })); });
-  it("switches audio source through patch_settings", async () => {
-    const user = await open(); await user.click(screen.getByRole("button", { name: "麦克风" }));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { source: "microphone" } } })); expect(await screen.findByText("输入设备")).toBeInTheDocument();
+
+  it("can finish without translation when the configured provider has no API key", async () => {
+    const initial = makeSettings({ translation: { ...settings.translation, provider: "deepl" } });
+    const user = await open({ engine_readiness: { ...readyReadiness, translation: missingTranslation, issues: [{ ...missingTranslation, section: "translation" }] } }, initial);
+    await next(user);
+    await user.click(screen.getByRole("button", { name: "双语" }));
+    expect(await screen.findByText("DeepL API Key 未配置")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "测试翻译" })).toBeDisabled();
+    await tryAudio(user);
+    expect(await screen.findByText(recognized.text)).toBeInTheDocument();
+    await next(user);
+    expect(finishButton()).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "继续仅原文" }));
+    await waitFor(() => expect(finishButton()).toBeEnabled());
+    await user.click(finishButton());
+    expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { general: { onboarded: true }, translation: { enabled: false } } });
+    expect(invokeMock.mock.calls.some(([command]) => command === "test_translation")).toBe(false);
   });
-  it("lists readiness issues inline without a settings shortcut", async () => {
-    const user = await open({ engine_readiness: issueReadiness }); await next(user);
-    expect(await screen.findByText("DeepL API Key 未配置")).toBeInTheDocument(); expect(screen.getByText("未配置 API Key")).toBeInTheDocument(); expect(screen.queryByRole("button", { name: /前往设置/ })).not.toBeInTheDocument();
+
+  it("discloses cloud audio and optional translation separately and limits the translation test to the selected provider", async () => {
+    const initial = makeSettings({
+      asr: { ...settings.asr, provider: "openai" },
+      translation: { ...settings.translation, fallbackProviders: ["llm"] },
+    });
+    const user = await open({ test_translation: { text: "你好", detectedSource: "en", provider: "google", tokensIn: null, tokensOut: null } }, initial);
+    await next(user);
+    expect(captureButton()).toHaveAccessibleDescription(/采集的音频.*OpenAI/);
+    await user.click(screen.getByRole("button", { name: "双语" }));
+    const translate = screen.getByRole("button", { name: "测试翻译" });
+    expect(translate).toHaveAccessibleDescription(/Google 翻译.*示例文本.*不发送试音/);
+    await waitFor(() => expect(translate).toBeEnabled());
+    await user.click(translate);
+    expect(await screen.findByText("翻译成功：你好")).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith("test_translation", expect.objectContaining({
+      text: "Hello, how are you?", settings: expect.objectContaining({ translation: expect.objectContaining({ provider: "google", fallbackProviders: [], cacheEnabled: false }) }),
+    }));
+    expect(invokeMock.mock.calls.some(([command]) => command === "test_audio_capture")).toBe(false);
+    await tryAudio(user);
+    expect(await screen.findByText(recognized.text)).toBeInTheDocument();
+    await next(user);
+    await user.click(finishButton());
+    expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { general: { onboarded: true }, translation: { enabled: true } } });
   });
-  it("shows inline model management and patches the selected whisper model path", async () => {
-    const user = await open({ list_speech_models: [{ id: "small", kind: "whisper", label: "Whisper Small", dir: "C:/models/small", downloaded: true, sizeBytes: 1024, active: false }] });
-    await next(user); expect(await screen.findByText("Whisper Small")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "设为当前 Whisper Small" }));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { asr: { local: { modelPath: "C:/models/small/ggml-small.bin" } } } }));
+
+  it("can choose bilingual from disabled global translation without making the optional request", async () => {
+    const initial = makeSettings({ translation: { ...settings.translation, enabled: false } });
+    const user = await open({
+      engine_readiness: (args?: Record<string, unknown>) => {
+        const enabled = (args?.settings as Settings | undefined)?.translation.enabled === true;
+        return { ...readyReadiness, translation: enabled ? translationReady : { ready: true, code: "translation.disabled", detail: "翻译已关闭（仅识别）" } };
+      },
+    }, initial);
+    await next(user);
+    await user.click(screen.getByRole("button", { name: "双语" }));
+    await tryAudio(user);
+    expect(await screen.findByText(recognized.text)).toBeInTheDocument();
+    await next(user);
+    await user.click(finishButton());
+    expect(invokeMock).toHaveBeenCalledWith("engine_readiness", expect.objectContaining({ settings: expect.objectContaining({ translation: expect.objectContaining({ enabled: true }) }) }));
+    expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { general: { onboarded: true }, translation: { enabled: true } } });
+    expect(invokeMock.mock.calls.some(([command]) => command === "test_translation")).toBe(false);
   });
-  it("runs inline recognition and translation tests and hides recheck until needed", async () => {
-    const user = await open(); await next(user);
-    expect(await screen.findByText("一切就绪，可以开始翻译了。")).toBeInTheDocument(); expect(screen.queryByRole("button", { name: "重新检测" })).not.toBeInTheDocument();
-    await user.click(await screen.findByRole("button", { name: "测试识别" })); await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("test_asr"));
-    await user.click(screen.getByRole("button", { name: "测试翻译" })); await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("test_translation", { text: "Hello, how are you?" }));
+
+  it("shows capture errors inline and allows retry without treating an error as proof", async () => {
+    const user = await open({ test_audio_capture: vi.fn().mockRejectedValueOnce(new Error("device disconnected")).mockResolvedValueOnce(recognized) });
+    await next(user);
+    await tryAudio(user);
+    expect(await screen.findByRole("alert")).toHaveTextContent("试音失败：device disconnected");
+    await next(user);
+    expect(finishButton()).toBeDisabled();
+    await back(user);
+    await tryAudio(user);
+    expect(await screen.findByText(recognized.text)).toBeInTheDocument();
+    await next(user);
+    expect(finishButton()).toBeEnabled();
   });
-  it("disables finishing when readiness issues remain", async () => {
-    const user = await open({ engine_readiness: issueReadiness }); await next(user);
-    expect(await screen.findByText("DeepL API Key 未配置")).toBeInTheDocument(); await next(user);
-    expect(await screen.findByTestId("onboarding-blocking-hint")).toHaveTextContent("仍有未解决的配置问题，请返回上一步修复，或点击「跳过引导」。");
-    expect(screen.getByRole("button", { name: "开始使用" })).toBeDisabled(); expect(screen.getByRole("button", { name: "跳过引导" })).toBeEnabled();
+
+  it("keeps capture locked after a readiness error and recovers after rechecking", async () => {
+    const engine = vi.fn().mockRejectedValueOnce(new Error("check unavailable")).mockResolvedValueOnce(readyReadiness);
+    const user = await open({ engine_readiness: engine });
+    await next(user);
+    expect(await screen.findByRole("alert")).toHaveTextContent("检测引擎失败：check unavailable");
+    expect(captureButton()).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "重新检测" }));
+    await waitFor(() => expect(captureButton()).toBeEnabled());
   });
-  it("blocks finishing while readiness is still loading", async () => {
-    let resolveReadiness!: (value: unknown) => void;
-    const user = await open({ engine_readiness: () => new Promise<unknown>((resolve) => { resolveReadiness = resolve; }) }); await next(user); await next(user);
-    expect(await screen.findByText("正在检查配置…")).toBeInTheDocument(); expect(screen.getByRole("button", { name: "开始使用" })).toBeDisabled();
-    resolveReadiness(readyReadiness); await waitFor(() => expect(screen.getByRole("button", { name: "开始使用" })).toBeEnabled());
+
+  it("lets users explicitly skip without changing translation mode", async () => {
+    const user = await open();
+    await user.click(screen.getByRole("button", { name: "跳过引导" }));
+    expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { general: { onboarded: true } } });
   });
-  it("blocks finishing on readiness error and recovers after retry", async () => {
-    const readiness = vi.fn().mockRejectedValueOnce(new Error("boom")).mockResolvedValue(readyReadiness);
-    const user = await open({ engine_readiness: readiness }); await next(user);
-    expect(await screen.findByText("检测引擎失败：boom")).toBeInTheDocument(); expect(screen.getByRole("button", { name: "重新检测" })).toBeInTheDocument();
-    await next(user); expect(await screen.findByText("配置检查失败，无法完成引导")).toBeInTheDocument(); expect(screen.getByRole("button", { name: "开始使用" })).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "重新检测" })); await waitFor(() => expect(screen.getByRole("button", { name: "开始使用" })).toBeEnabled());
-    expect(screen.queryByText("配置检查失败，无法完成引导")).not.toBeInTheDocument();
-  });
-  it("shows the Windows-only audio note on non-Windows platforms", async () => {
+
+  it("shows the platform note on non-Windows systems", async () => {
     const userAgentSpy = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
-    try { renderWithProviders(<OnboardingDialog settings={settings} />); expect(await screen.findByText("当前版本音频采集仅完整支持 Windows；Linux 为尽力实现，macOS 暂不支持。")).toBeInTheDocument(); } finally { userAgentSpy.mockRestore(); }
+    try { await open(); expect(screen.getByRole("note")).toHaveTextContent(/音频采集仅完整支持 Windows/); }
+    finally { userAgentSpy.mockRestore(); }
   });
 });
