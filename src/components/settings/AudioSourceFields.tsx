@@ -41,10 +41,12 @@ export function AudioDeviceSelect({ id, label, kind, value, disabled = false, on
 }
 export interface AudioProcessMultiSelectProps {
   id: string; label: string; value: string[]; exclude: string[]; disabled?: boolean;
+  /** 紧凑模式：隐藏标题与排除列表，用单行芯片组嵌入工具栏。 */
+  compact?: boolean;
   onChange: (processNames: string[]) => void; onExcludeChange: (processNames: string[]) => void;
 }
 /** 应用进程多选：勾选多个目标应用并支持排除列表；同名多实例由后端按名称匹配全部进程。 */
-export function AudioProcessMultiSelect({ id, label, value, exclude, disabled = false, onChange, onExcludeChange }: AudioProcessMultiSelectProps) {
+export function AudioProcessMultiSelect({ id, label, value, exclude, disabled = false, compact = false, onChange, onExcludeChange }: AudioProcessMultiSelectProps) {
   const { t } = useI18n();
   const processesQuery = useQuery({ queryKey: ["audio-processes"], queryFn: listAudioProcesses });
   const byName = new Map<string, { name: string; pid: number; active: boolean }>();
@@ -58,6 +60,19 @@ export function AudioProcessMultiSelect({ id, label, value, exclude, disabled = 
   const candidates = processes.filter((process) => !value.includes(process.name) && !exclude.includes(process.name));
   const toggle = (name: string) => onChange(value.includes(name) ? value.filter((item) => item !== name) : [...value, name]);
   const removeExclude = (name: string) => onExcludeChange(exclude.filter((item) => item !== name));
+  if (compact) return (
+    <div className="flex min-w-0 items-center gap-2">
+      <div id={id} role="group" aria-label={label} className="flex max-h-20 min-w-[200px] max-w-[420px] flex-1 flex-wrap items-center gap-1.5 overflow-y-auto rounded-lg border border-line bg-[var(--surface-2)] px-2 py-1.5">
+        {value.map((name) => <span key={name} className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-accent-soft px-1.5 py-0.5 text-[11.5px] text-primary-text">{name}<button type="button" disabled={disabled} aria-label={t("移除 {name}", { name })} className="rounded p-0.5 text-ink-faint hover:text-ink disabled:opacity-50" onClick={() => toggle(name)}><X className="h-3 w-3" aria-hidden="true" /></button></span>)}
+        {missingSelected.map((name) => <button key={name} type="button" disabled={disabled} aria-pressed className="rounded-md border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11.5px] text-warning-text" title={t("原应用不可用，点击移除")} onClick={() => toggle(name)}>{name} · {t("不可用")}</button>)}
+        {candidates.map((process) => <button key={process.name} type="button" disabled={disabled} aria-pressed={false} className="rounded-md border border-line-strong bg-[var(--surface-1)] px-2 py-0.5 text-[11.5px] text-ink-muted transition-colors hover:border-primary/40 hover:text-ink disabled:opacity-50" onClick={() => toggle(process.name)}>{process.name}{process.active ? t("（正在播放）") : ""}</button>)}
+        {processesQuery.isLoading ? <span className="flex items-center gap-1.5 text-[11.5px] text-ink-faint"><LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />{t("正在读取应用列表…")}</span>
+          : processesQuery.isError ? <span className="flex flex-wrap items-center gap-2 text-[11.5px] text-destructive-text">{t("读取应用列表失败：{error}", { error: toErrorMessage(processesQuery.error) })}<Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => void processesQuery.refetch()}><RefreshCw aria-hidden="true" />{t("重试")}</Button></span>
+            : candidates.length === 0 && missingSelected.length === 0 ? <span className="text-[11.5px] text-ink-faint">{processes.length === 0 ? t("未检测到正在播放声音的应用。") : t("已选择全部应用")}</span> : null}
+      </div>
+      <Button type="button" variant="outline" size="icon-sm" aria-label={t("刷新应用列表")} title={t("刷新应用列表")} disabled={disabled} onClick={() => void processesQuery.refetch()} aria-busy={processesQuery.isFetching}><RefreshCw className={processesQuery.isFetching ? "animate-spin" : undefined} aria-hidden="true" /></Button>
+    </div>
+  );
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">

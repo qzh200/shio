@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { IDLE_PIPELINE_STATE, makeSettings } from "@/test/fixtures";
@@ -16,8 +16,8 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 vi.mock("@/lib/api/events", () => bus.api);
 
 const READY: EngineReadiness = {
-  asr: { ready: true, detail: "Whisper 模型已就绪" },
-  translation: { ready: true, detail: "Google 可用" },
+  asr: { ready: true, code: "asr.model_ready", detail: "Whisper 模型已就绪" },
+  translation: { ready: true, code: "translation.ready", detail: "Google 可用" },
   issues: [],
 };
 
@@ -85,6 +85,7 @@ describe("LivePage", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_session", { resume: false }));
     expect(await screen.findByRole("button", { name: "停止翻译" })).toBeInTheDocument();
     expect(screen.getByText("监听中")).toBeInTheDocument();
+    expect(await screen.findByText("首段识别通常需要几秒；长句可等待分段完成，或改用 Sherpa 流式识别降低延迟。")).toBeInTheDocument();
   });
 
   it("renders subtitle events and interim placeholders", async () => {
@@ -128,13 +129,17 @@ describe("LivePage", () => {
       engine_readiness: {
         asr: { ready: false, detail: "未找到 Whisper 模型" },
         translation: { ready: true, detail: "Google 可用" },
-        issues: ["语音识别模型未就绪"],
+        issues: [
+          { section: "asr", code: "asr.model_missing", detail: "未找到 Whisper 模型" },
+          { section: "asr", code: "asr.custom_detail", detail: "附加详情" },
+        ],
       },
     });
     renderWithProviders(<LivePage onOpenSettings={onOpenSettings} />, { pipeline: true });
 
     expect(await screen.findByText("开始前请先修复以下配置")).toBeInTheDocument();
-    expect(screen.getByText("语音识别模型未就绪")).toBeInTheDocument();
+    expect(screen.getByText("语音识别模型未就绪，请下载或选择模型")).toBeInTheDocument();
+    expect(screen.getByText("附加详情")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "去检查设置" }));
     expect(onOpenSettings).toHaveBeenCalledWith("asr");
   });
@@ -215,6 +220,11 @@ describe("LivePage", () => {
     setupInvoke({ import_media_file: { taskId: "task-1", sessionId: 5, fileName: "talk.mp3" }, cancel_media_import: true });
     renderWithProviders(<LivePage />, { pipeline: true });
     await screen.findByText("等待音频");
+    expect(screen.queryByTestId("import-media-button")).not.toBeInTheDocument();
+    const moreButton = screen.getByTestId("more-actions-button");
+    expect(moreButton).toHaveAttribute("aria-expanded", "false");
+    await user.click(moreButton);
+    expect(moreButton).toHaveAttribute("aria-expanded", "true");
     const importButton = screen.getByTestId("import-media-button");
     await waitFor(() => expect(importButton).toBeEnabled());
     await user.click(importButton);
@@ -237,8 +247,70 @@ describe("LivePage", () => {
       bus.emit("pipeline-state", RUNNING_STATE);
       bus.emit("subtitle", SEGMENT);
     });
+    expect(screen.queryByTestId("bookmark-button")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("more-actions-button"));
     const bookmarkButton = await screen.findByTestId("bookmark-button");
     await user.click(bookmarkButton);
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("add_bookmark", { sessionId: 1, tsMs: SEGMENT.tsMs, label: "hello" }));
+  });
+
+  it("patches only the audio source when switching and keeps saved device selections", async () => {
+    const user = userEvent.setup();
+    const base = makeSettings();
+    setupInvoke({
+      get_settings: makeSettings({ audio: { ...base.audio, source: "loopback", deviceId: "dev-1", micDeviceId: "mic-1", processNames: ["chrome.exe"] } }),
+    });
+    renderWithProviders(<LivePage />, { pipeline: true });
+    await screen.findByText("等待音频");
+
+    await user.click(screen.getByRole("button", { name: "麦克风" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { source: "microphone" } } }));
+  });
+
+  it("supports selecting multiple target apps for process audio", async () => {
+    const user = userEvent.setup();
+    const base = makeSettings();
+    setupInvoke({
+      get_settings: makeSettings({ audio: { ...base.audio, source: "process", processNames: ["app-a"], excludeProcesses: [] } }),
+      list_audio_processes: [
+        { pid: 1, name: "app-a", active: true },
+        { pid: 2, name: "app-b", active: true },
+      ],
+    });
+    renderWithProviders(<LivePage />, { pipeline: true });
+    await screen.findByText("等待音频");
+
+    const appB = await screen.findByRole("button", { name: "app-b（正在播放）" });
+    await user.click(appB);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { processNames: ["app-a", "app-b"] } } }));
+  });
+
+  it("searches subtitles with Ctrl+F, navigates matches and clears on Escape", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LivePage />, { pipeline: true });
+    await screen.findByText("等待音频");
+    await act(async () => {
+      bus.emit("subtitle", SEGMENT);
+      bus.emit("subtitle", { ...SEGMENT, id: 2, tsMs: SEGMENT.tsMs + 1000, original: "world", translated: "世界" });
+    });
+    expect(await screen.findByText("你好")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    const input = await screen.findByRole("textbox", { name: "搜索关键字" });
+    expect(input).toHaveFocus();
+    await user.type(input, "o");
+    expect(screen.getByTestId("subtitle-search-count")).toHaveTextContent("1/2");
+    expect(document.querySelector("mark")).not.toBeNull();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("subtitle-search-count")).toHaveTextContent("2/2");
+    await user.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(screen.getByTestId("subtitle-search-count")).toHaveTextContent("1/2");
+
+    await user.clear(input);
+    await user.type(input, "zzz");
+    expect(screen.getByTestId("subtitle-search-count")).toHaveTextContent("无匹配");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("subtitle-search")).not.toBeInTheDocument();
   });
 });

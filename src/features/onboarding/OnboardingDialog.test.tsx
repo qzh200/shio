@@ -23,6 +23,9 @@ function setupInvoke(overrides: Record<string, unknown> = {}) {
       pipeline_state: IDLE_PIPELINE_STATE,
       list_audio_devices: [{ id: "dev-1", name: "扬声器", isDefault: true }],
       list_audio_processes: [],
+      list_speech_models: [],
+      test_asr: { text: "hello", detectedLanguage: "en" },
+      test_translation: { text: "你好", detectedSource: "en", provider: "google", tokensIn: null, tokensOut: null },
       engine_readiness: {
         asr: { ready: true, detail: "Whisper 模型已就绪" },
         translation: { ready: true, detail: "Google 可用" },
@@ -80,7 +83,7 @@ describe("OnboardingDialog", () => {
 
     await user.click(screen.getByRole("button", { name: "麦克风" }));
     await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { source: "microphone", deviceId: null } } }),
+      expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { source: "microphone" } } }),
     );
     expect(await screen.findByText("输入设备")).toBeInTheDocument();
   });
@@ -92,17 +95,75 @@ describe("OnboardingDialog", () => {
       engine_readiness: {
         asr: { ready: true, detail: "Whisper 模型已就绪" },
         translation: { ready: false, detail: "未配置 API Key" },
-        issues: ["翻译服务未就绪"],
+        issues: [{ section: "translation", code: "translation.deepl_key_missing", detail: "未配置 API Key" }],
       },
     });
     renderWithProviders(<OnboardingDialog settings={settings} onNavigate={onNavigate} />);
     await screen.findByText("欢迎使用 Shio");
     await user.click(screen.getByRole("button", { name: "下一步" }));
 
-    expect(await screen.findByText("翻译服务未就绪")).toBeInTheDocument();
+    expect(await screen.findByText("DeepL API Key 未配置")).toBeInTheDocument();
     expect(screen.getByText("未配置 API Key")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "前往设置：翻译服务" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { general: { onboarded: true } } }));
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith("settings", "translation"));
+  });
+
+  it("shows inline model management and patches the selected whisper model path", async () => {
+    const user = userEvent.setup();
+    setupInvoke({
+      list_speech_models: [
+        { id: "small", kind: "whisper", label: "Whisper Small", dir: "C:/models/small", downloaded: true, sizeBytes: 1024, active: false },
+      ],
+    });
+    renderWithProviders(<OnboardingDialog settings={settings} onNavigate={vi.fn()} />);
+    await screen.findByText("欢迎使用 Shio");
+    await user.click(screen.getByRole("button", { name: "下一步" }));
+
+    expect(await screen.findByText("Whisper Small")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "设为当前 Whisper Small" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { asr: { local: { modelPath: "C:/models/small/ggml-small.bin" } } } }));
+  });
+
+  it("runs inline recognition and translation tests", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<OnboardingDialog settings={settings} onNavigate={vi.fn()} />);
+    await screen.findByText("欢迎使用 Shio");
+    await user.click(screen.getByRole("button", { name: "下一步" }));
+
+    await user.click(await screen.findByRole("button", { name: "测试识别" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("test_asr"));
+    await user.click(screen.getByRole("button", { name: "测试翻译" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("test_translation", { text: "Hello, how are you?" }));
+  });
+
+  it("disables finishing when readiness issues remain", async () => {
+    const user = userEvent.setup();
+    setupInvoke({
+      engine_readiness: {
+        asr: { ready: true, detail: "Whisper 模型已就绪" },
+        translation: { ready: false, detail: "未配置 API Key" },
+        issues: [{ section: "translation", code: "translation.deepl_key_missing", detail: "未配置 API Key" }],
+      },
+    });
+    renderWithProviders(<OnboardingDialog settings={settings} onNavigate={vi.fn()} />);
+    await screen.findByText("欢迎使用 Shio");
+    await user.click(screen.getByRole("button", { name: "下一步" }));
+    expect(await screen.findByText("DeepL API Key 未配置")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "下一步" }));
+
+    expect(await screen.findByTestId("onboarding-blocking-hint")).toHaveTextContent("仍有未解决的配置问题，请返回上一步修复，或点击「跳过引导」。");
+    expect(screen.getByRole("button", { name: "开始使用" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "跳过引导" })).toBeEnabled();
+  });
+
+  it("shows the Windows-only audio note on non-Windows platforms", async () => {
+    const userAgentSpy = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+    try {
+      renderWithProviders(<OnboardingDialog settings={settings} onNavigate={vi.fn()} />);
+      expect(await screen.findByText("当前版本音频采集仅完整支持 Windows；Linux 为尽力实现，macOS 暂不支持。")).toBeInTheDocument();
+    } finally {
+      userAgentSpy.mockRestore();
+    }
   });
 });

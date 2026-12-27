@@ -1,29 +1,31 @@
-import { useEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type UIEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Activity, ArrowDown, AudioLines, Bookmark, Captions, FileAudio, History, Info, LoaderCircle, Lock, Mic, MicOff, Pause, Play, RefreshCw, Square, TriangleAlert, X } from "lucide-react";
+import { Activity, ArrowDown, AudioLines, Bookmark, Captions, ChevronLeft, ChevronRight, FileAudio, History, Info, LoaderCircle, Lock, Mic, MicOff, MoreHorizontal, Pause, Play, Search, Square, TriangleAlert, X } from "lucide-react";
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { engineReadiness } from "@/lib/api/providers";
-import { applyScenePreset, cancelMediaImport, importMediaFile, listAudioDevices, listAudioProcesses, providerStatus, toggleMicMute } from "@/lib/api/session";
+import { applyScenePreset, cancelMediaImport, importMediaFile, listAudioDevices, providerStatus, toggleMicMute } from "@/lib/api/session";
 import { runtimeStats } from "@/lib/api/app";
 import { onMediaProgress, type UnlistenFn } from "@/lib/api/events";
-import { addBookmark } from "@/lib/api/history";
+import { addBookmark, deleteSession, exportSession } from "@/lib/api/history";
 import { getSettings } from "@/lib/api/settings";
 import { copyToClipboard, formatSegmentForCopy } from "@/lib/clipboard";
 import { formatClock, formatElapsed } from "@/lib/format";
 import { AUDIO_SOURCE_OPTIONS, PHASE_ICONS } from "@/lib/icons";
 import { useI18n } from "@/lib/i18n";
+import { localizeReadiness } from "@/lib/i18n-parts/live-extras";
 import type { SettingsSectionId } from "@/lib/navigation";
 import { ACTIVE_PHASES, PHASE_META } from "@/lib/pipeline-status";
 import { ASR_LABELS, TRANSLATION_LABELS } from "@/lib/providers";
 import { cn } from "@/lib/utils";
 import { SETTINGS_QUERY_KEY, usePatchSettings } from "@/features/settings/useSettings";
-import type { AudioDeviceInfo, AudioProcessInfo, AudioSettings, AudioSourceKind, EngineReadiness, InterimSubtitle, MediaImportTask, MediaProgressPayload, PipelineState, ProviderStatus, RuntimeStatsSnapshot, Settings, SubtitleSegment } from "@/types";
+import type { AudioDeviceInfo, AudioSettings, AudioSourceKind, EngineReadiness, InterimSubtitle, MediaImportTask, MediaProgressPayload, PipelineState, ProviderStatus, RuntimeStatsSnapshot, Settings, SubtitleSegment } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { AudioProcessMultiSelect } from "@/components/settings/AudioSourceFields";
 import { TranscriptItem } from "@/components/transcript/TranscriptItem";
 import { MAX_SUBTITLES, usePipeline } from "./usePipeline";
 import { activePresetId } from "./presets";
@@ -38,9 +40,10 @@ function readinessSettingsSection(readiness: EngineReadiness | undefined): Setti
   if (!readiness) return undefined;
   if (!readiness.asr.ready) return "asr";
   if (!readiness.translation.ready) return "translation";
-  const issueText = readiness.issues.join("\n");
-  if (issueText.includes("翻译")) return "translation";
-  return /语音识别|识别|Whisper|模型|麦克风|音频/.test(issueText) ? "asr" : undefined;
+  for (const issue of readiness.issues) {
+    if (issue.section === "asr" || issue.section === "translation") return issue.section;
+  }
+  return undefined;
 }
 /** 会话统计三宫格：大号等宽数字，单位弱化。 */
 function SessionStats({ segmentCount, averageLatency, elapsedSec, averageAsrMs = null, averageTranslateMs = null, className }: { segmentCount: number; averageLatency: number | null; elapsedSec: number; averageAsrMs?: number | null; averageTranslateMs?: number | null; className?: string }) {
@@ -98,25 +101,13 @@ function DeviceSelect({ label, value, devices, loading, disabled, emptyPlacehold
 }
 interface SourceControlProps {
   audio?: AudioSettings; loopbackDevices: AudioDeviceInfo[]; loopbackLoading: boolean; micDevices: AudioDeviceInfo[]; micLoading: boolean;
-  processes: AudioProcessInfo[]; processesLoading: boolean; processesFetching: boolean;
   disabled: boolean; disabledHint?: string; settingsError?: boolean;
   onSourceChange: (source: AudioSourceKind) => void; onDeviceChange: (deviceId: string) => void; onMicDeviceChange: (deviceId: string) => void;
-  onProcessChange: (processName: string) => void; onRefreshProcesses: () => void; className?: string;
+  onProcessChange: (processNames: string[]) => void; onExcludeProcessChange: (processNames: string[]) => void; className?: string;
 }
 /** 音频来源分段开关 + 对应设备/应用选择 + 运行中提示。 */
-function SourceControl({ audio, loopbackDevices, loopbackLoading, micDevices, micLoading, processes, processesLoading, processesFetching, disabled, disabledHint, settingsError = false, onSourceChange, onDeviceChange, onMicDeviceChange, onProcessChange, onRefreshProcesses, className }: SourceControlProps) {
+function SourceControl({ audio, loopbackDevices, loopbackLoading, micDevices, micLoading, disabled, disabledHint, settingsError = false, onSourceChange, onDeviceChange, onMicDeviceChange, onProcessChange, onExcludeProcessChange, className }: SourceControlProps) {
   const { t } = useI18n();
-  const processOptions: AudioProcessInfo[] = [];
-  for (const process of processes) {
-    const index = processOptions.findIndex((item) => item.name === process.name);
-    if (index < 0) processOptions.push(process);
-    else if (process.active && !processOptions[index].active) processOptions[index] = process;
-  }
-  const currentProcessName = audio?.processNames[0] ?? null;
-  const extraProcessCount = audio ? Math.max(0, audio.processNames.length - 1) : 0;
-  const selectedProcess = currentProcessName ? (processOptions.find((process) => process.name === currentProcessName) ?? null) : null;
-  const missingProcess = Boolean(currentProcessName) && selectedProcess === null && !processesLoading && processOptions.length > 0;
-  const processPlaceholder = processesLoading ? t("正在加载应用…") : processOptions.length === 0 ? t("未检测到正在播放音频的应用") : missingProcess ? t("原应用不可用，请重新选择") : t("选择应用");
   return (
     <div className={cn("flex min-w-0 flex-wrap items-center gap-2", className)}>
       <div role="group" aria-label={t("音频来源")} className="segmented shrink-0">{AUDIO_SOURCE_OPTIONS.map(({ value, label, icon: Icon }) => <button key={value} type="button" aria-pressed={audio?.source === value} disabled={disabled || !audio} onClick={() => onSourceChange(value)} className="segmented-item"><Icon className="h-3.5 w-3.5" aria-hidden="true" />{t(label)}</button>)}</div>
@@ -131,15 +122,7 @@ function SourceControl({ audio, loopbackDevices, loopbackLoading, micDevices, mi
           <DeviceSelect label={t("麦克风设备")} value={audio.micDeviceId} devices={micDevices} loading={micLoading} disabled={disabled} emptyPlaceholder={t("未检测到可用设备")} onValueChange={onMicDeviceChange} />
         </>
       ) : audio.source === "process" ? (
-        <>
-          <Select value={selectedProcess?.name ?? ""} disabled={disabled || processesLoading || processOptions.length === 0} onValueChange={(next) => { if (next && next !== currentProcessName) onProcessChange(next); }}>
-            <SelectTrigger aria-label={t("应用")} className="min-w-[200px] max-w-[320px] flex-1"><SelectValue placeholder={processPlaceholder}>{selectedProcess ? `${selectedProcess.name} (PID ${selectedProcess.pid})` : undefined}</SelectValue></SelectTrigger>
-            <SelectContent>{processOptions.map((process) => <SelectItem key={`${process.name}-${process.pid}`} value={process.name}>{process.name} <span className="font-mono text-[11px] text-ink-faint">PID {process.pid}</span></SelectItem>)}</SelectContent>
-          </Select>
-          <Button type="button" variant="outline" size="icon-sm" aria-label={t("刷新应用列表")} title={t("刷新应用列表")} disabled={disabled} onClick={onRefreshProcesses}><RefreshCw className={cn("h-3.5 w-3.5", processesFetching && "animate-spin")} aria-hidden="true" /></Button>
-          {extraProcessCount > 0 ? <span data-testid="extra-process-badge" title={audio.processNames.slice(1).join("、")} className="rounded-md border border-line-strong bg-[var(--surface-2)] px-1.5 py-0.5 text-[11px] text-ink-muted">{t("另有 {count} 个应用", { count: extraProcessCount })}</span> : null}
-          {!processesLoading && processOptions.length === 0 ? <span className="text-[11px] text-ink-faint">{t("未检测到正在播放音频的应用")}</span> : null}
-        </>
+        <AudioProcessMultiSelect id="live-audio-process" label={t("目标应用")} value={audio.processNames} exclude={audio.excludeProcesses} disabled={disabled} compact onChange={onProcessChange} onExcludeChange={onExcludeProcessChange} />
       ) : (
         <DeviceSelect label={t("输入设备")} value={audio.deviceId} devices={audio.source === "microphone" ? micDevices : loopbackDevices} loading={audio.source === "microphone" ? micLoading : loopbackLoading} disabled={disabled} emptyPlaceholder={t("未检测到可用设备")} onValueChange={onDeviceChange} />
       )}
@@ -167,14 +150,19 @@ function EmptyFeed({ running }: { running: boolean }) {
     <div className="relative flex h-full min-h-[220px] flex-col items-center justify-center gap-4 px-6 text-center">
       <div aria-hidden="true" className="grid-noise pointer-events-none absolute inset-0 opacity-50" />
       <div className="relative flex h-16 w-16 items-center justify-center rounded-2xl border border-line-strong bg-[var(--surface-2)] shadow-panel">{running ? <span aria-hidden="true" className="absolute inset-0 rounded-2xl border border-primary/40 motion-safe:animate-tide-ring" /> : null}<AudioLines className={cn("h-6 w-6", running ? "text-primary" : "text-ink-faint")} aria-hidden="true" /></div>
-      <div className="relative"><p className="text-sm font-semibold text-ink">{t("等待音频")}</p><p className="mx-auto mt-1.5 max-w-[360px] text-balance text-xs leading-relaxed text-ink-muted">{running ? t("正在聆听，检测到语音后会自动生成双语字幕。") : t("选择音频来源并点击「开始翻译」，识别与译文会实时出现在这里。")}</p></div>
+      <div className="relative"><p className="text-sm font-semibold text-ink">{t("等待音频")}</p><p className="mx-auto mt-1.5 max-w-[360px] text-balance text-xs leading-relaxed text-ink-muted">{running ? t("正在聆听，检测到语音后会自动生成双语字幕。") : t("选择音频来源并点击「开始翻译」，识别与译文会实时出现在这里。")}</p>{running ? <p className="mx-auto mt-2 max-w-[400px] text-balance text-[11.5px] leading-relaxed text-ink-faint">{t("首段识别通常需要几秒；长句可等待分段完成，或改用 Sherpa 流式识别降低延迟。")}</p> : null}</div>
     </div>
   );
 }
 function SubtitleFeed({ subtitles, interims, running, segmentCount, onRetry, retryingIds, onCopy, onOpenHistory, className }: { subtitles: SubtitleSegment[]; interims: InterimSubtitle[]; running: boolean; segmentCount?: number; onRetry?: (segmentId: number) => void; retryingIds?: ReadonlySet<number>; onCopy?: (segment: SubtitleSegment) => void; onOpenHistory?: () => void; className?: string }) {
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const lastSearchNeedleRef = useRef("");
   const [stickToBottom, setStickToBottom] = useState(true);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [matchIndex, setMatchIndex] = useState(0);
   const isEmpty = subtitles.length === 0 && interims.length === 0;
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLLIElement>({
     count: subtitles.length,
@@ -184,12 +172,62 @@ function SubtitleFeed({ subtitles, interims, running, segmentCount, onRetry, ret
   });
   const virtualItems = virtualizer.getVirtualItems();
   const totalSize = virtualizer.getTotalSize();
+  const needle = query.trim().toLowerCase();
+  const searching = searchOpen && needle.length > 0;
+  const matches = useMemo(() => {
+    if (!needle) return [];
+    const indices: number[] = [];
+    subtitles.forEach((segment, index) => {
+      const fields = [segment.original, segment.translated ?? "", segment.translatedSecondary ?? "", ...segment.translatedExtra];
+      if (fields.some((text) => text.toLowerCase().includes(needle))) indices.push(index);
+    });
+    return indices;
+  }, [subtitles, needle]);
+  const closeSearch = () => { setSearchOpen(false); setQuery(""); setMatchIndex(0); };
+  const jumpToMatch = (index: number) => {
+    if (matches.length === 0) return;
+    const next = ((index % matches.length) + matches.length) % matches.length;
+    setMatchIndex(next);
+    virtualizer.scrollToIndex(matches[next], { align: "center" });
+  };
+  const currentMatchIndex = matches.length > 0 ? Math.min(matchIndex, matches.length - 1) : 0;
+  useEffect(() => {
+    if (!searchOpen) return;
+    searchInputRef.current?.focus();
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setSearchOpen(false);
+      setQuery("");
+      setMatchIndex(0);
+    };
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [searchOpen]);
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "f") return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))) return;
+      event.preventDefault();
+      setSearchOpen(true);
+      searchInputRef.current?.focus();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+  useEffect(() => {
+    if (!searchOpen || needle === lastSearchNeedleRef.current) return;
+    lastSearchNeedleRef.current = needle;
+    setMatchIndex(0);
+    if (needle && matches.length > 0) virtualizer.scrollToIndex(matches[0], { align: "center" });
+  }, [needle, matches, searchOpen, virtualizer]);
   useEffect(() => { if (isEmpty) setStickToBottom(true); }, [isEmpty]);
   useEffect(() => {
-    if (!stickToBottom) return;
+    if (!stickToBottom || searching) return;
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [subtitles, interims, stickToBottom, totalSize]);
+  }, [subtitles, interims, stickToBottom, searching, totalSize]);
   const handleScroll = (event: UIEvent<HTMLDivElement>) => setStickToBottom(event.currentTarget.scrollHeight - event.currentTarget.scrollTop - event.currentTarget.clientHeight < 24);
   const handleJumpToLatest = () => {
     setStickToBottom(true);
@@ -199,7 +237,34 @@ function SubtitleFeed({ subtitles, interims, running, segmentCount, onRetry, ret
   };
   return (
     <section className={cn("panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", className)}>
-      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-line px-4"><div className="flex items-center gap-2.5"><span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent-soft text-primary"><Captions className="h-3.5 w-3.5" aria-hidden="true" /></span><h2 className="text-[13px] font-semibold text-ink">{t("实时字幕")}</h2><span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-ink-faint">{t("{count} 条", { count: subtitles.length })}</span></div></header>
+      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-line px-4">
+        <div className="flex items-center gap-2.5"><span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent-soft text-primary"><Captions className="h-3.5 w-3.5" aria-hidden="true" /></span><h2 className="text-[13px] font-semibold text-ink">{t("实时字幕")}</h2><span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-ink-faint">{t("{count} 条", { count: subtitles.length })}</span></div>
+        <Button variant="ghost" size="icon-sm" aria-label={t("搜索字幕")} aria-expanded={searchOpen} aria-pressed={searchOpen} onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}><Search aria-hidden="true" /></Button>
+      </header>
+      {searchOpen ? (
+        <div data-testid="subtitle-search" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-[var(--surface-2)] px-4 py-2">
+          <div className="relative min-w-[160px] flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint" aria-hidden="true" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={query}
+              onChange={(event) => { setQuery(event.target.value); setMatchIndex(0); }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") { event.preventDefault(); jumpToMatch(event.shiftKey ? currentMatchIndex - 1 : currentMatchIndex + 1); }
+                else if (event.key === "Escape") { event.preventDefault(); closeSearch(); }
+              }}
+              aria-label={t("搜索关键字")}
+              placeholder={t("输入关键字…")}
+              className="h-8 w-full rounded-lg border border-line bg-[var(--surface-1)] pl-8 pr-3 text-[12.5px] text-ink placeholder:text-ink-faint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+            />
+          </div>
+          <span data-testid="subtitle-search-count" className="min-w-[52px] text-center font-mono text-[11.5px] tabular-nums text-ink-muted">{needle ? (matches.length === 0 ? t("无匹配") : `${currentMatchIndex + 1}/${matches.length}`) : "—"}</span>
+          <Button variant="outline" size="icon-sm" aria-label={t("上一个匹配")} disabled={matches.length === 0} onClick={() => jumpToMatch(currentMatchIndex - 1)}><ChevronLeft aria-hidden="true" /></Button>
+          <Button variant="outline" size="icon-sm" aria-label={t("下一个匹配")} disabled={matches.length === 0} onClick={() => jumpToMatch(currentMatchIndex + 1)}><ChevronRight aria-hidden="true" /></Button>
+          <Button variant="ghost" size="icon-sm" aria-label={t("关闭搜索")} onClick={closeSearch}><X aria-hidden="true" /></Button>
+        </div>
+      ) : null}
       {segmentCount !== undefined && segmentCount > subtitles.length ? <div data-testid="truncation-notice" className="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-[var(--surface-2)] px-4 py-2 text-[11.5px] text-ink-muted"><span>{t("仅显示最近 {count} 条字幕，完整记录已保存到历史记录", { count: MAX_SUBTITLES })}</span>{onOpenHistory ? <Button variant="outline" size="sm" className="shrink-0" onClick={onOpenHistory}>{t("查看历史记录")}</Button> : null}</div> : null}
       <div className="relative min-h-0 flex-1">
         <div ref={scrollRef} role="log" aria-label={t("字幕流")} aria-live="polite" aria-relevant="additions" onScroll={handleScroll} className="h-full overflow-y-auto">
@@ -216,6 +281,7 @@ function SubtitleFeed({ subtitles, interims, running, segmentCount, onRetry, ret
                       showLang={virtualRow.index === 0 || segment.detectedLang !== subtitles[virtualRow.index - 1]?.detectedLang}
                       measureRef={virtualizer.measureElement}
                       virtualIndex={virtualRow.index}
+                      highlightQuery={searching ? query.trim() : undefined}
                       style={{ position: "absolute", top: virtualRow.start, left: 0, width: "100%" }}
                       onCopy={onCopy ? () => onCopy(segment) : undefined}
                       onRetry={onRetry ? () => onRetry(segment.id) : undefined}
@@ -237,21 +303,31 @@ interface SessionDeckProps {
   state: PipelineState; hasError: boolean; running: boolean; level: number; segmentCount: number; averageLatency: number | null; elapsedSec: number;
   droppedSegments: number; settings?: Settings; audio?: AudioSettings;
   loopbackDevices: AudioDeviceInfo[]; loopbackLoading: boolean; micDevices: AudioDeviceInfo[]; micLoading: boolean;
-  processes: AudioProcessInfo[]; processesLoading: boolean; processesFetching: boolean;
   settingsError: boolean; controlsDisabled: boolean; disabledHint?: string; pending: PipelinePending; buttonLabel: string;
   micVisible: boolean; micMuted: boolean; micPending: boolean; onToggleMicMute: () => void;
   presets: ReadonlyArray<Settings["general"]["presets"][number]>; activePreset: string; presetPending: boolean; onPresetChange: (id: string) => void;
   onSourceChange: (source: AudioSourceKind) => void; onDeviceChange: (deviceId: string) => void; onMicDeviceChange: (deviceId: string) => void;
-  onProcessChange: (processName: string) => void; onRefreshProcesses: () => void;
+  onProcessChange: (processNames: string[]) => void; onExcludeProcessChange: (processNames: string[]) => void;
   onToggle: () => void; onPause: () => void; onResume: () => void;
   provider?: ProviderStatus; transcriptionOnly: boolean; privacyMode: boolean; averageAsrMs: number | null; averageTranslateMs: number | null;
   canBookmark: boolean; onBookmark: () => void;
-  mediaTasks: ReadonlyArray<{ task: MediaImportTask; progress: MediaProgressPayload | null; error: string | null }>;
+  mediaTasks: ReadonlyArray<{ task: MediaImportTask; progress: MediaProgressPayload | null; error: string | null; ephemeral: boolean }>;
   importingMedia: boolean; onImportMedia: () => void; onCancelImport: (taskId: string) => void;
+  onExportMediaTask: (sessionId: number) => void; onDeleteMediaTask: (taskId: string, sessionId: number) => void;
 }
 /** 实时页核心控制台：相位环、引擎链路、音频输入、主操作与会话统计。 */
-function SessionDeck({ state, hasError, running, level, segmentCount, averageLatency, elapsedSec, droppedSegments, settings, audio, loopbackDevices, loopbackLoading, micDevices, micLoading, processes, processesLoading, processesFetching, settingsError, controlsDisabled, disabledHint, pending, buttonLabel, micVisible, micMuted, micPending, onToggleMicMute, presets, activePreset, presetPending, onPresetChange, onSourceChange, onDeviceChange, onMicDeviceChange, onProcessChange, onRefreshProcesses, onToggle, onPause, onResume, provider, transcriptionOnly, privacyMode, averageAsrMs, averageTranslateMs, canBookmark, onBookmark, mediaTasks, importingMedia, onImportMedia, onCancelImport }: SessionDeckProps) {
+function SessionDeck({ state, hasError, running, level, segmentCount, averageLatency, elapsedSec, droppedSegments, settings, audio, loopbackDevices, loopbackLoading, micDevices, micLoading, settingsError, controlsDisabled, disabledHint, pending, buttonLabel, micVisible, micMuted, micPending, onToggleMicMute, presets, activePreset, presetPending, onPresetChange, onSourceChange, onDeviceChange, onMicDeviceChange, onProcessChange, onExcludeProcessChange, onToggle, onPause, onResume, provider, transcriptionOnly, privacyMode, averageAsrMs, averageTranslateMs, canBookmark, onBookmark, mediaTasks, importingMedia, onImportMedia, onCancelImport, onExportMediaTask, onDeleteMediaTask }: SessionDeckProps) {
   const { t } = useI18n();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const handlePointerDown = (event: PointerEvent) => { if (!moreRef.current?.contains(event.target as Node)) setMoreOpen(false); };
+    const handleKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") setMoreOpen(false); };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => { document.removeEventListener("pointerdown", handlePointerDown); document.removeEventListener("keydown", handleKeyDown); };
+  }, [moreOpen]);
   const meta = PHASE_META[state.phase];
   const PhaseIcon = PHASE_ICONS[state.phase];
   const active = running && ACTIVE_PHASES[state.phase];
@@ -321,7 +397,7 @@ function SessionDeck({ state, hasError, running, level, segmentCount, averageLat
             ) : null}
           </div>
         ) : null}
-        <div className="flex flex-wrap items-center gap-2"><span className="mr-1 text-[11px] font-medium text-ink-faint">{t("音频输入")}</span><SourceControl audio={audio} loopbackDevices={loopbackDevices} loopbackLoading={loopbackLoading} micDevices={micDevices} micLoading={micLoading} processes={processes} processesLoading={processesLoading} processesFetching={processesFetching} disabled={controlsDisabled} disabledHint={disabledHint} settingsError={settingsError} onSourceChange={onSourceChange} onDeviceChange={onDeviceChange} onMicDeviceChange={onMicDeviceChange} onProcessChange={onProcessChange} onRefreshProcesses={onRefreshProcesses} /></div>
+        <div className="flex flex-wrap items-center gap-2"><span className="mr-1 text-[11px] font-medium text-ink-faint">{t("音频输入")}</span><SourceControl audio={audio} loopbackDevices={loopbackDevices} loopbackLoading={loopbackLoading} micDevices={micDevices} micLoading={micLoading} disabled={controlsDisabled} disabledHint={disabledHint} settingsError={settingsError} onSourceChange={onSourceChange} onDeviceChange={onDeviceChange} onMicDeviceChange={onMicDeviceChange} onProcessChange={onProcessChange} onExcludeProcessChange={onExcludeProcessChange} /></div>
         <div className="flex flex-wrap items-center gap-2">
           <span className="mr-1 text-[11px] font-medium text-ink-faint">{t("场景预设")}</span>
           <Select value={activePreset} disabled={controlsDisabled || presets.length === 0 || presetPending} onValueChange={onPresetChange}>
@@ -329,16 +405,20 @@ function SessionDeck({ state, hasError, running, level, segmentCount, averageLat
             <SelectContent>{presets.map((preset) => <SelectItem key={preset.id} value={preset.id}>{preset.name}</SelectItem>)}</SelectContent>
           </Select>
           {micVisible ? <Button variant="outline" size="sm" className="h-8 gap-1.5 rounded-lg" aria-pressed={micMuted} data-testid="mic-mute-toggle" disabled={micPending} onClick={onToggleMicMute}>{micPending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : micMuted ? <Mic className="h-3.5 w-3.5" aria-hidden="true" /> : <MicOff className="h-3.5 w-3.5" aria-hidden="true" />}{micMuted ? t("取消静音") : t("静音麦克风")}</Button> : null}
-          {canBookmark ? <Button variant="outline" size="sm" className="h-8 gap-1.5 rounded-lg" data-testid="bookmark-button" onClick={onBookmark}><Bookmark className="h-3.5 w-3.5" aria-hidden="true" />{t("标记当前")}</Button> : null}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="mr-1 text-[11px] font-medium text-ink-faint">{t("离线媒体")}</span>
-          <Button variant="outline" size="sm" className="h-8 gap-1.5 rounded-lg" data-testid="import-media-button" disabled={controlsLocked || importingMedia || privacyMode} aria-busy={importingMedia} onClick={onImportMedia}>{importingMedia ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <FileAudio className="h-3.5 w-3.5" aria-hidden="true" />}{t("导入音视频")}</Button>
-          {privacyMode ? <span className="text-[11px] text-ink-faint">{t("隐私模式下不可导入")}</span> : null}
+          <div ref={moreRef} className="relative">
+            <Button variant="outline" size="sm" className="h-8 gap-1.5 rounded-lg" aria-expanded={moreOpen} data-testid="more-actions-button" onClick={() => setMoreOpen((open) => !open)}><MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />{t("更多")}</Button>
+            {moreOpen ? (
+              <div aria-label={t("更多操作")} className="absolute left-0 top-full z-30 mt-1.5 flex w-52 flex-col gap-1.5 rounded-xl border border-line bg-[var(--surface-1)] p-2 shadow-panel">
+                {canBookmark ? <Button variant="ghost" size="sm" className="h-8 justify-start gap-1.5 rounded-lg" data-testid="bookmark-button" onClick={() => { setMoreOpen(false); onBookmark(); }}><Bookmark className="h-3.5 w-3.5" aria-hidden="true" />{t("标记当前")}</Button> : null}
+                <Button variant="ghost" size="sm" className="h-8 justify-start gap-1.5 rounded-lg" data-testid="import-media-button" disabled={controlsLocked || importingMedia} aria-busy={importingMedia} onClick={() => { setMoreOpen(false); onImportMedia(); }}>{importingMedia ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <FileAudio className="h-3.5 w-3.5" aria-hidden="true" />}{t("导入音视频")}</Button>
+                {privacyMode ? <span className="px-2 text-[11px] leading-relaxed text-ink-faint">{t("隐私模式：导入为临时会话，不写入历史，完成后可导出后删除。")}</span> : null}
+              </div>
+            ) : null}
+          </div>
         </div>
         {mediaTasks.length > 0 ? (
           <ul data-testid="media-import-tasks" aria-label={t("媒体导入任务")} className="flex flex-col gap-1.5">
-            {mediaTasks.map(({ task, progress, error }) => {
+            {mediaTasks.map(({ task, progress, error, ephemeral }) => {
               const total = progress?.total ?? 0;
               const done = progress?.done ?? 0;
               const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : progress?.stage === "decode" ? 15 : 0;
@@ -349,7 +429,12 @@ function SessionDeck({ state, hasError, running, level, segmentCount, averageLat
                   <span className="min-w-0 flex-1 truncate text-ink">{task.fileName}</span>
                   <span className="tabular-nums">{stageLabel}</span>
                   <span role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-label={t("导入进度")} className="h-1.5 w-24 overflow-hidden rounded-full bg-[var(--border-strong)]"><span className="block h-full rounded-full bg-primary transition-[width] duration-300" style={{ width: `${percent}%` }} /></span>
-                  {progress && !progress.finished ? <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => onCancelImport(task.taskId)}>{t("取消")}</Button> : null}
+                  {progress?.finished && progress.stage === "done" && ephemeral ? (
+                    <>
+                      <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={() => onExportMediaTask(task.sessionId)}>{t("导出字幕")}</Button>
+                      <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => onDeleteMediaTask(task.taskId, task.sessionId)}>{t("删除临时会话")}</Button>
+                    </>
+                  ) : progress && !progress.finished ? <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={() => onCancelImport(task.taskId)}>{t("取消")}</Button> : null}
                 </li>
               );
             })}
@@ -374,7 +459,7 @@ export function LivePage({ onOpenSettings, onOpenHistory }: LivePageProps = {}) 
   const [micPending, setMicPending] = useState(false);
   const [presetPending, setPresetPending] = useState(false);
   const [dismissing, setDismissing] = useState(false);
-  const [mediaTasks, setMediaTasks] = useState<Array<{ task: MediaImportTask; progress: MediaProgressPayload | null; error: string | null }>>([]);
+  const [mediaTasks, setMediaTasks] = useState<Array<{ task: MediaImportTask; progress: MediaProgressPayload | null; error: string | null; ephemeral: boolean }>>([]);
   const [importingMedia, setImportingMedia] = useState(false);
   const dropToastSessionRef = useRef<number | null | undefined>(undefined);
   const settingsQuery = useQuery({ queryKey: ["settings"], queryFn: getSettings });
@@ -383,7 +468,6 @@ export function LivePage({ onOpenSettings, onOpenHistory }: LivePageProps = {}) 
   const running = state.running;
   const loopbackQuery = useQuery({ queryKey: ["audio-devices", "loopback"], queryFn: () => listAudioDevices("loopback"), enabled: source === "loopback" || source === "mix" });
   const micQuery = useQuery({ queryKey: ["audio-devices", "microphone"], queryFn: () => listAudioDevices("microphone"), enabled: source === "microphone" || source === "mix" });
-  const processesQuery = useQuery({ queryKey: ["audio-processes"], queryFn: listAudioProcesses, enabled: source === "process" });
   const micCapable = source === "mix" || source === "microphone";
   const runtimeQuery = useQuery({ queryKey: ["runtime-stats"], queryFn: runtimeStats, enabled: micCapable && running });
   const readinessQuery = useQuery({ queryKey: ["engine-readiness"], queryFn: () => engineReadiness(), enabled: settings !== undefined && !running });
@@ -409,10 +493,15 @@ export function LivePage({ onOpenSettings, onOpenHistory }: LivePageProps = {}) 
     add(onMediaProgress((payload) => {
       setMediaTasks((prev) => prev.map((item) => (item.task.taskId === payload.taskId ? { ...item, progress: payload } : item)));
       if (payload.finished && payload.stage === "done") {
-        toast.success(t("媒体导入完成，可在历史记录中查看"));
-        void queryClient.invalidateQueries({ queryKey: ["sessions"] });
-        void queryClient.invalidateQueries({ queryKey: ["history-search"] });
-        window.setTimeout(() => setMediaTasks((prev) => prev.filter((item) => item.task.taskId !== payload.taskId)), 2500);
+        const historyEnabled = queryClient.getQueryData<Settings>(SETTINGS_QUERY_KEY)?.history.enabled ?? true;
+        if (historyEnabled) {
+          toast.success(t("媒体导入完成，可在历史记录中查看"));
+          void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+          void queryClient.invalidateQueries({ queryKey: ["history-search"] });
+          window.setTimeout(() => setMediaTasks((prev) => prev.filter((item) => item.task.taskId !== payload.taskId)), 2500);
+        } else {
+          toast.success(t("媒体导入完成（临时会话，可导出后删除）"));
+        }
       }
       if (payload.finished && payload.stage === "error") {
         setMediaTasks((prev) => prev.map((item) => (item.task.taskId === payload.taskId ? { ...item, error: t("导入失败") } : item)));
@@ -426,10 +515,28 @@ export function LivePage({ onOpenSettings, onOpenHistory }: LivePageProps = {}) 
     setImportingMedia(true);
     try {
       const task = await importMediaFile();
-      if (task) setMediaTasks((prev) => [...prev.filter((item) => item.task.taskId !== task.taskId), { task, progress: null, error: null }]);
+      if (task) setMediaTasks((prev) => [...prev.filter((item) => item.task.taskId !== task.taskId), { task, progress: null, error: null, ephemeral: privacyMode }]);
     } catch (err) {
       toast.error(t("{prefix}：{error}", { prefix: t("导入媒体失败"), error: toErrorMessage(err) }));
     } finally { setImportingMedia(false); }
+  };
+  const handleExportMediaTask = async (sessionId: number) => {
+    try {
+      const savedPath = await exportSession(sessionId, "srt");
+      if (savedPath === null) toast.message(t("已取消"));
+      else toast.success(t("已导出到 {path}", { path: savedPath }));
+    } catch (err) {
+      toast.error(t("{prefix}：{error}", { prefix: t("导出字幕失败"), error: toErrorMessage(err) }));
+    }
+  };
+  const handleDeleteMediaTask = async (taskId: string, sessionId: number) => {
+    try {
+      await deleteSession(sessionId);
+      setMediaTasks((prev) => prev.filter((item) => item.task.taskId !== taskId));
+      toast.success(t("已删除临时会话"));
+    } catch (err) {
+      toast.error(t("{prefix}：{error}", { prefix: t("删除临时会话失败"), error: toErrorMessage(err) }));
+    }
   };
   const handleCancelImport = async (taskId: string) => {
     try {
@@ -463,11 +570,11 @@ export function LivePage({ onOpenSettings, onOpenHistory }: LivePageProps = {}) 
     setSaving(true);
     void patchSettings({ audio: patch }).finally(() => setSaving(false));
   };
-  const handleSourceChange = (nextSource: AudioSourceKind) => applyAudioPatch({ source: nextSource, deviceId: null, micDeviceId: null, processNames: [] }, settings?.audio.source === nextSource);
+  const handleSourceChange = (nextSource: AudioSourceKind) => applyAudioPatch({ source: nextSource }, settings?.audio.source === nextSource);
   const handleDeviceChange = (deviceId: string) => applyAudioPatch({ deviceId }, settings?.audio.deviceId === deviceId);
   const handleMicDeviceChange = (micDeviceId: string) => applyAudioPatch({ micDeviceId }, settings?.audio.micDeviceId === micDeviceId);
-  const handleProcessChange = (processName: string) => applyAudioPatch({ processNames: [processName] }, settings?.audio.processNames[0] === processName);
-  const handleRefreshProcesses = () => { void queryClient.invalidateQueries({ queryKey: ["audio-processes"] }); };
+  const handleProcessChange = (processNames: string[]) => applyAudioPatch({ processNames }, settings?.audio.processNames.join("\u0000") === processNames.join("\u0000"));
+  const handleExcludeProcessChange = (excludeProcesses: string[]) => applyAudioPatch({ excludeProcesses }, settings?.audio.excludeProcesses.join("\u0000") === excludeProcesses.join("\u0000"));
   const handleToggleMicMute = async () => {
     if (micPending) return;
     setMicPending(true);
@@ -538,16 +645,16 @@ export function LivePage({ onOpenSettings, onOpenHistory }: LivePageProps = {}) 
           state={state} hasError={hasError} running={running} level={level} segmentCount={segmentCount} averageLatency={averageLatency} elapsedSec={elapsedSec} droppedSegments={droppedSegments}
           settings={settings} audio={settings?.audio}
           loopbackDevices={loopbackQuery.data ?? []} loopbackLoading={loopbackQuery.isLoading} micDevices={micQuery.data ?? []} micLoading={micQuery.isLoading}
-          processes={processesQuery.data ?? []} processesLoading={processesQuery.isLoading} processesFetching={processesQuery.isFetching}
           settingsError={settingsQuery.isError} controlsDisabled={controlsDisabled} disabledHint={disabledHint} pending={pending} buttonLabel={buttonLabel}
           micVisible={running && micCapable} micMuted={micMuted} micPending={micPending} onToggleMicMute={() => void handleToggleMicMute()}
           presets={presets} activePreset={activePreset} presetPending={presetPending} onPresetChange={(id) => void handlePresetChange(id)}
-          onSourceChange={handleSourceChange} onDeviceChange={handleDeviceChange} onMicDeviceChange={handleMicDeviceChange} onProcessChange={handleProcessChange} onRefreshProcesses={handleRefreshProcesses}
+          onSourceChange={handleSourceChange} onDeviceChange={handleDeviceChange} onMicDeviceChange={handleMicDeviceChange} onProcessChange={handleProcessChange} onExcludeProcessChange={handleExcludeProcessChange}
           onToggle={() => void run(running ? "stop" : "start", running ? stop : start, running ? "停止翻译失败" : "启动翻译失败")}
           onPause={() => void run("pause", pause, "暂停翻译失败")} onResume={() => void run("resume", resume, "继续翻译失败")}
           provider={providerQuery.data} transcriptionOnly={transcriptionOnly} privacyMode={privacyMode} averageAsrMs={averageAsrMs} averageTranslateMs={averageTranslateMs}
           canBookmark={canBookmark} onBookmark={() => void handleBookmark()}
           mediaTasks={mediaTasks} importingMedia={importingMedia} onImportMedia={() => void handleImportMedia()} onCancelImport={(taskId) => void handleCancelImport(taskId)}
+          onExportMediaTask={(sessionId) => void handleExportMediaTask(sessionId)} onDeleteMediaTask={(taskId, sessionId) => void handleDeleteMediaTask(taskId, sessionId)}
         />
         {!running && openSession ? (
           <div data-testid="open-session-banner" className="flex shrink-0 flex-wrap items-center gap-3 rounded-xl border border-primary/25 bg-accent-soft/40 px-4 py-3">
@@ -566,7 +673,7 @@ export function LivePage({ onOpenSettings, onOpenHistory }: LivePageProps = {}) 
         {readinessIssues.length > 0 ? (
           <div data-testid="readiness-issues" className="flex shrink-0 items-start gap-3 rounded-xl border border-warning/25 bg-warning/[0.07] px-4 py-3">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-warning/12 text-warning-text"><TriangleAlert className="h-4 w-4" aria-hidden="true" /></span>
-            <div className="min-w-0 flex-1"><p className="text-[13px] font-medium text-warning-text">{t("开始前请先修复以下配置")}</p><ul className="mt-1 space-y-0.5 text-xs leading-relaxed text-ink-muted">{readinessIssues.map((issue) => <li key={issue} className="break-words">{issue}</li>)}</ul></div>
+            <div className="min-w-0 flex-1"><p className="text-[13px] font-medium text-warning-text">{t("开始前请先修复以下配置")}</p><ul className="mt-1 space-y-0.5 text-xs leading-relaxed text-ink-muted">{readinessIssues.map((issue, index) => <li key={`${index}-${issue.code}`} className="break-words">{localizeReadiness(issue, t)}</li>)}</ul></div>
             {onOpenSettings ? <Button variant="outline" size="sm" className="shrink-0" onClick={() => onOpenSettings(readinessSection)}>{t("去检查设置")}</Button> : null}
           </div>
         ) : null}

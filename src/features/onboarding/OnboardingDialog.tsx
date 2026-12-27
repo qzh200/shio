@@ -4,8 +4,10 @@ import { AudioLines, Cloud, HardDrive, LoaderCircle, RefreshCw, TriangleAlert, t
 import { toast } from "sonner";
 import { toErrorMessage } from "@/lib/api/errors";
 import { engineReadiness } from "@/lib/api/providers";
+import { testAsr, testTranslation } from "@/lib/api/session";
 import { AUDIO_SOURCE_OPTIONS } from "@/lib/icons";
 import { useI18n } from "@/lib/i18n";
+import { localizeReadiness } from "@/lib/i18n-parts/live-extras";
 import { ASR_LABELS, ASR_PROVIDER_OPTIONS, TRANSLATION_LABELS, TRANSLATION_PROVIDER_OPTIONS } from "@/lib/providers";
 import { formatAccelerator, GLOBAL_SHORTCUT_ACTIONS } from "@/lib/shortcuts";
 import type { PageKey } from "@/lib/navigation";
@@ -41,6 +43,7 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
   const [current, setCurrent] = useState<Settings>(settings);
   const [step, setStep] = useState(0);
   const [pending, setPending] = useState<PendingAction>(null);
+  const [testing, setTesting] = useState<"asr" | "translation" | null>(null);
   const pendingRef = useRef<PendingAction>(null);
   useEffect(() => { setCurrent(settings); }, [settings]);
   const withPending = async (kind: Exclude<PendingAction, null>, task: () => Promise<Settings | null>, done?: (saved: Settings) => void) => {
@@ -57,7 +60,7 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
   const readinessQuery = useQuery({ queryKey: ["engine-readiness"], queryFn: () => engineReadiness(), enabled: step === 1 });
   const saveAudio = (audioPatch: SettingsPatch["audio"], successMessage: string) => withPending("audio", () => applyPatch({ audio: audioPatch }), () => toast.success(successMessage));
   const handleSourceChange = (source: AudioSourceKind, label: string) => {
-    if (pending === null && current.audio.source !== source) void saveAudio({ source, deviceId: null }, t("音频来源已切换：{label}", { label }));
+    if (pending === null && current.audio.source !== source) void saveAudio({ source }, t("音频来源已切换：{label}", { label }));
   };
   const handleDeviceChange = (deviceId: string | null) => {
     if (pending === null && deviceId !== current.audio.deviceId) void saveAudio({ deviceId }, t("输入设备已更新"));
@@ -67,9 +70,31 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
   };
   const markOnboarded = (target: Exclude<PendingAction, null>, after?: () => void) =>
     withPending(target, () => applyPatch({ general: { onboarded: true } }), () => after?.());
+  const handleTestAsr = async () => {
+    if (testing !== null) return;
+    setTesting("asr");
+    try {
+      const result = await testAsr();
+      toast.success(t("识别成功：{text}", { text: result.text }));
+    } catch (err) {
+      toast.error(t("{prefix}：{error}", { prefix: t("测试识别失败"), error: toErrorMessage(err) }));
+    } finally { setTesting(null); }
+  };
+  const handleTestTranslation = async () => {
+    if (testing !== null) return;
+    setTesting("translation");
+    try {
+      const result = await testTranslation("Hello, how are you?");
+      toast.success(t("翻译成功：{text}", { text: result.text }));
+    } catch (err) {
+      toast.error(t("{prefix}：{error}", { prefix: t("测试翻译失败"), error: toErrorMessage(err) }));
+    } finally { setTesting(null); }
+  };
   const goToSettings = (section: "asr" | "translation") => void markOnboarded("settings", () => onNavigate("settings", section));
   const readiness = readinessQuery.data;
   const issues = readiness?.issues ?? [];
+  const hasBlockingIssues = readiness !== undefined && issues.length > 0;
+  const nonWindows = typeof navigator !== "undefined" && !navigator.userAgent.includes("Windows");
   const stepTitle = step === 0 ? t("欢迎使用 Shio") : step === 1 ? t("配置引擎") : t("完成设置");
   const stepDescription = step === 0 ? t("选择音频来源，Shio 会实时捕获声音并生成双语字幕。") : step === 1 ? t("选择识别与翻译服务，配置模型或密钥后即可开始使用。") : t("记住这些全局快捷键，随时可以开始翻译。");
   return (
@@ -89,6 +114,7 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
                 <AudioDeviceSelect id="onboarding-audio-device" label={current.audio.source === "mix" ? t("系统声音设备") : t("输入设备")} kind={current.audio.source === "microphone" ? "microphone" : "loopback"} value={current.audio.deviceId} disabled={pending !== null} onChange={handleDeviceChange} />
               )}
               {current.audio.source === "mix" ? <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("混音模式下麦克风与增益可在「设置 → 音频」中调整。")}</p> : null}
+              {nonWindows ? <p role="note" className="flex items-start gap-1.5 rounded-lg border border-warning/25 bg-warning/[0.07] px-3 py-2 text-[11.5px] leading-relaxed text-warning-text"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />{t("当前版本音频采集仅完整支持 Windows；Linux 为尽力实现，macOS 暂不支持。")}</p> : null}
             </div>
             <p className="flex items-start gap-1.5 text-[11.5px] leading-relaxed text-ink-faint"><AudioLines className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />{t("之后可在「设置 → 音频」中调整静音判定时长、语音检测阈值等高级选项。")}</p>
           </div>
@@ -116,13 +142,18 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
                 <span className="text-xs font-medium text-ink-muted">{t("引擎状态")}</span>
                 <Button variant="outline" size="sm" aria-label={t("重新检测")} onClick={() => void readinessQuery.refetch()} disabled={readinessQuery.isFetching} aria-busy={readinessQuery.isFetching}><RefreshCw className={cn(readinessQuery.isFetching && "animate-spin")} aria-hidden="true" />{t("重新检测")}</Button>
               </div>
+              <div className="panel-inset flex flex-wrap items-center gap-2 p-3.5">
+                <Button variant="outline" size="sm" onClick={() => void handleTestAsr()} disabled={testing !== null || pending !== null} aria-busy={testing === "asr"}>{testing === "asr" ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}{t("测试识别")}</Button>
+                <Button variant="outline" size="sm" onClick={() => void handleTestTranslation()} disabled={testing !== null || pending !== null} aria-busy={testing === "translation"}>{testing === "translation" ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}{t("测试翻译")}</Button>
+                <span className="text-[11px] text-ink-faint">{t("使用当前配置发送一次测试请求。")}</span>
+              </div>
               {readinessQuery.isLoading ? <p className="panel-inset flex items-center gap-2 p-3.5 text-[13px] text-ink-muted" aria-busy="true"><LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />{t("正在检测引擎…")}</p>
                 : readinessQuery.isError ? <p role="alert" className="panel-inset flex items-start gap-2 p-3.5 text-[13px] text-destructive-text"><TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />{t("检测引擎失败：{error}", { error: toErrorMessage(readinessQuery.error) })}</p>
                   : readiness ? (
                     <>
-                      <ReadinessRow title={t("语音识别")} providerLabel={t(ASR_LABELS[current.asr.provider])} ready={readiness.asr.ready} detail={readiness.asr.detail} action={<Button variant="outline" size="sm" aria-label={t("前往设置：语音识别")} onClick={() => goToSettings("asr")} disabled={pending !== null} aria-busy={pending === "settings"}>{t("前往设置")}</Button>} />
-                      <ReadinessRow title={t("翻译服务")} providerLabel={t(TRANSLATION_LABELS[current.translation.provider])} ready={readiness.translation.ready} detail={readiness.translation.detail} action={<Button variant="outline" size="sm" aria-label={t("前往设置：翻译服务")} onClick={() => goToSettings("translation")} disabled={pending !== null} aria-busy={pending === "settings"}>{t("前往设置")}</Button>} />
-                      {issues.length > 0 ? <ul aria-label={t("待解决问题")} className="flex flex-col gap-1 text-[12px] leading-relaxed text-warning-text">{issues.map((issue, index) => <li key={`${index}-${issue}`} className="flex items-start gap-2"><span aria-hidden="true" className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-warning" /><span className="break-words">{issue}</span></li>)}</ul> : readiness.asr.ready && readiness.translation.ready ? <p className="text-[12px] text-ink-muted">{t("一切就绪，可以开始翻译了。")}</p> : null}
+                      <ReadinessRow title={t("语音识别")} providerLabel={t(ASR_LABELS[current.asr.provider])} ready={readiness.asr.ready} detail={localizeReadiness(readiness.asr, t)} action={<Button variant="outline" size="sm" aria-label={t("前往设置：语音识别")} onClick={() => goToSettings("asr")} disabled={pending !== null} aria-busy={pending === "settings"}>{t("前往设置")}</Button>} />
+                      <ReadinessRow title={t("翻译服务")} providerLabel={t(TRANSLATION_LABELS[current.translation.provider])} ready={readiness.translation.ready} detail={localizeReadiness(readiness.translation, t)} action={<Button variant="outline" size="sm" aria-label={t("前往设置：翻译服务")} onClick={() => goToSettings("translation")} disabled={pending !== null} aria-busy={pending === "settings"}>{t("前往设置")}</Button>} />
+                      {issues.length > 0 ? <ul aria-label={t("待解决问题")} className="flex flex-col gap-1 text-[12px] leading-relaxed text-warning-text">{issues.map((issue, index) => <li key={`${index}-${issue.code}`} className="flex items-start gap-2"><span aria-hidden="true" className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-warning" /><span className="break-words">{localizeReadiness(issue, t)}</span></li>)}</ul> : readiness.asr.ready && readiness.translation.ready ? <p className="text-[12px] text-ink-muted">{t("一切就绪，可以开始翻译了。")}</p> : null}
                     </>
                   ) : null}
             </div>
@@ -137,6 +168,7 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
                 return <div key={meta.action} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[12.5px]"><dt className="text-ink-muted">{t(meta.label)}</dt><dd className="flex flex-wrap items-center gap-1">{tokens.length === 0 ? <span className="text-[11.5px] text-ink-faint">{t("未绑定")}</span> : tokens.map((token, index) => <Kbd key={`${token}-${index}`}>{token}</Kbd>)}</dd></div>;
               })}
             </dl>
+            {hasBlockingIssues ? <p role="status" data-testid="onboarding-blocking-hint" className="flex items-start gap-1.5 rounded-lg border border-warning/25 bg-warning/[0.07] px-3 py-2 text-[11.5px] leading-relaxed text-warning-text"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />{t("仍有未解决的配置问题，请返回上一步修复，或点击「跳过引导」。")}</p> : null}
           </div>
         ) : null}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4">
@@ -144,7 +176,7 @@ export function OnboardingDialog({ settings, onNavigate }: OnboardingDialogProps
           <div className="flex items-center gap-2">
             {step > 0 ? <Button variant="outline" size="sm" onClick={() => setStep((currentStep) => Math.max(0, currentStep - 1))} disabled={pending !== null}>{t("上一步")}</Button> : null}
             {step < 2 ? <Button size="sm" onClick={() => setStep((currentStep) => Math.min(2, currentStep + 1))} disabled={pending !== null}>{t("下一步")}</Button>
-              : <Button size="sm" onClick={() => void markOnboarded("finish")} disabled={pending !== null} aria-busy={pending === "finish"}>{t("开始使用")}</Button>}
+              : <Button size="sm" onClick={() => void markOnboarded("finish")} disabled={pending !== null || hasBlockingIssues} aria-busy={pending === "finish"}>{t("开始使用")}</Button>}
           </div>
         </div>
       </DialogContent>
