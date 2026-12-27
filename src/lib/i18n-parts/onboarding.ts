@@ -1,0 +1,18 @@
+export const ONBOARDING_EN_MESSAGES: Record<string, string> = {
+  "先选择 Shio 要聆听的音频来源。": "First, choose the audio source Shio should listen to.",
+  "先用实际声音验证识别，再按需设置翻译。": "Verify recognition with real audio, then set up translation if you need it.",
+  "确认识别结果和字幕模式，即可开始使用。": "Review the recognition result and subtitle mode before getting started.",
+  "SenseVoice（推荐）": "SenseVoice (recommended)",
+  "试音在本机识别，不上传音频或保存会话记录。": "The audio test runs on this device. It does not upload audio or save a session.",
+  "试音会将采集的音频发送给 {recipient}，不会保存会话记录。": "The audio test sends captured audio to {recipient} without saving a session.",
+  "试音时请说话或播放一段人声。": "Speak or play a clip with speech during the audio test.",
+  "没有检测到语音。请检查输入设备和音量，说话或播放一段人声后再试。": "No speech detected. Check your input device and volume, then try again while speaking or playing speech.",
+  "检测到声音，但没有识别出文字。请用更清晰的人声再试。": "Audio was detected, but no text was recognized. Try again with clearer speech.",
+  "字幕模式": "Subtitle mode",
+  "仅显示识别原文，无需配置翻译服务。之后也可在设置中开启翻译。": "Show the original transcript without setting up a translation service. You can enable translation later in Settings.",
+  "可选测试：向 {recipient} 发送示例文本「{sample}」，不发送试音的音频或识别结果。": "Optional test: send the sample text ‘{sample}’ to {recipient}. No audio or transcript from the audio test is sent.",
+  "翻译请求可能附带已配置的提示词。": "The translation request may include your configured prompt.",
+  "翻译服务未返回文字。请检查配置后重试。": "The translation service returned no text. Check your settings and try again.",
+  "请返回上一步，完成试音并识别出文字后再继续。": "Go back and complete an audio test that recognizes speech before continuing.",
+  "继续仅原文": "Continue with original only",
+};
