@@ -1,6 +1,6 @@
 [package]
 name = "shio"
-version = "0.1.0"
+version = "0.1.1"
 description = "Shio real-time audio translator"
 license-file = "../LICENSE"
 edition = "2021"
