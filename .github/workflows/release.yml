@@ -46,6 +46,8 @@ jobs:
       - name: Cache Rust build
         uses: swatinem/rust-cache@v2
         with:
+          # 与 rust-cache.yml 的预热任务共用同一 key；tag 构建可回退恢复默认分支缓存
+          shared-key: release
           # 与 CARGO_TARGET_DIR（%RUNNER_TEMP%\t，相对 src-tauri 为 ../../../_temp/t）保持一致
           workspaces: src-tauri -> ../../../_temp/t
 
