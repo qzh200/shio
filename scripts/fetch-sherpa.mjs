@@ -1,6 +1,6 @@
 // 下载 sherpa-onnx 官方 win-x64 CPU 共享运行库到 src-tauri/vendor/sherpa/lib（无 CUDA 依赖，约 8 MB 归档）。
 import { spawnSync } from "node:child_process";
-import { createWriteStream, mkdirSync, openSync, closeSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { dirname, join } from "node:path";
@@ -24,7 +24,8 @@ const members = [
   "sherpa-onnx-c-api.lib",
 ];
 const hasAll = () =>
-  readdirSync(libDir, { throwIfNoEntry: false })?.length === members.length &&
+  existsSync(libDir) &&
+  readdirSync(libDir).length === members.length &&
   members.every((name) => statSync(join(libDir, name), { throwIfNoEntry: false })?.size > 0);
 if (hasAll()) process.exit(0);
 
