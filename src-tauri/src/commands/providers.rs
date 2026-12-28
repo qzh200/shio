@@ -209,66 +209,6 @@ pub async fn download_speech_model(app: AppHandle, state: State<'_, AppState>, i
     crate::tray::refresh(&app);
     Ok(path)
 }
-/// 从 NVIDIA wheel（zip）里解出全部 DLL 到运行库目录（只保留文件名，忽略 wheel 内路径）。
-pub(crate) fn extract_wheel_dlls(wheel_path: &Path, dest: &Path) -> AppResult<()> {
-    let file = std::fs::File::open(wheel_path).map_err(|err| derr(format!("打开运行库归档失败：{err}")))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|err| derr(format!("读取运行库归档失败：{err}")))?;
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|err| derr(format!("读取运行库归档失败：{err}")))?;
-        let entry_name = entry.name().to_string();
-        let Some(name) = Path::new(&entry_name).file_name().and_then(|name| name.to_str()).map(str::to_string) else { continue; };
-        if !name.to_ascii_lowercase().ends_with(".dll") { continue; }
-        let mut out = std::fs::File::create(dest.join(&name)).map_err(|err| derr(format!("写入运行库 {name} 失败：{err}")))?;
-        std::io::copy(&mut entry, &mut out).map_err(|err| derr(format!("解压运行库 {name} 失败：{err}")))?;
-    }
-    Ok(())
-}
-/// 确保 runtime 目录下 CUDA 12 / cuDNN 9 运行库完整（GPU 加速用）：逐个下载 wheel、校验 SHA-256 后解出 DLL。已完整时直接返回 false。
-pub(crate) async fn ensure_cuda_runtime_inner<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState, runtime_dir: &Path, wheels: &[model_catalog::CudaRuntimeWheel], url_for: impl Fn(&model_catalog::CudaRuntimeWheel) -> String) -> AppResult<bool> {
-    if crate::providers::asr_sherpa::cuda_runtime_missing_in(std::slice::from_ref(&runtime_dir.to_path_buf())).is_empty() { return Ok(false); }
-    let _guard = try_acquire_download(state, "cuda-runtime")?;
-    tokio::fs::create_dir_all(runtime_dir).await?;
-    let proxy = state.settings.read().unwrap().proxy.clone();
-    let builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(120 * 60));
-    let client = providers::apply_proxy(builder, &proxy)?.build().map_err(|err| derr(format!("初始化下载客户端失败：{err}")))?;
-    let temp = runtime_dir.join(".download");
-    let _ = tokio::fs::remove_dir_all(&temp).await;
-    tokio::fs::create_dir_all(&temp).await?;
-    let mut progress = DownloadProgress { app, name: "cuda-runtime", done: 0, total: wheels.iter().map(|wheel| wheel.bytes).sum() };
-    let outcome: AppResult<()> = async {
-        for wheel in wheels {
-            let wheel_path = temp.join(&wheel.file_name);
-            let bytes = fetch_file(&client, &url_for(wheel), &wheel_path, &mut progress, wheel.bytes).await?;
-            if bytes != wheel.bytes { return Err(derr(format!("下载的文件 {} 大小与预期不符", wheel.file_name))); }
-            verify_model_file(&wheel_path, &wheel.sha256)?;
-            extract_wheel_dlls(&wheel_path, runtime_dir)?;
-            let _ = tokio::fs::remove_file(&wheel_path).await;
-        }
-        let missing = crate::providers::asr_sherpa::cuda_runtime_missing_in(std::slice::from_ref(&runtime_dir.to_path_buf()));
-        if !missing.is_empty() { return Err(derr(format!("GPU 运行库不完整，缺少：{}", missing.join("、")))); }
-        Ok(())
-    }.await;
-    let _ = tokio::fs::remove_dir_all(&temp).await;
-    match &outcome {
-        Ok(()) => prog(app, "cuda-runtime", progress.total.max(progress.done), progress.total.max(progress.done), true),
-        Err(_) => prog(app, "cuda-runtime", 0, 0, true),
-    }
-    outcome?;
-    Ok(true)
-}
-#[cfg(windows)]
-#[tauri::command]
-pub async fn download_cuda_runtime(app: AppHandle, state: State<'_, AppState>) -> AppResult<bool> {
-    // 系统或 PATH 里已有完整 CUDA 12 / cuDNN 9 时无需下载。
-    if crate::providers::asr_sherpa::cuda_runtime_missing_in(&crate::providers::asr_sherpa::cuda_search_dirs()).is_empty() { return Ok(false); }
-    ensure_cuda_runtime_inner(&app, state.inner(), &model_catalog::cuda_runtime_dir_in(&state.data_dir), model_catalog::cuda_runtime_wheels(), |wheel| wheel.url.clone()).await
-}
-#[cfg(not(windows))]
-#[tauri::command]
-pub async fn download_cuda_runtime(_app: AppHandle, _state: State<'_, AppState>) -> AppResult<bool> {
-    Err(derr("GPU 加速目前仅支持 Windows"))
-}
-
 #[tauri::command]
 pub fn engine_readiness(state: State<'_, AppState>, settings: Option<Settings>) -> AppResult<EngineReadiness> { Ok(evaluate_readiness(&resolve_draft_settings(&state, settings))) }
 fn ri(ready: bool, ok_code: &str, ok_detail: &str, no_code: &str, no_detail: &str) -> ReadinessItem {
@@ -570,43 +510,5 @@ mod tests {
         // 归档缺少清单文件
         let missing = SpeechModelSpec { id: "test-model".into(), kind: SpeechModelKind::Sherpa, label: "Test".into(), size_mb: 0, files: vec![ModelFileSpec { file_name: "absent.onnx".into(), url_name: "absent.onnx".into(), size_mb: 0, bytes: 10, sha256: None }] };
         assert!(extract_model_archive(&archive_path, &dir.path().join("missing"), &missing).unwrap_err().to_string().contains("缺少文件"));
-    }
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cuda_runtime_download_extracts_dlls_and_verifies_sha() {
-        use std::io::Write;
-        let dir = tempfile::tempdir().unwrap();
-        let (app, _) = mock_state(&dir);
-        let st = app.state::<AppState>();
-        let mut buffer = std::io::Cursor::new(Vec::new());
-        {
-            let mut writer = zip::ZipWriter::new(&mut buffer);
-            let options = zip::write::SimpleFileOptions::default();
-            for dll in crate::providers::asr_sherpa::CUDA_RUNTIME_DLLS {
-                writer.start_file(format!("nvidia/pkg/bin/{dll}"), options).unwrap();
-                writer.write_all(dll.as_bytes()).unwrap();
-            }
-            writer.start_file("nvidia/pkg/README.txt", options).unwrap();
-            writer.write_all(b"ignore").unwrap();
-            writer.finish().unwrap();
-        }
-        let wheel_bytes = buffer.into_inner();
-        let sha = format!("{:x}", Sha256::digest(&wheel_bytes));
-        let server = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("GET")).respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(wheel_bytes.clone())).mount(&server).await;
-        let wheel = |sha: &str| model_catalog::CudaRuntimeWheel { file_name: "cuda-test.whl".into(), url: format!("{}/cuda-test.whl", server.uri()), bytes: wheel_bytes.len() as u64, sha256: sha.into() };
-        let runtime_dir = dir.path().join("runtime").join("cuda");
-        // SHA 校验失败：报错且不留下 DLL / 临时目录
-        let err = ensure_cuda_runtime_inner(app.handle(), &st, &runtime_dir, &[wheel(&"0".repeat(64))], |w| w.url.clone()).await.unwrap_err();
-        assert!(err.to_string().contains("SHA-256"));
-        assert!(!runtime_dir.join("cudart64_12.dll").exists() && !runtime_dir.join(".download").exists());
-        // 下载并解出全部 DLL（忽略非 DLL 文件）
-        assert!(ensure_cuda_runtime_inner(app.handle(), &st, &runtime_dir, &[wheel(&sha)], |w| w.url.clone()).await.unwrap());
-        for dll in crate::providers::asr_sherpa::CUDA_RUNTIME_DLLS {
-            assert_eq!(std::fs::read(runtime_dir.join(dll)).unwrap(), dll.as_bytes());
-        }
-        assert!(!runtime_dir.join("README.txt").exists() && !runtime_dir.join(".download").exists());
-        // 已完整时直接返回 false
-        let bad_url = |_: &model_catalog::CudaRuntimeWheel| "http://127.0.0.1:1/never".to_string();
-        assert!(!ensure_cuda_runtime_inner(app.handle(), &st, &runtime_dir, &[wheel(&sha)], bad_url).await.unwrap());
     }
 }

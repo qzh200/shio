@@ -34,7 +34,6 @@ function setupHandlers(overrides: Record<string, unknown> = {}) {
   invokeMock.mockImplementation(handleInvoke({
     patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(BASE_SETTINGS, args?.patch),
     list_speech_models: ALL_MODELS,
-    download_cuda_runtime: true,
     secret_status: SECRET_STATUS,
     test_asr: { text: "你好世界", detectedLanguage: "zh-CN" },
     clear_api_key: BASE_SETTINGS,
@@ -119,6 +118,7 @@ describe("AsrSection provider and model configuration", () => {
     expect(screen.queryByLabelText("模型目录")).not.toBeInTheDocument();
     await user.click(advanced);
 
+    expect(screen.queryByRole("switch", { name: "使用 GPU 加速" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("模型目录")).toHaveValue("~/.shio/models/sherpa/x-asr-zh-en");
     expect(screen.getByText("本地模型目录；当前模型不可用时下载会自动切换。")).toBeInTheDocument();
 
@@ -309,28 +309,6 @@ describe("AsrProviderFields", () => {
     fireEvent.change(dirInput, { target: { value: "/custom/x-asr-zh-en" } });
     fireEvent.keyDown(dirInput, { key: "Enter" });
     await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ sherpa: { modelDir: "/custom/x-asr-zh-en" } }));
-  });
-
-  it("downloads the CUDA runtime when enabling GPU acceleration and reverts on failure", async () => {
-    const user = userEvent.setup();
-    const onPatch = vi.fn();
-    setupHandlers({ download_cuda_runtime: true });
-    const view = renderWithProviders(<AsrProviderFields idPrefix="guide" value={SHERPA_SETTINGS.asr} onPatch={onPatch} />);
-    await user.click(screen.getByRole("button", { name: "高级选项" }));
-    expect(screen.getByText("Sherpa 本地模型均支持 GPU 推理；部分显卡上可能比 CPU 更慢。")).toBeInTheDocument();
-    await user.click(screen.getByRole("switch", { name: "使用 GPU 加速" }));
-    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ sherpa: { useGpu: true } }));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("download_cuda_runtime"));
-    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("GPU 运行库下载完成"));
-    view.unmount();
-
-    onPatch.mockClear(); invokeMock.mockReset();
-    setupHandlers({ download_cuda_runtime: () => { throw new Error("network down"); } });
-    renderWithProviders(<AsrProviderFields idPrefix="guide" value={SHERPA_SETTINGS.asr} onPatch={onPatch} />);
-    await user.click(screen.getByRole("button", { name: "高级选项" }));
-    await user.click(screen.getByRole("switch", { name: "使用 GPU 加速" }));
-    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith("GPU 运行库下载失败：network down"));
-    await waitFor(() => expect(onPatch).toHaveBeenLastCalledWith({ sherpa: { useGpu: false } }));
   });
 
   it("renders openai fields through AsrProviderFields with an id prefix", async () => {

@@ -511,7 +511,7 @@ fn hash_text(text: &str) -> String {
     text.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
-/// ASR 构建指纹：提供商类型、模型路径 + 文件大小/修改时间、Sherpa 目录/线程数、OpenAI 地址/模型/Key 哈希、GPU 开关与代理。
+/// ASR 构建指纹：提供商类型、模型路径 + 文件大小/修改时间、Sherpa 目录/线程数、OpenAI 地址/模型/Key 哈希、Whisper GPU 开关（Vulkan）与代理。
 fn asr_fingerprint(settings: &Settings) -> String {
     let proxy = format!("{:?}|{}", settings.proxy.mode, settings.proxy.url);
     match settings.asr.provider {
@@ -524,7 +524,7 @@ fn asr_fingerprint(settings: &Settings) -> String {
             format!("whisper_local|{}|{size}|{mtime}|{}|{}", settings.asr.local.model_path, settings.asr.local.use_gpu, settings.asr.local.num_threads)
         }
         AsrProviderKind::OpenAi => format!("openai|{}|{}|{}|{proxy}", settings.asr.openai.base_url, settings.asr.openai.model, hash_text(&settings.asr.openai.api_key)),
-        AsrProviderKind::Sherpa => format!("sherpa|{}|{}|{}|{}|{}|{}", settings.asr.sherpa.model_dir, settings.asr.sherpa.num_threads, settings.asr.sherpa.use_gpu, settings.audio.silence_ms, settings.audio.max_segment_ms, settings.audio.auto_segment),
+        AsrProviderKind::Sherpa => format!("sherpa|{}|{}|{}|{}|{}", settings.asr.sherpa.model_dir, settings.asr.sherpa.num_threads, settings.audio.silence_ms, settings.audio.max_segment_ms, settings.audio.auto_segment),
     }
 }
 /// 翻译器构建指纹：翻译设置与代理的 JSON 哈希（包含服务商/凭据/目标语言变化）。

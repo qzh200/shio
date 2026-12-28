@@ -157,7 +157,7 @@ export const EN_MESSAGES: Record<string, string> = {
   "读取应用列表失败：{error}": "Failed to load application list: {error}", "读取最近会话失败": "Failed to load recent sessions",
   "选择模型": "Select model", "重新翻译会话失败": "Failed to retranslate session", "重新翻译全部": "Retranslate All",
   "重试基础间隔": "Retry Base Delay", "重试失败段": "Retry Failed", "重试次数": "Retries", "错误时发送系统通知": "Notify on Errors",
-  "默认构建已启用 Vulkan；无可用 GPU 时自动回退到 CPU 推理。": "The default build enables Vulkan; inference falls back to CPU automatically when no GPU is available.", "Sherpa 本地模型均支持 GPU 推理；部分显卡上可能比 CPU 更慢。": "All local Sherpa models support GPU inference; may be slower than CPU on some GPUs.", "正在下载 GPU 运行库… {percent}%": "Downloading GPU runtime… {percent}%", "GPU 运行库下载完成": "GPU runtime downloaded", "GPU 运行库下载失败：{error}": "Failed to download GPU runtime: {error}", "音频采集中断时自动重试连接，最多尝试约 10 次。": "Automatically retry capture when it drops, up to about 10 attempts.", "预设样式会统一调整颜色与排版；选择「自定义」可手动设置背景色与透明度。": "Presets adjust colors and layout together; choose “Custom” to set background and opacity manually.", "麦克风增益": "Microphone Gain",
+  "默认构建已启用 Vulkan；无可用 GPU 时自动回退到 CPU 推理。": "The default build enables Vulkan; inference falls back to CPU automatically when no GPU is available.", "音频采集中断时自动重试连接，最多尝试约 10 次。": "Automatically retry capture when it drops, up to about 10 attempts.", "预设样式会统一调整颜色与排版；选择「自定义」可手动设置背景色与透明度。": "Presets adjust colors and layout together; choose “Custom” to set background and opacity manually.", "麦克风增益": "Microphone Gain",
   "（正在播放）": " (playing)",
   "已人工编辑": "Edited", "未翻译": "Not translated",
   "已选 {count} 个会话": "{count} sessions selected",

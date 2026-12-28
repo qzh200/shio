@@ -60,7 +60,6 @@ ts-rs = { version = "12", features = ["serde-compat", "no-serde-warnings"] }
 [features]
 default = ["gpu-vulkan"]
 gpu-vulkan = ["whisper-rs/vulkan"]
-gpu-cuda = ["whisper-rs/cuda"]
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"

@@ -1,4 +1,4 @@
-//! 语音模型目录：Whisper 本地模型与 Sherpa 本地模型（X-ASR-zh-en 离线、Qwen3-ASR 0.6B/1.7B 高精度离线），全部支持 GPU 推理。
+//! 语音模型目录：Whisper 本地模型（GPU 通过 Vulkan）与 Sherpa 本地模型（X-ASR-zh-en 离线、Qwen3-ASR 0.6B/1.7B 高精度离线，CPU）。
 use crate::domain::model::{ModelFileSpec, SpeechModelKind, SpeechModelSpec};
 use crate::domain::settings::ModelDownloadSource;
 use crate::paths;
@@ -117,21 +117,6 @@ pub fn archive_download(spec: &SpeechModelSpec, _source: ModelDownloadSource) ->
         file_name: X_ASR_ZH_EN_ARCHIVE_NAME, url: X_ASR_ZH_EN_ARCHIVE_URL, bytes: X_ASR_ZH_EN_ARCHIVE_BYTES, sha256: X_ASR_ZH_EN_ARCHIVE_SHA256,
     })
 }
-/// GPU 加速（onnxruntime CUDA EP）需要的 CUDA 12 / cuDNN 9 运行库：下载 PyPI 上的 NVIDIA wheel（zip）并解出其中全部 DLL 到数据目录 runtime/cuda。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CudaRuntimeWheel { pub file_name: String, pub url: String, pub bytes: u64, pub sha256: String }
-fn cuda_wheel(file_name: &str, url: &str, bytes: u64, sha256: &str) -> CudaRuntimeWheel {
-    CudaRuntimeWheel { file_name: file_name.to_string(), url: url.to_string(), bytes, sha256: sha256.to_string() }
-}
-static CUDA_RUNTIME_WHEELS: LazyLock<Vec<CudaRuntimeWheel>> = LazyLock::new(|| vec![
-    cuda_wheel("nvidia_cuda_runtime_cu12-12.9.79-py3-none-win_amd64.whl", "https://files.pythonhosted.org/packages/59/df/e7c3a360be4f7b93cee39271b792669baeb3846c58a4df6dfcf187a7ffab/nvidia_cuda_runtime_cu12-12.9.79-py3-none-win_amd64.whl", 3_591_604, "8e018af8fa02363876860388bd10ccb89eb9ab8fb0aa749aaf58430a9f7c4891"),
-    cuda_wheel("nvidia_cublas_cu12-12.9.2.10-py3-none-win_amd64.whl", "https://files.pythonhosted.org/packages/20/e2/fc9a0e985249d873150276d5afb02e39a66817fedbf1a385724393e505ed/nvidia_cublas_cu12-12.9.2.10-py3-none-win_amd64.whl", 553_162_896, "623f43027d40d44ceadf0043f002bd25cf353e8f13ce90b9a87057019f560661"),
-    cuda_wheel("nvidia_cufft_cu12-11.4.1.4-py3-none-win_amd64.whl", "https://files.pythonhosted.org/packages/20/ee/29955203338515b940bd4f60ffdbc073428f25ef9bfbce44c9a066aedc5c/nvidia_cufft_cu12-11.4.1.4-py3-none-win_amd64.whl", 200_067_309, "8e5bfaac795e93f80611f807d42844e8e27e340e0cde270dcb6c65386d795b80"),
-    cuda_wheel("nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-win_amd64.whl", "https://files.pythonhosted.org/packages/52/de/823919be3b9d0ccbf1f784035423c5f18f4267fb0123558d58b813c6ec86/nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-win_amd64.whl", 76_408_187, "72972ebdcf504d69462d3bcd67e7b81edd25d0fb85a2c46d3ea3517666636349"),
-    cuda_wheel("nvidia_cudnn_cu12-9.29.0.40-py3-none-win_amd64.whl", "https://files.pythonhosted.org/packages/3e/fe/ed733d2337cdde5af83f6520778c90d5fe6bd5e5cbca16e368e8392ae5f8/nvidia_cudnn_cu12-9.29.0.40-py3-none-win_amd64.whl", 698_319_054, "69e3b98a4307d9981cdb9503e252a9c7d1d760ded838b5728db98b714ba97088"),
-]);
-pub fn cuda_runtime_wheels() -> &'static [CudaRuntimeWheel] { CUDA_RUNTIME_WHEELS.as_slice() }
-pub fn cuda_runtime_dir_in(data_dir: &std::path::Path) -> PathBuf { data_dir.join("runtime").join("cuda") }
 #[cfg(test)]
 mod tests {
     use super::*; use std::collections::HashSet;
@@ -194,9 +179,5 @@ mod tests {
         let expected = 75u64 * 1024 * 1024;
         assert!(size_within_tolerance(expected, expected) && size_within_tolerance(expected * 95 / 100, expected) && size_within_tolerance(expected * 105 / 100, expected) && !size_within_tolerance(expected * 94 / 100, expected) && !size_within_tolerance(expected * 106 / 100, expected) && size_within_tolerance(1, 0) && !size_within_tolerance(0, 0));
         let missing = SpeechModelSpec { id: "missing-test-model".into(), kind: SpeechModelKind::Sherpa, label: "missing".into(), size_mb: 1, files: vec![ModelFileSpec { file_name: "never-exists.onnx".into(), url_name: "never-exists.onnx".into(), size_mb: 1, bytes: 1024 * 1024, sha256: None }] }; assert!(!is_downloaded(&missing));
-        let wheels = cuda_runtime_wheels();
-        assert_eq!(wheels.len(), 5);
-        assert!(wheels.iter().all(|w| w.url.starts_with("https://files.pythonhosted.org/") && w.file_name.ends_with(".whl") && w.bytes > 1_000_000 && w.sha256.len() == 64));
-        assert_eq!(cuda_runtime_dir_in(&root), root.join("runtime").join("cuda"));
     }
 }

@@ -43,56 +43,6 @@ const SMART_SPLIT_SLACK_MS: u32 = 1000;
 /// 可安全送入离线模型的音频下限（0.1 秒）：X-ASR-zh-en 编码器卷积栈至少需要 7 帧 fbank（25 ms 窗 + 6×10 ms 帧移 = 85 ms，实测 1360 采样），更短输入会让 onnxruntime 抛异常并中止进程。
 const MIN_DECODE_SAMPLES: usize = SAMPLE_RATE as usize / 10;
 fn can_decode(samples: &[f32]) -> bool { samples.len() >= MIN_DECODE_SAMPLES }
-/// GPU 加速需要的 CUDA 12 / cuDNN 9 运行库（onnxruntime CUDA EP 依赖）。
-pub(crate) const CUDA_RUNTIME_DLLS: &[&str] = &[
-    "cudart64_12.dll", "cublasLt64_12.dll", "cublas64_12.dll", "cufft64_11.dll", "nvrtc64_120_0.dll",
-    "cudnn_ops64_9.dll", "cudnn_cnn64_9.dll", "cudnn_adv64_9.dll", "cudnn_graph64_9.dll",
-    "cudnn_heuristic64_9.dll", "cudnn_engines_precompiled64_9.dll", "cudnn_engines_runtime_compiled64_9.dll", "cudnn64_9.dll",
-];
-#[cfg(windows)]
-pub(crate) fn cuda_search_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(exe) = std::env::current_exe() { if let Some(parent) = exe.parent() { dirs.push(parent.to_path_buf()); } }
-    dirs.push(crate::paths::data_dir().join("runtime").join("cuda"));
-    if let Ok(sysroot) = std::env::var("SystemRoot") { dirs.push(PathBuf::from(sysroot).join("System32")); }
-    if let Ok(path) = std::env::var("PATH") { dirs.extend(std::env::split_paths(&path).filter(|p| !p.as_os_str().is_empty())); }
-    dirs
-}
-pub(crate) fn cuda_runtime_missing_in(dirs: &[PathBuf]) -> Vec<&'static str> {
-    CUDA_RUNTIME_DLLS.iter().copied().filter(|dll| !dirs.iter().any(|dir| dir.join(dll).is_file())).collect()
-}
-/// 把放在数据目录 runtime/cuda 下的 CUDA 运行库预加载进进程，避免依赖系统 PATH / 管理员权限安装。
-#[cfg(windows)]
-fn preload_cuda_runtime() {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::System::LibraryLoader::{LoadLibraryW, SetDllDirectoryW};
-    let runtime_dir = crate::paths::data_dir().join("runtime").join("cuda");
-    if !runtime_dir.is_dir() { return; }
-    // 让 onnxruntime_providers_cuda.dll 的依赖库也从 runtime/cuda 解析。
-    let wide_dir: Vec<u16> = runtime_dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    let _ = unsafe { SetDllDirectoryW(PCWSTR(wide_dir.as_ptr())) };
-    for dll in CUDA_RUNTIME_DLLS {
-        let path = runtime_dir.join(dll);
-        if !path.is_file() { continue; }
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-        let _ = unsafe { LoadLibraryW(PCWSTR(wide.as_ptr())) };
-    }
-}
-#[cfg(windows)]
-fn prepare_cuda_runtime() -> AppResult<()> {
-    let missing = cuda_runtime_missing_in(&cuda_search_dirs());
-    if !missing.is_empty() {
-        let runtime_dir = crate::paths::data_dir().join("runtime").join("cuda");
-        return Err(provider_error(PROVIDER_NAME, format!("GPU 加速需要 NVIDIA CUDA 12 与 cuDNN 9 运行库，未找到：{}。请安装 CUDA 12 / cuDNN 9，或把运行库 DLL 放到 {}，或在设置中关闭 GPU 加速", missing.join("、"), runtime_dir.display())));
-    }
-    preload_cuda_runtime();
-    Ok(())
-}
-#[cfg(not(windows))]
-fn prepare_cuda_runtime() -> AppResult<()> {
-    Err(provider_error(PROVIDER_NAME, "GPU 加速目前仅支持 Windows（NVIDIA CUDA 12 / cuDNN 9）；请在设置中关闭 GPU 加速"))
-}
 /// 判断模型目录是否为 Qwen3-ASR 0.6B 离线模型（conv_frontend/encoder/decoder + tokenizer/）。
 pub(crate) fn looks_like_qwen3(dir: &Path) -> bool {
     dir.join("conv_frontend.onnx").is_file()
@@ -166,10 +116,9 @@ fn decode_offline_chunks(recognizer: &OfflineRecognizer, samples: &[f32]) -> Str
 enum SherpaBackend { OfflineXAsr(Arc<OfflineRecognizer>), Qwen3(Arc<OfflineRecognizer>) }
 pub struct SherpaProvider { backend: SherpaBackend }
 impl SherpaProvider {
-    /// 加载本地模型：Qwen3-ASR 与 X-ASR-zh-en 都是离线模型，均支持 CPU / CUDA GPU；X-ASR-zh-en 额外提供伪流式增量解码。
+    /// 加载本地模型：Qwen3-ASR 与 X-ASR-zh-en 都是离线模型，均在 CPU 上运行（sherpa-onnx 在 Windows 上无 Vulkan 执行提供器）；X-ASR-zh-en 额外提供伪流式增量解码。
     pub fn load(cfg: &SherpaConfig) -> AppResult<Self> {
         let dir = crate::providers::expand_tilde(&cfg.model_dir);
-        let provider = if cfg.use_gpu { prepare_cuda_runtime()?; "cuda" } else { "cpu" };
         if looks_like_qwen3(&dir) {
             let mut config = OfflineRecognizerConfig::default();
             config.model_config.qwen3_asr = OfflineQwen3ASRModelConfig {
@@ -181,7 +130,7 @@ impl SherpaProvider {
             };
             config.model_config.tokens = Some(String::new());
             config.model_config.num_threads = cfg.num_threads.clamp(1, 16) as i32;
-            config.model_config.provider = Some(provider.into());
+            config.model_config.provider = Some("cpu".into());
             let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| provider_error(PROVIDER_NAME, format!("加载 Qwen3-ASR 模型失败：{}", dir.display())))?;
             return Ok(Self { backend: SherpaBackend::Qwen3(Arc::new(recognizer)) });
         }
@@ -196,7 +145,7 @@ impl SherpaProvider {
         };
         config.model_config.tokens = Some(tokens.to_string_lossy().into_owned());
         config.model_config.num_threads = cfg.num_threads.clamp(1, 16) as i32;
-        config.model_config.provider = Some(provider.into());
+        config.model_config.provider = Some("cpu".into());
         config.decoding_method = Some("greedy_search".into());
         let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| provider_error(PROVIDER_NAME, format!("加载 X-ASR-zh-en 模型失败：{}", dir.display())))?;
         Ok(Self { backend: SherpaBackend::OfflineXAsr(Arc::new(recognizer)) })
@@ -406,7 +355,7 @@ mod tests {
         assert!(!looks_like_qwen3(&qwen3) && !is_usable_model_dir(&qwen3));
         assert!(!looks_like_offline_x_asr(&dir.path().join("absent")));
         // 加载失败：旧流式目录或缺失目录被拒绝
-        let cfg = SherpaConfig { model_dir: legacy.to_string_lossy().into_owned(), download_source: Default::default(), num_threads: 99, use_gpu: false };
+        let cfg = SherpaConfig { model_dir: legacy.to_string_lossy().into_owned(), download_source: Default::default(), num_threads: 99 };
         let err = SherpaProvider::load(&cfg).err().expect("legacy streaming dir should be rejected");
         assert!(err.to_string().contains("未找到可用的本地识别模型"));
         let mut missing_cfg = cfg.clone(); missing_cfg.model_dir = dir.path().join("absent").to_string_lossy().into_owned();
@@ -470,19 +419,6 @@ mod tests {
         assert!(!can_decode(&[]));
         assert!(can_decode(&vec![0.0; MIN_DECODE_SAMPLES]));
         assert!(can_decode(&vec![0.0; MIN_DECODE_SAMPLES + 1]));
-    }
-    #[test]
-    fn cuda_runtime_missing_lists_unavailable_dlls() {
-        let dir = tempfile::tempdir().unwrap();
-        let empty = dir.path().join("empty"); std::fs::create_dir_all(&empty).unwrap();
-        let missing = cuda_runtime_missing_in(std::slice::from_ref(&empty));
-        assert_eq!(missing.len(), CUDA_RUNTIME_DLLS.len());
-        for dll in CUDA_RUNTIME_DLLS { touch(&empty.join(dll), b"x"); }
-        assert!(cuda_runtime_missing_in(std::slice::from_ref(&empty)).is_empty());
-        let second = dir.path().join("second"); std::fs::create_dir_all(&second).unwrap();
-        std::fs::remove_file(empty.join("cudart64_12.dll")).unwrap();
-        touch(&second.join("cudart64_12.dll"), b"x");
-        assert!(cuda_runtime_missing_in(&[empty, second]).is_empty());
     }
     #[test]
     fn quantize_matches_i16_roundtrip() {

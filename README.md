@@ -30,7 +30,7 @@ Built with **Tauri 2** (Rust backend) and **React 18 + TypeScript + Tailwind CSS
 
 ## Highlights
 
-- **Local speech recognition** — X-ASR-zh-en Zipformer transducer (~168 MB, Chinese + English, punctuation, live partials via incremental re-decoding, CPU or CUDA GPU) is the recommended model. Qwen3-ASR 0.6B (~941 MB) and 1.7B (~2.3 GB) are available for accuracy-focused use (whole-segment decoding without live partials, CPU or CUDA GPU). Whisper `large-v3-turbo` (547 MB, Vulkan GPU or CPU) and any OpenAI-compatible ASR endpoint are also supported. Every local model supports GPU inference.
+- **Local speech recognition** — X-ASR-zh-en Zipformer transducer (~168 MB, Chinese + English, punctuation, live partials via incremental re-decoding, CPU) is the recommended model. Qwen3-ASR 0.6B (~941 MB) and 1.7B (~2.3 GB) are available for accuracy-focused use (whole-segment decoding without live partials, CPU). Whisper `large-v3-turbo` (547 MB, Vulkan GPU or CPU) and any OpenAI-compatible ASR endpoint are also supported. GPU acceleration uses Vulkan only (Whisper); Sherpa models run on CPU.
 - **Flexible translation** — Google Translate, DeepL (free / Pro), LLM via any OpenAI-compatible API (Ollama, LM Studio, DeepSeek, SiliconFlow, OpenAI, OpenRouter, …), or a custom HTTP endpoint. Retries with backoff, LRU cache, bidirectional mode, speculative translation for partial results, and a system proxy mode.
 - **Always-on-top subtitle overlay** — transparent, draggable, resizable, click-through, edge-snapping, per-monitor position memory, stacked or side-by-side layouts, style presets, custom fonts, text shadow/stroke, and live preview in settings.
 - **Complete local history** — SQLite WAL + FTS5 full-text search, pagination with virtual scrolling, segment editing, favorites, batch retranslate/delete, audio playback, and Markdown / SRT / TXT export (bilingual, original, or translated).
@@ -78,15 +78,15 @@ Built with **Tauri 2** (Rust backend) and **React 18 + TypeScript + Tailwind CSS
 
 | Backend | Model | Runs on | Notes |
 | --- | --- | --- | --- |
-| **Sherpa / X-ASR-zh-en** (recommended) | X-ASR-zh-en offline Zipformer transducer, int8, ~168 MB | Local CPU or CUDA GPU | Chinese + English, punctuation, live partials via incremental re-decoding |
-| **Sherpa / Qwen3-ASR** (high accuracy) | Qwen3-ASR 0.6B, int8, ~941 MB | Local CPU or CUDA GPU | Chinese + English, punctuation, higher accuracy; whole-segment decoding without live partials |
-| **Sherpa / Qwen3-ASR 1.7B** (max accuracy) | Qwen3-ASR 1.7B, int8, ~2.3 GB | Local CPU or CUDA GPU | Chinese + English, punctuation, highest accuracy; whole-segment decoding without live partials |
+| **Sherpa / X-ASR-zh-en** (recommended) | X-ASR-zh-en offline Zipformer transducer, int8, ~168 MB | Local CPU | Chinese + English, punctuation, live partials via incremental re-decoding |
+| **Sherpa / Qwen3-ASR** (high accuracy) | Qwen3-ASR 0.6B, int8, ~941 MB | Local CPU | Chinese + English, punctuation, higher accuracy; whole-segment decoding without live partials |
+| **Sherpa / Qwen3-ASR 1.7B** (max accuracy) | Qwen3-ASR 1.7B, int8, ~2.3 GB | Local CPU | Chinese + English, punctuation, highest accuracy; whole-segment decoding without live partials |
 | **Whisper** | `ggml-large-v3-turbo-q5_0.bin`, 547 MB | Local GPU (Vulkan, default build) or CPU | Multilingual, whole-segment decoding |
 | **OpenAI-compatible** | Your configured model | Remote API | Any `/v1/audio/transcriptions` endpoint |
 
 - Model downloads support an official source and a mirror, verified by exact size and SHA-256. Onboarding can download the recommended model in one click.
-- Optional CUDA build feature (`gpu-cuda`); the default build uses Vulkan (`gpu-vulkan`) and a CPU-only build is available with `--no-default-features`.
-- Optional GPU inference for all local Sherpa models (X-ASR-zh-en, Qwen3-ASR): enable “Use GPU Acceleration” under ASR → Advanced; requires an NVIDIA GPU with CUDA 12 / cuDNN 9 runtime libraries (downloaded automatically into `~/.shio/runtime/cuda` on first use; a system-wide installation is used if already present). GPU inference may be slower than CPU on some GPUs; compare before keeping it enabled.
+- GPU acceleration uses Vulkan (`gpu-vulkan`, the default build; CPU-only build with `--no-default-features`). Whisper enables it with “Use GPU Acceleration” under ASR → Advanced and falls back to CPU when no Vulkan GPU is available. No CUDA toolkit or extra runtime download is needed.
+- Sherpa local models (X-ASR-zh-en, Qwen3-ASR) run on CPU: sherpa-onnx / ONNX Runtime has no Vulkan execution provider on Windows.
 
 ### Translation
 
@@ -135,7 +135,7 @@ Built with **Tauri 2** (Rust backend) and **React 18 + TypeScript + Tailwind CSS
 
 ```bash
 pnpm install
-pnpm fetch:sherpa     # first run: download sherpa-onnx win-x64 CUDA shared runtime libs to src-tauri/vendor/sherpa/lib
+pnpm fetch:sherpa     # first run: download sherpa-onnx win-x64 CPU shared runtime libs to src-tauri/vendor/sherpa/lib
 pnpm tauri dev        # full desktop app
 ```
 
@@ -153,8 +153,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test && cargo
 ### Build options
 
 - **CPU-only Rust build**: `cargo build --no-default-features` (disables `gpu-vulkan`).
-- **CUDA build**: `cargo build --features gpu-cuda`.
-- `sherpa-onnx` uses the official CUDA shared runtime (`features = ["shared"]`); `pnpm fetch:sherpa` downloads the DLLs and import libs to `src-tauri/vendor/sherpa/lib`, and the installer places `onnxruntime.dll` and the other 3 DLLs next to the exe (taking precedence over same-named DLLs in system directories). CUDA 12 / cuDNN 9 runtime libraries are not bundled; enabling GPU acceleration downloads them into `~/.shio/runtime/cuda` (a system-wide installation is used if already present).
+- `sherpa-onnx` uses the official CPU shared runtime (`features = ["shared"]`); `pnpm fetch:sherpa` downloads the DLLs and import libs to `src-tauri/vendor/sherpa/lib`, and the installer places `onnxruntime.dll` and the other 2 DLLs next to the exe (taking precedence over same-named DLLs in system directories). No CUDA runtime libraries are needed.
 - `src-tauri/third_party/whisper-rs-sys` is a patched copy of `whisper-rs-sys` 0.15.0 (an include guard in `rte.glsl` for Vulkan SDK 1.4.370+ shaderc). Do not remove `.cargo/config.toml` — it pins whisper.cpp optimization flags and SQLCipher settings.
 
 ## Project structure
