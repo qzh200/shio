@@ -4,6 +4,7 @@ import { ArrowDown, AudioLines, Eye, EyeOff, Focus, Lock, Minus, PanelTopClose, 
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ContextMenu, useContextMenu, type ContextMenuItem } from "@/components/layout/ContextMenu";
+import { levelRatio } from "@/lib/audioLevel";
 import { useI18n } from "@/lib/i18n";
 import { PHASE_META, sessionPhase } from "@/lib/pipeline-status";
 import { cn } from "@/lib/utils";
@@ -19,8 +20,8 @@ const originalCls = "overlay-text m-0 whitespace-pre-wrap break-words font-norma
 const interimCls = "overlay-text m-0 font-medium tracking-[-0.01em] text-ink-muted motion-safe:animate-pulse";
 
 function LevelBars({ level }: { level: number }) {
-  const clamped = Math.min(1, Math.max(0, level));
-  return <span aria-hidden="true" className="pointer-events-none flex h-3.5 items-center gap-[2.5px]">{[0.4, 0.9, 0.6, 0.78].map((factor, index) => <span key={index} className="w-[2.5px] rounded-full bg-primary transition-[height] duration-100 ease-out" style={{ height: `${Math.max(3, Math.round(clamped * factor * 13))}px` }} />)}</span>;
+  const ratio = levelRatio(level);
+  return <span aria-hidden="true" className="pointer-events-none flex h-3.5 items-center gap-[2.5px]">{[0.4, 0.9, 0.6, 0.78].map((factor, index) => <span key={index} className="w-[2.5px] rounded-full bg-primary transition-[height] duration-100 ease-out" style={{ height: `${Math.max(3, Math.round(ratio * factor * 13))}px` }} />)}</span>;
 }
 function OverlayIconButton({ label, tooltip, onClick, pressed, disabled, children }: { label: string; tooltip: string; onClick: () => void; pressed?: boolean; disabled?: boolean; children: ReactNode }) {
   return <Tooltip><TooltipTrigger asChild><button type="button" aria-label={label} aria-pressed={pressed} disabled={disabled} onClick={onClick} className={cn(iconBtnCls, pressed && "bg-primary/20 text-primary hover:bg-primary/25 hover:text-primary")}>{children}</button></TooltipTrigger><TooltipContent side="bottom">{tooltip}</TooltipContent></Tooltip>;
@@ -49,27 +50,27 @@ function OverlayLine({ id, enter, transition, opacity, dir, className, style, ch
   return <motion.div data-testid={`overlay-line-${id}`} initial={enter} animate={{ opacity, y: 0 }} transition={transition} dir={dir} className={className} style={style}>{children}</motion.div>;
 }
 interface OverlayCardProps {
-  settings: OverlaySettings; lines: SubtitleSegment[]; interim: InterimSubtitle | null; state: PipelineState; level: number; theme: ResolvedTheme; privacyMode?: boolean; translationEnabled?: boolean;
+  settings: OverlaySettings; lines: SubtitleSegment[]; interims: InterimSubtitle[]; state: PipelineState; level: number; theme: ResolvedTheme; privacyMode?: boolean; translationEnabled?: boolean;
   onStart: () => void; onStop: () => void; onHide: () => void; onOpenMain: () => void; onOpenOverlaySettings: () => void; onToggleShowOriginal: () => void; onToggleShowTranslation: () => void; onPatchSettings: (patch: Partial<OverlaySettings>) => void;
   onPause: () => void; onResume: () => void; onAdjustFontSize: (delta: number) => void; onResetPosition: () => void;
 }
 export function OverlayCard({
-  settings, lines, interim, state, level, theme, privacyMode = false, translationEnabled = true,
+  settings, lines, interims, state, level, theme, privacyMode = false, translationEnabled = true,
   onStart, onStop, onHide, onOpenMain, onOpenOverlaySettings, onToggleShowOriginal, onToggleShowTranslation, onPatchSettings, onPause, onResume, onAdjustFontSize, onResetPosition,
 }: OverlayCardProps) {
   const { t } = useI18n();
   const reducedMotion = useReducedMotion() ?? false, meta = PHASE_META[sessionPhase(state.phase)], pulse = state.running && state.phase !== "idle" && state.phase !== "error" && state.phase !== "paused";
   const dragAttr = settings.locked ? {} : { "data-tauri-drag-region": "" };
   const resolved = resolveOverlayStyle(settings, theme), effects = resolveOverlayTextEffects(settings, resolved.darkSurface);
-  const entryCount = Math.max(1, lines.length + (interim ? 1 : 0));
+  const entryCount = Math.max(1, lines.length + interims.length);
   const effectiveFontSize = settings.autoFont ? Math.min(48, Math.max(14, settings.height / (entryCount * 1.7))) : settings.fontSize;
   const enter = reducedMotion ? false : { opacity: 0, y: 6 }, transition: Transition = reducedMotion ? { duration: 0 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] };
   const [idle, setIdle] = useState(false), [stickToBottom, setStickToBottom] = useState(true), [pure, setPure] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const { menu: contextMenuState, open: openContextMenu, close: closeContextMenu } = useContextMenu();
-  useEffect(() => { setIdle(false); if (!state.running || state.phase === "paused") return; const timer = window.setTimeout(() => setIdle(true), IDLE_FADE_MS); return () => window.clearTimeout(timer); }, [state.running, state.phase, lines, interim]);
+  useEffect(() => { setIdle(false); if (!state.running || state.phase === "paused") return; const timer = window.setTimeout(() => setIdle(true), IDLE_FADE_MS); return () => window.clearTimeout(timer); }, [state.running, state.phase, lines, interims]);
   useEffect(() => { if (lines.length === 0) setStickToBottom(true); }, [lines.length]);
-  useEffect(() => { if (!stickToBottom) return; const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight; }, [lines, interim, stickToBottom]);
+  useEffect(() => { if (!stickToBottom) return; const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight; }, [lines, interims, stickToBottom]);
   const handleScroll = (event: UIEvent<HTMLDivElement>) => { const el = event.currentTarget; setStickToBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 16); };
   const jumpToLatest = () => { setStickToBottom(true); const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight; };
   // minimal 预设沿用主题的 --text-strong / --text-muted，避免覆盖为自引用变量；其余预设按解析出的文字颜色派生弱化色。
@@ -90,7 +91,7 @@ export function OverlayCard({
     ];
     openContextMenu(event, items);
   };
-  const emptyState = lines.length === 0 && interim === null, controlsVisible = emptyState || Boolean(state.error);
+  const emptyState = lines.length === 0 && interims.length === 0, controlsVisible = emptyState || Boolean(state.error);
   return (
     <OverlayFrame idle={idle} reducedMotion={reducedMotion} onContextMenu={handleContextMenu}>
       <OverlaySurface contrast={resolved.contrast} style={surfaceStyle} />
@@ -154,12 +155,12 @@ export function OverlayCard({
                       </OverlayLine>
                     );
                   })}
-                  {interim ? (
-                    <motion.div key={`interim-${interim.sessionId}-${interim.interimId}`} data-testid="overlay-interim" initial={enter} animate={{ opacity: 1, y: 0 }} transition={transition} className="flex shrink-0 flex-col gap-0.5">
+                  {interims.map((interim) => (
+                    <motion.div key={`interim-${interim.sessionId}-${interim.interimId}`} data-testid={`overlay-interim-${interim.interimId}`} initial={enter} animate={{ opacity: 1, y: 0 }} transition={transition} className="flex shrink-0 flex-col gap-0.5">
                       {translationEnabled && settings.showTranslation ? <p className={interimCls} style={textEffectStyle("0.86em")} dir={textDirection(interim.targetLang, settings.autoDirection)}>{interim.translated && interim.translated.trim().length > 0 ? interim.translated : t("翻译中…")}</p> : null}
                       {!translationEnabled || !settings.showTranslation || settings.showOriginal ? <p className={originalCls} style={textEffectStyle("0.78em")} dir={textDirection(interim.detectedLang, settings.autoDirection)}>{interim.original}</p> : null}
                     </motion.div>
-                  ) : null}
+                  ))}
                 </AnimatePresence>
               </div>
             </OverlayScroll>

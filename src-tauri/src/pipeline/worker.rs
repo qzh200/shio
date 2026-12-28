@@ -295,9 +295,12 @@ pub(crate) async fn translate_and_persist(segment: RecognizedSegment, ctx: &Work
         -(segment.interim_id as i64)
     };
     state.record(&segment.text, translated.as_deref().or(translated_secondary.as_deref()));
-    (ctx.cfg.sink)(PipelineEvent::Subtitle(SubtitleSegment {
-        id, session_id: ctx.session_id, ts_ms: segment.ts_ms, original: segment.text, translated, translated_secondary,
-        detected_lang: segment.detected_lang, target_lang, duration_ms: segment.duration_ms, latency_ms,
-        edited: false, translation_skipped, asr_ms: segment.asr_ms, translate_ms,
-    }));
+    (ctx.cfg.sink)(PipelineEvent::Subtitle {
+        segment: SubtitleSegment {
+            id, session_id: ctx.session_id, ts_ms: segment.ts_ms, original: segment.text, translated, translated_secondary,
+            detected_lang: segment.detected_lang, target_lang, duration_ms: segment.duration_ms, latency_ms,
+            edited: false, translation_skipped, asr_ms: segment.asr_ms, translate_ms,
+        },
+        interim_id: segment.interim_id,
+    });
 }

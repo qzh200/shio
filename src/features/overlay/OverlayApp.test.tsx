@@ -141,25 +141,50 @@ describe("OverlayApp", () => {
   });
   it("renders partial translated text from interim subtitles", async () => {
     await ready(); await emit(["subtitle-interim", { sessionId: 1, interimId: 3, tsMs: 0, original: "hel", detectedLang: "en", durationMs: 0, translated: "你", targetLang: "zh-CN" }]);
-    const interim = await screen.findByTestId("overlay-interim");
+    const interim = await screen.findByTestId("overlay-interim-3");
     expect(interim).toHaveTextContent("你"); expect(interim).not.toHaveTextContent("翻译中…"); expect(interim).toHaveTextContent("hel");
   });
   it("shows original-only interim subtitles without a translating placeholder when translation is disabled", async () => {
     const base = makeSettings();
     await ready({ ...base, translation: { ...base.translation, enabled: false }, overlay: { ...base.overlay, showOriginal: false, showTranslation: true } });
     await emit(["pipeline-state", RUNNING_STATE], ["subtitle-interim", { sessionId: 1, interimId: 4, tsMs: 0, original: "hel", detectedLang: "en", durationMs: 0 }]);
-    const interim = await screen.findByTestId("overlay-interim");
+    const interim = await screen.findByTestId("overlay-interim-4");
     expect(interim).toHaveTextContent("hel");
     expect(interim).not.toHaveTextContent("翻译中…");
   });
-  it("clears the interim subtitle by session even when the final text differs", async () => {
+  it("clears the matching interim subtitle by interimId even when the final text differs", async () => {
     await ready();
     await emit(["subtitle-interim", { sessionId: 1, interimId: 3, tsMs: 0, original: "hel", detectedLang: "en", durationMs: 0 }]);
-    expect(await screen.findByTestId("overlay-interim")).toHaveTextContent("hel");
-    await emit(["subtitle", { ...SEGMENT, sessionId: 2, id: 8, original: "other", translated: "其他", translatedSecondary: null }]);
-    expect(screen.getByTestId("overlay-interim")).toBeInTheDocument();
-    await emit(["subtitle", { ...SEGMENT, id: 9, original: "hello world", translated: "你好世界", translatedSecondary: null }]);
-    await waitFor(() => expect(screen.queryByTestId("overlay-interim")).not.toBeInTheDocument());
+    expect(await screen.findByTestId("overlay-interim-3")).toHaveTextContent("hel");
+    await emit(["subtitle", { ...SEGMENT, sessionId: 2, id: 8, original: "other", translated: "其他", translatedSecondary: null, interimId: 2 }]);
+    expect(screen.getByTestId("overlay-interim-3")).toBeInTheDocument();
+    await emit(["subtitle", { ...SEGMENT, id: 9, original: "hello world", translated: "你好世界", translatedSecondary: null, interimId: 3 }]);
+    await waitFor(() => expect(screen.queryByTestId("overlay-interim-3")).not.toBeInTheDocument());
+  });
+  it("keeps every recognized segment visible until its translation arrives", async () => {
+    await ready();
+    await emit(
+      ["pipeline-state", RUNNING_STATE],
+      ["subtitle-interim", { sessionId: 1, interimId: 1, tsMs: 0, original: "first", detectedLang: "en", durationMs: 0 }],
+      ["subtitle-interim", { sessionId: 1, interimId: 1, tsMs: 0, original: "first done", detectedLang: "en", durationMs: 0 }],
+      ["subtitle-interim", { sessionId: 1, interimId: 2, tsMs: 0, original: "second", detectedLang: "en", durationMs: 0 }],
+    );
+    expect(await screen.findByTestId("overlay-interim-1")).toHaveTextContent("first done");
+    expect(screen.getByTestId("overlay-interim-2")).toHaveTextContent("second");
+    expect(screen.getAllByText("翻译中…")).toHaveLength(2);
+    await emit(["subtitle", { ...SEGMENT, id: 10, original: "first done", translated: "第一", translatedSecondary: null, interimId: 1 }]);
+    await waitFor(() => expect(screen.queryByTestId("overlay-interim-1")).not.toBeInTheDocument());
+    expect(screen.getByTestId("overlay-interim-2")).toBeInTheDocument();
+    expect(await screen.findByText("第一")).toBeInTheDocument();
+    await emit(["subtitle", { ...SEGMENT, id: 11, original: "second", translated: "第二", translatedSecondary: null, interimId: 2 }]);
+    await waitFor(() => expect(screen.queryByTestId("overlay-interim-2")).not.toBeInTheDocument());
+    await emit(
+      ["subtitle-interim", { sessionId: 1, interimId: 4, tsMs: 0, original: "a,", detectedLang: "en", durationMs: 0 }],
+      ["subtitle-interim", { sessionId: 1, interimId: 5, tsMs: 0, original: "b.", detectedLang: "en", durationMs: 0 }],
+      ["subtitle", { ...SEGMENT, id: 12, original: "a, b.", translated: "甲乙", translatedSecondary: null, interimId: 5 }],
+    );
+    await waitFor(() => expect(screen.queryByTestId("overlay-interim-4")).not.toBeInTheDocument());
+    expect(screen.queryByTestId("overlay-interim-5")).not.toBeInTheDocument();
   });
   it("uses RTL direction for RTL target languages when autoDirection is enabled", async () => {
     await ready(); await emit(["subtitle", { ...SEGMENT, id: 21, original: "hello", translated: "مرحبا", targetLang: "ar-SA", translatedSecondary: null }]);

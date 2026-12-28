@@ -2,6 +2,27 @@
 //! 并按字符数比例把音频采样分配给各条字幕。流式模型在识别过程中按标点切分音频，不走这里。
 /// 句末与分句标点：识别出这些标点后在标点处切分（小数点、千分位逗号等数字内标点不切分）。
 fn is_split_punctuation(ch: char) -> bool { matches!(ch, '。' | '！' | '？' | '!' | '?' | '；' | ';' | '.' | '…' | '，' | ',' | '：' | ':') }
+/// 句末标点：出现后视为一句话结束，可以独立成字幕。
+pub(crate) fn ends_sentence_punctuation(text: &str) -> bool {
+    text.trim_end().chars().next_back().is_some_and(|ch| matches!(ch, '。' | '！' | '？' | '!' | '?' | '；' | ';' | '.' | '…'))
+}
+/// 分句标点：逗号、冒号；后面仍是同一句，短片段应并入下一段。
+pub(crate) fn ends_clause_punctuation(text: &str) -> bool {
+    text.trim_end().chars().next_back().is_some_and(|ch| matches!(ch, '，' | ',' | '：' | ':'))
+}
+/// 拼接两段识别文本：英文/ASCII 词之间补空格，中文之间直接相连。
+pub(crate) fn join_text(left: &str, right: &str) -> String {
+    let left = left.trim_end(); let right = right.trim_start();
+    if left.is_empty() { return right.to_string(); }
+    if right.is_empty() { return left.to_string(); }
+    let ascii_left = left.chars().next_back().is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, ',' | '.' | '!' | '?' | ':' | ';' | ')' | '"' | '\''));
+    let ascii_right = right.chars().next().is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '"' | '\'' | '('));
+    let mut out = String::with_capacity(left.len() + right.len() + 1);
+    out.push_str(left);
+    if ascii_left && ascii_right { out.push(' '); }
+    out.push_str(right);
+    out
+}
 /// 数字之间的 `.` 或 `,`（如 3.14、1,000）不作为切分标点。
 fn between_digits(text: &str, index: usize, ch: char) -> bool {
     if ch != '.' && ch != ',' { return false; }
@@ -52,12 +73,25 @@ pub(crate) fn split_text_at_punctuation(text: &str) -> Vec<String> {
     if pieces.is_empty() { let trimmed = text.trim(); if !trimmed.is_empty() { pieces.push(trimmed.to_string()); } }
     pieces
 }
+/// 合并过短的逗号/冒号片段：同一句内的分句标点后面还有内容时，不在这里切断；总长度超过上限才独立成段。
+fn coalesce_clause_fragments(texts: Vec<String>) -> Vec<String> {
+    const MAX_COALESCED_CHARS: usize = 120;
+    let mut out: Vec<String> = Vec::new();
+    let mut pending: Option<String> = None;
+    for text in texts {
+        let current = match pending.take() { Some(previous) => join_text(&previous, &text), None => text };
+        let chars = current.chars().filter(|ch| !ch.is_whitespace()).count();
+        if ends_clause_punctuation(&current) && chars < MAX_COALESCED_CHARS { pending = Some(current); } else { out.push(current); }
+    }
+    if let Some(last) = pending { out.push(last); }
+    out
+}
 /// 一条拆分后的字幕文本及其在原始音频中的采样区间（`start..end`）。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextPiece { pub text: String, pub start_sample: usize, pub end_sample: usize }
 /// 按标点拆分文本，并按非空白字符数比例分配采样区间；不拆分时返回单条完整区间。
 pub(crate) fn split_text_pieces(text: &str, sample_len: usize) -> Vec<TextPiece> {
-    let texts = split_text_at_punctuation(text);
+    let texts = coalesce_clause_fragments(split_text_at_punctuation(text));
     if texts.len() <= 1 {
         return vec![TextPiece { text: texts.into_iter().next().unwrap_or_default(), start_sample: 0, end_sample: sample_len }];
     }
@@ -103,15 +137,17 @@ mod tests {
     #[test]
     fn allocates_samples_proportionally_with_full_coverage() {
         let pieces = split_text_pieces("abcd, efgh. ijkl", 1000);
-        assert_eq!(pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), vec!["abcd,", "efgh.", "ijkl"]);
-        assert_eq!((pieces[0].start_sample, pieces[0].end_sample), (0, 357));
-        assert_eq!((pieces[1].start_sample, pieces[1].end_sample), (357, 714));
-        assert_eq!((pieces[2].start_sample, pieces[2].end_sample), (714, 1000));
+        assert_eq!(pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), vec!["abcd, efgh.", "ijkl"]);
+        assert_eq!((pieces[0].start_sample, pieces[0].end_sample), (0, 714));
+        assert_eq!((pieces[1].start_sample, pieces[1].end_sample), (714, 1000));
         let whole = split_text_pieces("single sentence", 1000);
         assert_eq!(whole, vec![TextPiece { text: "single sentence".into(), start_sample: 0, end_sample: 1000 }]);
         let tiny = split_text_pieces("a, b, c", 2);
-        assert_eq!(tiny.len(), 3);
-        assert!(tiny.iter().all(|p| p.start_sample <= p.end_sample && p.end_sample <= 2));
-        assert_eq!((tiny[0].start_sample, tiny[2].end_sample), (0, 2));
+        assert_eq!(tiny.len(), 1);
+        assert_eq!((tiny[0].start_sample, tiny[0].end_sample), (0, 2));
+        let merged = split_text_pieces("Verification, both runtime and formal are great tools. Require judgment.", 1600);
+        assert_eq!(merged.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), vec!["Verification, both runtime and formal are great tools.", "Require judgment."]);
+        let long_clause = split_text_pieces(&format!("{}, next sentence.", "a".repeat(130)), 1600);
+        assert_eq!(long_clause.len(), 2);
     }
 }
