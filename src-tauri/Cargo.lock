@@ -4317,6 +4317,7 @@ dependencies = [
  "bzip2 0.6.1",
  "chrono",
  "dirs 6.0.0",
+ "flate2",
  "futures-util",
  "hound",
  "keyring",
@@ -4343,6 +4344,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "time",
+ "tinyasr",
  "tokio",
  "ts-rs",
  "uuid",
@@ -5390,6 +5392,10 @@ dependencies = [
  "num-conv",
  "time-core",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "tinystr"

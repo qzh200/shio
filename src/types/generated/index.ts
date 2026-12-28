@@ -63,6 +63,7 @@ export type { SpeechModelSpec } from "./SpeechModelSpec";
 export type { SpeechModelStatus } from "./SpeechModelStatus";
 export type { SubtitleSegment } from "./SubtitleSegment";
 export type { ThemeMode } from "./ThemeMode";
+export type { TinyAsrConfig } from "./TinyAsrConfig";
 export type { TranslationProviderKind } from "./TranslationProviderKind";
 export type { TranslationSettings } from "./TranslationSettings";
 export type { TranslationTestOutput } from "./TranslationTestOutput";
