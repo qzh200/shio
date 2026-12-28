@@ -134,7 +134,7 @@ function usePipelineState(): UsePipelineResult {
       }
       setDroppedSegments(dropped);
     }));
-    // 媒体导入失败已由任务行与 toast 展示，不再重复进入全局错误横幅。
+    // 媒体导入失败已由任务行与 toast 展示，不再重复进入全局错误弹窗。
     subs.add(onPipelineError((payload) => {
       if (payload.phase === "media") return;
       const run = runRef.current;

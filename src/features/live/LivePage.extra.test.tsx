@@ -65,9 +65,9 @@ describe("LivePage extra interactions", () => {
   it("uses the requested original-only mode when retrying an audio start error", async () => {
     const user = userEvent.setup();
     await renderLive();
+    await user.click(await screen.findByRole("button", { name: "只看原文" }));
     await emit(["pipeline-error", { phase: "音频", message: "device unavailable" }]);
-    await user.click(screen.getByRole("button", { name: "只看原文" }));
-    await user.click(screen.getByRole("button", { name: "重新开始" }));
+    await user.click(await screen.findByRole("button", { name: "重新开始" }));
     expect(invokeMock).toHaveBeenCalledWith("start_session", { resume: false, options: { translationEnabled: false } });
   });
 

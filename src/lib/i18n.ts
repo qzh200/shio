@@ -62,7 +62,7 @@ export const EN_MESSAGES: Record<string, string> = {
   "查看历史记录": "View History", "字幕流": "Subtitle feed", "回到最新": "Jump to latest", "正在读取引擎配置…": "Loading engine configuration…", "会话控制": "Session controls",
   "暂停": "Pause", "正在启动…": "Starting…", "正在停止…": "Stopping…", "停止翻译": "Stop", "开始翻译": "Start",
   "开始前请先修复以下配置": "Fix the following before starting", "去检查设置": "Open Settings", "音频采集出错": "Audio capture error", "语音识别出错": "Speech recognition error", "翻译出错": "Translation error",
-  "保存记录失败": "Failed to save record", "处理出错": "Processing error", "重新开始": "Restart", "检查设置": "Check Settings", "关闭错误提示": "Dismiss error",
+  "保存记录失败": "Failed to save record", "处理出错": "Processing error", "重新开始": "Restart", "检查设置": "Check Settings",
   "会话已结束": "Session ended", "切换音频来源": "Switch Audio Source", "切换音频来源会结束当前的翻译会话，并使用新的音频设置立即开始一个新的会话。": "Switching the audio source ends the current translation session and immediately starts a new one with the new audio settings.", "确认切换": "Switch", "停止当前会话失败": "Failed to stop current session",
   "启动新会话失败": "Failed to start new session", "SRT 字幕 (.srt)": "SRT Subtitles (.srt)", "通用播放器字幕，时间相对会话开始": "Standard player subtitles with timestamps relative to session start", "清空历史记录": "Clear History",
   "将删除全部 {count} 个会话及其字幕记录，此操作不可撤销。": "This will delete all {count} sessions along with their subtitles. This action cannot be undone.", "确认清空": "Confirm clear", "删除会话": "Delete Session", "将删除该会话及其全部字幕记录，此操作不可撤销。": "This deletes the session and all of its subtitles. This action cannot be undone.", "确认删除": "Delete",
