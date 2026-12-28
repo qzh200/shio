@@ -6,6 +6,7 @@ import { handleInvoke } from "@/test/tauri";
 import { renderWithProviders } from "@/test/render";
 import type { EngineReadiness, PipelineState, SubtitleSegment } from "@/types";
 import { LivePage, type LivePageProps } from "./LivePage";
+import { ResumeSessionDialog } from "./ResumeSessionDialog";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 const bus = await vi.hoisted(async () => (await import("@/test/tauri")).createEventMocks());
@@ -164,6 +165,7 @@ describe("LivePage extra interactions", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "开始会话" })).toBeEnabled());
     await user.click(screen.getByRole("button", { name: "开始会话" }));
     await screen.findByRole("button", { name: "停止会话" });
+    await emit(["pipeline-state", { ...RUNNING, effective: { asrProvider: "sherpa", translationProvider: "google", targetLanguage: "zh-CN", saveHistory: true, keepAudio: false } }]);
     await user.click(screen.getByRole("button", { name: "麦克风" }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("切换音频来源");
@@ -202,8 +204,8 @@ describe("LivePage extra interactions", () => {
   it("reports open session dismissal failures and dropped-segment warnings", async () => {
     const user = userEvent.setup();
     setupInvoke({ last_open_session: OPEN_SESSION, end_open_session: () => { throw new Error("close failed"); } });
-    renderWithProviders(<LivePage />, { pipeline: true });
-    await screen.findByTestId("open-session-banner");
+    renderWithProviders(<><LivePage /><ResumeSessionDialog /></>, { pipeline: true });
+    await screen.findByTestId("resume-session-dialog");
     await user.click(screen.getByRole("button", { name: "结束该会话" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("end_open_session"));
     await emit(["pipeline-state", RUNNING], ["pipeline-dropped", { sessionId: 1, dropped: 4 }]);

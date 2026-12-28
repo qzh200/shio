@@ -6,6 +6,7 @@ import { handleInvoke } from "@/test/tauri";
 import { renderWithProviders } from "@/test/render";
 import type { EngineReadiness, PipelineState, SubtitleSegment } from "@/types";
 import { LivePage, type LivePageProps } from "./LivePage";
+import { ResumeSessionDialog } from "./ResumeSessionDialog";
 const invokeMock = vi.hoisted(() => vi.fn());
 // vi.hoisted 在静态 import 之前执行，只能用动态 import 复用测试辅助模块。
 const bus = await vi.hoisted(async () => (await import("@/test/tauri")).createEventMocks());
@@ -86,23 +87,31 @@ describe("LivePage", () => {
     await user.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(invokeMock.mock.calls.filter(([command]) => command === "engine_readiness").length).toBeGreaterThan(1));
   });
-  it("offers to resume an open session from the backend", async () => {
+  it("offers to resume an open session from the dialog", async () => {
     const user = userEvent.setup();
     setupInvoke({ last_open_session: OPEN_SESSION });
-    renderWithProviders(<LivePage />, { pipeline: true });
-    const banner = await screen.findByTestId("open-session-banner");
-    expect(banner).toHaveTextContent("未命名会话"); expect(banner).toHaveTextContent("上次会话尚未结束 · 2 段字幕");
+    renderWithProviders(<><LivePage /><ResumeSessionDialog /></>, { pipeline: true });
+    const dialog = await screen.findByTestId("resume-session-dialog");
+    expect(dialog).toHaveTextContent("上次会话尚未结束"); expect(dialog).toHaveTextContent("未命名会话"); expect(dialog).toHaveTextContent("上次内容"); expect(dialog).toHaveTextContent("2 段字幕");
     await user.click(screen.getByRole("button", { name: "继续上次会话" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_session", { resume: true }));
   });
-  it("dismisses an open session banner", async () => {
+  it("defers the open-session prompt without ending it and reopens it from the deck link", async () => {
     const user = userEvent.setup();
     setupInvoke({ last_open_session: { ...OPEN_SESSION, title: "旧会话" } });
-    renderWithProviders(<LivePage />, { pipeline: true });
-    await screen.findByTestId("open-session-banner");
+    renderWithProviders(<><LivePage /><ResumeSessionDialog /></>, { pipeline: true });
+    await screen.findByTestId("resume-session-dialog");
+    await user.click(screen.getByRole("button", { name: "稍后" }));
+    await waitFor(() => expect(screen.queryByTestId("resume-session-dialog")).not.toBeInTheDocument());
+    expect(invokeMock).not.toHaveBeenCalledWith("end_open_session");
+    const link = await screen.findByTestId("resume-session-link");
+    expect(link).toHaveTextContent("上次会话尚未结束 · 2 段字幕");
+    await user.click(link);
+    expect(await screen.findByTestId("resume-session-dialog")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "结束该会话" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("end_open_session"));
-    await waitFor(() => expect(screen.queryByTestId("open-session-banner")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByTestId("resume-session-dialog")).not.toBeInTheDocument());
+    expect(screen.queryByTestId("resume-session-link")).not.toBeInTheDocument();
   });
   it("shows transcription-only badge, settings link and privacy note without duplicate sidebar badges", async () => {
     const user = userEvent.setup(), onOpenSettings = vi.fn(), base = makeSettings();
@@ -122,6 +131,13 @@ describe("LivePage", () => {
     expect(await screen.findByTestId("interim-translation-3")).toHaveTextContent("你好（推测）"); expect(screen.queryByText("翻译中…")).not.toBeInTheDocument();
     await emit(["subtitle", { ...SEGMENT, translated: null, translationSkipped: true }]);
     expect(await screen.findByText("hello")).toBeInTheDocument(); expect(screen.queryByText("未翻译")).not.toBeInTheDocument();
+  });
+  it("hides the translating placeholder for interims when the running session is transcription-only", async () => {
+    await renderLive();
+    await emit(["pipeline-state", { ...RUNNING_STATE, effective: { asrProvider: "sherpa", targetLanguage: "zh-CN", saveHistory: true, keepAudio: false } }],
+      ["subtitle-interim", { sessionId: 1, interimId: 4, tsMs: Date.now(), original: "hello", detectedLang: "en", durationMs: 300 }]);
+    expect(await screen.findByTestId("interim-line-4")).toHaveTextContent("hello");
+    expect(screen.queryByText("翻译中…")).not.toBeInTheDocument();
   });
   it("imports offline media directly, shows progress and cancels running tasks", async () => {
     const user = userEvent.setup();

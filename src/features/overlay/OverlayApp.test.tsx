@@ -144,6 +144,14 @@ describe("OverlayApp", () => {
     const interim = await screen.findByTestId("overlay-interim");
     expect(interim).toHaveTextContent("你"); expect(interim).not.toHaveTextContent("翻译中…"); expect(interim).toHaveTextContent("hel");
   });
+  it("shows original-only interim subtitles without a translating placeholder when translation is disabled", async () => {
+    const base = makeSettings();
+    await ready({ ...base, translation: { ...base.translation, enabled: false }, overlay: { ...base.overlay, showOriginal: false, showTranslation: true } });
+    await emit(["pipeline-state", RUNNING_STATE], ["subtitle-interim", { sessionId: 1, interimId: 4, tsMs: 0, original: "hel", detectedLang: "en", durationMs: 0 }]);
+    const interim = await screen.findByTestId("overlay-interim");
+    expect(interim).toHaveTextContent("hel");
+    expect(interim).not.toHaveTextContent("翻译中…");
+  });
   it("clears the interim subtitle by session even when the final text differs", async () => {
     await ready();
     await emit(["subtitle-interim", { sessionId: 1, interimId: 3, tsMs: 0, original: "hel", detectedLang: "en", durationMs: 0 }]);

@@ -156,8 +156,8 @@ export function OverlayCard({
                   })}
                   {interim ? (
                     <motion.div key={`interim-${interim.sessionId}-${interim.interimId}`} data-testid="overlay-interim" initial={enter} animate={{ opacity: 1, y: 0 }} transition={transition} className="flex shrink-0 flex-col gap-0.5">
-                      {settings.showTranslation ? <p className={interimCls} style={textEffectStyle("0.86em")} dir={textDirection(interim.targetLang, settings.autoDirection)}>{interim.translated && interim.translated.trim().length > 0 ? interim.translated : t("翻译中…")}</p> : null}
-                      {!settings.showTranslation || settings.showOriginal ? <p className={originalCls} style={textEffectStyle("0.78em")} dir={textDirection(interim.detectedLang, settings.autoDirection)}>{interim.original}</p> : null}
+                      {translationEnabled && settings.showTranslation ? <p className={interimCls} style={textEffectStyle("0.86em")} dir={textDirection(interim.targetLang, settings.autoDirection)}>{interim.translated && interim.translated.trim().length > 0 ? interim.translated : t("翻译中…")}</p> : null}
+                      {!translationEnabled || !settings.showTranslation || settings.showOriginal ? <p className={originalCls} style={textEffectStyle("0.78em")} dir={textDirection(interim.detectedLang, settings.autoDirection)}>{interim.original}</p> : null}
                     </motion.div>
                   ) : null}
                 </AnimatePresence>
