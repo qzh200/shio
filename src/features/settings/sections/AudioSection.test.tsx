@@ -73,7 +73,22 @@ describe("AudioSection", () => {
     renderSection({ autoStartOnVoice: true }, false, { provider: "sherpa" });
     await user.click(screen.getByRole("button", { name: "高级选项" }));
     expect(screen.getByRole("spinbutton", { name: "语音检测阈值" })).toHaveValue(0.012);
-    expect(screen.getByText("待机时音量持续高于该阈值才会自动开始会话；X-ASR 的分段由模型判定。")).toBeInTheDocument();
+    expect(screen.getByText("待机时音量持续高于该阈值才会自动开始会话。")).toBeInTheDocument();
+  });
+
+  it("toggles auto segmentation for X-ASR and hides it for other providers", async () => {
+    const user = userEvent.setup();
+    const other = renderSection({}, false, { provider: "whisper_local" });
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
+    expect(screen.queryByRole("switch", { name: "自动分段" })).not.toBeInTheDocument();
+    other.unmount();
+
+    renderSection({}, false, { provider: "sherpa" });
+    await user.click(screen.getByRole("button", { name: "高级选项" }));
+    const toggle = screen.getByRole("switch", { name: "自动分段" });
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { autoSegment: false } } }));
   });
 
   it("disables original-quality recording until session audio is kept and the source supports it", async () => {
@@ -203,7 +218,7 @@ describe("AudioSection", () => {
     await user.click(screen.getByRole("switch", { name: "噪声抑制" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { noiseSuppression: false } } }));
     await user.click(screen.getByRole("switch", { name: "自动增益" }));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { autoGain: true } } }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { autoGain: false } } }));
     await user.click(screen.getByRole("switch", { name: "原始质量录音" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { recordOriginalQuality: true } } }));
     await user.click(screen.getByRole("switch", { name: "检测到语音自动开始" }));
@@ -239,7 +254,7 @@ describe("AudioSection", () => {
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("switch", { name: "噪声抑制" })).toBeInTheDocument();
-    expect(screen.getByRole("spinbutton", { name: "静音结束时长" })).toHaveValue(450);
+    expect(screen.getByRole("spinbutton", { name: "静音结束时长" })).toHaveValue(150);
     expect(screen.queryByRole("switch", { name: "回声消除" })).not.toBeInTheDocument();
     expect(screen.queryByRole("spinbutton", { name: "麦克风增益" })).not.toBeInTheDocument();
     first.unmount();

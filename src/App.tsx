@@ -30,7 +30,7 @@ function AppContent() {
   }, [queryClient]);
   const overlay = windowLabel === "overlay" || windowLabel === "overlay-secondary";
   const toaster = <Toaster theme={resolvedTheme} position={overlay ? "bottom-center" : "bottom-right"} richColors closeButton toastOptions={overlay ? undefined : { classNames: { toast: "!rounded-xl !border !border-[var(--border-strong)] !shadow-lift !font-sans" } }} />;
-  return <>{overlay ? <OverlayApp /> : <AppShell />}{!overlay && !splashDone ? <StartupSplash ready={settings !== undefined} onDismiss={dismissSplash} /> : null}{toaster}</>;
+  return <>{overlay ? <OverlayApp /> : <AppShell splashDone={splashDone} />}{!overlay && !splashDone ? <StartupSplash ready={settings !== undefined} onDismiss={dismissSplash} /> : null}{toaster}</>;
 }
 export default function App() {
   const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 10_000, refetchOnWindowFocus: false } } }));

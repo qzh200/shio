@@ -115,6 +115,19 @@ describe("AppShell", () => {
     expect(await screen.findByText("识别中")).toBeInTheDocument();
     expect(screen.queryByText("翻译中")).not.toBeInTheDocument();
   });
+  it("uses the running session's effective translation config for status and title", async () => {
+    const base = onboarded(), settings: Settings = { ...base, translation: { ...base.translation, enabled: true } };
+    setupInvoke(settings);
+    renderWithProviders(<AppShell />);
+    expect(await screen.findByText("等待音频")).toBeInTheDocument();
+    await act(async () => { bus.emit("pipeline-state", { ...RUNNING_STATE, effective: { asrProvider: "sherpa", targetLanguage: "zh-CN", saveHistory: true, keepAudio: false } }); });
+    expect(await screen.findByText("识别中")).toBeInTheDocument();
+    expect(screen.queryByText("翻译中")).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "实时识别" })).toBeInTheDocument();
+    await act(async () => { bus.emit("pipeline-state", { ...RUNNING_STATE, effective: { asrProvider: "sherpa", translationProvider: "google", targetLanguage: "zh-CN", saveHistory: true, keepAudio: false } }); });
+    expect(await screen.findByText("翻译中")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "实时翻译" })).toBeInTheDocument();
+  });
   it("groups settings sections under labelled headers", async () => {
     const user = userEvent.setup();
     renderWithProviders(<AppShell />); await screen.findByText("等待音频");
@@ -145,5 +158,22 @@ describe("AppShell", () => {
     expect(await screen.findByText("还没有历史记录")).toBeInTheDocument();
     await act(async () => { bus.emit("navigate", { page: "stats", section: null }); });
     expect(within(screen.getByTestId("titlebar")).getByRole("heading", { level: 1, name: "历史记录" })).toBeInTheDocument();
+  });
+  it("prompts once at startup for an unfinished session and keeps it dismissed after navigation", async () => {
+    const user = userEvent.setup();
+    setupInvoke(onboarded(), { last_open_session: { id: 5, startedAt: "2026-12-25T10:00:00+08:00", endedAt: null, sourceLang: "en", targetLang: "zh-CN", title: "旧会话", favorite: false, segmentCount: 2, preview: "上次内容" } });
+    renderWithProviders(<AppShell />);
+    const dialog = await screen.findByTestId("resume-session-dialog");
+    expect(dialog).toHaveTextContent("旧会话");
+    await user.click(screen.getByRole("button", { name: "稍后" }));
+    await waitFor(() => expect(screen.queryByTestId("resume-session-dialog")).not.toBeInTheDocument());
+    expect(invokeMock).not.toHaveBeenCalledWith("end_open_session");
+    await user.click(screen.getByRole("button", { name: "历史记录" }));
+    expect(await screen.findByText("还没有历史记录")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /实时(翻译|识别)/ }));
+    expect(await screen.findByText("等待音频")).toBeInTheDocument();
+    expect(screen.queryByTestId("resume-session-dialog")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("resume-session-link"));
+    expect(await screen.findByTestId("resume-session-dialog")).toBeInTheDocument();
   });
 });

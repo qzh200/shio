@@ -36,18 +36,15 @@ pub trait AsrProvider: Send + Sync {
 }
 /// 流式识别可用的分段参数（来自音频设置）；离线模型按此自行切分语音段，流式模型可忽略。
 #[derive(Clone, Debug, PartialEq)]
-pub struct StreamConfig { pub silence_ms: u32, pub max_segment_ms: u32, pub threshold: f32 }
+pub struct StreamConfig { pub silence_ms: u32, pub max_segment_ms: u32, pub auto_segment: bool, pub threshold: f32 }
 impl Default for StreamConfig {
     fn default() -> Self {
         let audio = crate::domain::settings::AudioSettings::default();
-        Self { silence_ms: audio.silence_ms, max_segment_ms: audio.max_segment_ms, threshold: audio.threshold }
+        Self { silence_ms: audio.silence_ms, max_segment_ms: audio.max_segment_ms, auto_segment: audio.auto_segment, threshold: audio.threshold }
     }
 }
-impl From<crate::audio::segmenter::SegmenterConfig> for StreamConfig {
-    fn from(config: crate::audio::segmenter::SegmenterConfig) -> Self { Self { silence_ms: config.silence_ms, max_segment_ms: config.max_segment_ms, threshold: config.threshold } }
-}
 impl From<&AudioSettings> for StreamConfig {
-    fn from(audio: &AudioSettings) -> Self { Self { silence_ms: audio.silence_ms, max_segment_ms: audio.max_segment_ms, threshold: audio.threshold } }
+    fn from(audio: &AudioSettings) -> Self { Self { silence_ms: audio.silence_ms, max_segment_ms: audio.max_segment_ms, auto_segment: audio.auto_segment, threshold: audio.threshold } }
 }
 pub trait StreamingRecognizer: Send + Sync {
     fn create_stream(&self) -> AppResult<Box<dyn StreamingStream + Send>>;
@@ -91,14 +88,14 @@ pub fn apply_proxy(builder: reqwest::ClientBuilder, proxy: &ProxySettings) -> Ap
         }
     }
 }
-pub fn build_asr_provider(cfg: &AsrSettings, audio: &AudioSettings, proxy: &ProxySettings) -> AppResult<Arc<dyn AsrProvider>> {
+pub fn build_asr_provider(cfg: &AsrSettings, proxy: &ProxySettings) -> AppResult<Arc<dyn AsrProvider>> {
     match cfg.provider {
         AsrProviderKind::WhisperLocal => Ok(Arc::new(WhisperLocalAsr::new(expand_tilde(&cfg.local.model_path), cfg.local.use_gpu, cfg.local.num_threads))),
         AsrProviderKind::OpenAi => {
             let c = &cfg.openai;
             Ok(Arc::new(OpenAiAsr::new(http_client(proxy)?, c.base_url.clone(), c.api_key.clone(), c.model.clone())))
         }
-        AsrProviderKind::Sherpa => Ok(Arc::new(asr_sherpa::SherpaProvider::load(&cfg.sherpa, &StreamConfig::from(audio))?)),
+        AsrProviderKind::Sherpa => Ok(Arc::new(asr_sherpa::SherpaProvider::load(&cfg.sherpa)?)),
     }
 }
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -195,7 +192,7 @@ mod tests {
     #[test]
     fn factories_tilde_and_split_endpoint() {
         let proxy = ProxySettings::default();
-        for (kind, expected) in [(AsrProviderKind::WhisperLocal, "whisper_local"), (AsrProviderKind::OpenAi, "openai")] { assert_eq!(build_asr_provider(&AsrSettings { provider: kind, ..Default::default() }, &AudioSettings::default(), &proxy).unwrap().name(), expected); }
+        for (kind, expected) in [(AsrProviderKind::WhisperLocal, "whisper_local"), (AsrProviderKind::OpenAi, "openai")] { assert_eq!(build_asr_provider(&AsrSettings { provider: kind, ..Default::default() }, &proxy).unwrap().name(), expected); }
         let cache = Arc::new(cache::TranslationCache::new(8));
         let kinds = [(TranslationProviderKind::Google, "google"), (TranslationProviderKind::DeepL, "deepl"), (TranslationProviderKind::Llm, "llm"), (TranslationProviderKind::Custom, "custom")];
         for (kind, expected) in kinds { assert_eq!(build_translate_provider(&TranslationSettings { provider: kind, ..Default::default() }, &proxy, &cache).unwrap().name(), expected); }

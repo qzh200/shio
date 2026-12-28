@@ -48,11 +48,12 @@ export function AudioSection({ value, running = false, provider, keepAudio = fal
         <SwitchRow id="settings-audio-auto-start" label={t("检测到语音自动开始")} description={t("待机时监听所选音频来源，检测到持续语音后自动开始翻译会话。")} checked={value.autoStartOnVoice} onCheckedChange={(autoStartOnVoice) => void patch({ audio: { autoStartOnVoice } })} />
         <SwitchRow id="settings-audio-auto-reconnect" label={t("自动重连")} description={t("音频采集中断时自动重试连接，最多尝试约 10 次。")} checked={value.autoReconnect} onCheckedChange={(autoReconnect) => void patch({ audio: { autoReconnect } })} />
         {value.source === "mix" ? <NumberSliderField label={t("麦克风增益")} value={value.micGain} min={0} max={2} step={0.05} decimals={2} hint={t("0 表示静音麦克风，1 为原始音量，最大可放大到 2 倍。")} onCommit={(micGain) => void patch({ audio: { micGain } })} /> : null}
+        {provider === "sherpa" ? <SwitchRow id="settings-audio-auto-segment" label={t("自动分段")} description={t("X-ASR-zh-en 识别出逗号、句号时立即切分字幕段，无需等待静音或最长分段时长。")} checked={value.autoSegment} onCheckedChange={(autoSegment) => void patch({ audio: { autoSegment } })} /> : null}
         {VAD_FIELDS.map((field) => {
           if (provider === "sherpa" && field.key === "minSpeechMs") return null;
           if (provider === "sherpa" && field.key === "threshold" && !value.autoStartOnVoice) return null;
           const hint = field.key === "silenceMs" ? t("数值越小，停顿后越快出字幕，但说到一半也更容易被拆成两段。")
-            : field.key === "threshold" && provider === "sherpa" ? t("待机时音量持续高于该阈值才会自动开始会话；X-ASR 的分段由模型判定。")
+            : field.key === "threshold" && provider === "sherpa" ? t("待机时音量持续高于该阈值才会自动开始会话。")
             : t(field.hint);
           return <NumberSliderField key={field.key} label={t(field.label)} value={Math.min(value[field.key], field.max)} min={field.min} max={field.max} step={field.step} unit={field.unit} decimals={field.decimals} hint={hint} onCommit={(next) => void patch({ audio: { [field.key]: next } as Partial<AudioSettings> })} />;
         })}

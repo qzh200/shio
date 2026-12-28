@@ -119,7 +119,7 @@ pub fn run() {
             get_settings patch_settings reset_settings reset_settings_section secret_status clear_api_key shortcut_status export_diagnostics check_update install_update list_audio_devices list_audio_processes
             start_session stop_session pause_session resume_session pipeline_state list_sessions_page session_segments retranslate_segment retranslate_session delete_session clear_history search_history rename_session export_session
             export_sessions set_session_favorite delete_segment usage_stats backup_data restore_backup session_audio_path last_open_session end_open_session set_history_encryption hide_overlay
-            toggle_overlay toggle_overlay_show_original toggle_overlay_show_translation get_overlay_visible show_main_window open_overlay_settings set_overlay_click_through reset_overlay_position test_asr test_translation list_speech_models download_speech_model delete_speech_model
+            toggle_overlay toggle_overlay_show_original toggle_overlay_show_translation get_overlay_visible show_main_window open_overlay_settings set_overlay_click_through reset_overlay_position test_asr test_translation list_speech_models download_speech_model download_cuda_runtime delete_speech_model
             engine_readiness open_data_dir open_logs_dir data_stats app_info clear_translation_cache notify_user
             retranslate_segments cancel_retranslate update_segment snap_overlay export_session_audio import_media_file cancel_media_import delete_sessions delete_segments
             test_audio_capture export_live_subtitles retry_live_segments

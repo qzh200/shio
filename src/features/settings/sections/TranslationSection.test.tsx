@@ -20,7 +20,7 @@ const TEST_OUTPUT: TranslationTestOutput = { text: "你好世界", detectedSourc
 
 function translationSettings(patch: Partial<Settings["translation"]> = {}): Settings {
   const base = makeSettings();
-  return { ...base, translation: { ...base.translation, ...patch } };
+  return { ...base, translation: { ...base.translation, enabled: true, ...patch } };
 }
 
 function setupInvoke(settings: Settings, overrides: Record<string, unknown> = {}) {
@@ -334,7 +334,7 @@ describe("TranslationSection advanced options", () => {
 
   it("clears the translation cache with confirmation and shows errors inside the dialog", async () => {
     const user = userEvent.setup();
-    const first = renderSection(makeSettings(), { clear_translation_cache: 12 });
+    const first = renderSection(translationSettings(), { clear_translation_cache: 12 });
     await expandAdvanced(user);
     await user.click(screen.getByRole("button", { name: "清空翻译缓存" }));
     let dialog = await screen.findByRole("dialog");
@@ -344,7 +344,7 @@ describe("TranslationSection advanced options", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     first.unmount();
 
-    renderSection(makeSettings(), { clear_translation_cache: () => { throw new Error("io error"); } });
+    renderSection(translationSettings(), { clear_translation_cache: () => { throw new Error("io error"); } });
     await expandAdvanced(user);
     await user.click(screen.getByRole("button", { name: "清空翻译缓存" }));
     dialog = await screen.findByRole("dialog");

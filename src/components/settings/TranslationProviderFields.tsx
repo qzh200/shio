@@ -6,7 +6,7 @@ export interface TranslationProviderFieldsProps { idPrefix: string; value: Trans
 function CustomHeadersEditor({ idPrefix, headers, disabled, onCommit }: { idPrefix: string; headers: CustomHeader[]; disabled?: boolean; onCommit: (headers: CustomHeader[]) => void }) {
   const { t } = useI18n(), update = (index: number, patch: Partial<CustomHeader>) => onCommit(headers.map((header, current) => (current === index ? { ...header, ...patch } : header)));
   return (
-    <div className="flex flex-col gap-2 sm:col-span-2">
+    <div className="flex flex-col gap-3 border-t border-line pt-4 sm:col-span-2">
       <div className="flex items-center justify-between gap-2"><span className="text-xs font-medium text-ink-muted">{t("自定义请求头")}</span><Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => onCommit([...headers, { name: "", value: "" }])}><Plus aria-hidden="true" />{t("添加请求头")}</Button></div>
       {headers.length === 0 ? <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("未设置自定义请求头；配置 API Key 时会自动附加 Authorization: Bearer。")}</p> : (
         <ul className="flex flex-col gap-2">{headers.map((header, index) => (
@@ -57,7 +57,14 @@ export function TranslationProviderFields({ idPrefix, value, labelPrefix = "", d
     google: () => <p className="flex items-start gap-2.5 rounded-xl border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-3.5 py-3 text-xs leading-relaxed text-ink-muted"><Globe className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />{t("Google 翻译无需额外配置。")}</p>,
     deepl: () => grid(<><SecretRow id={`${idPrefix}-deepl-api-key`} field="translationDeepl" label={`${latinPrefix}DeepL API Key`} placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx:fx" disabled={disabled} onCommit={(apiKey) => onCommit({ deepl: { apiKey } })} /><SwitchRow id={`${idPrefix}-deepl-pro`} label={t("使用 DeepL Pro")} description={t("开启后使用 Pro 接口，关闭则使用免费版接口。")} checked={value.deepl.pro} disabled={disabled} center onCheckedChange={(pro) => onCommit({ deepl: { pro } })} /></>),
     llm: () => <LlmFields idPrefix={idPrefix} value={value} labelPrefix={labelPrefix} latinPrefix={latinPrefix} keyLabel={keyLabel} disabled={disabled} onCommit={onCommit} grid={grid} />,
-    custom: () => grid(<><TextRow id={`${idPrefix}-custom-url`} label={t(`${latinPrefix}服务地址`)} className="sm:col-span-2" value={value.custom.url} placeholder="https://example.com/translate" disabled={disabled} onCommit={(url) => onCommit({ custom: { url } })} /><SecretRow id={`${idPrefix}-custom-api-key`} field="translationCustom" label={keyLabel} disabled={disabled} onCommit={(apiKey) => onCommit({ custom: { apiKey } })} /><p className="text-[11.5px] leading-relaxed text-ink-faint sm:col-span-2 sm:col-start-2">{t("请求为 POST JSON（text、source、target、context），响应需包含 text、translation 或 translated 字段。")}</p><CustomHeadersEditor idPrefix={idPrefix} headers={value.custom.headers} disabled={disabled} onCommit={(headers) => onCommit({ custom: { headers } })} /></>),
+    custom: () => grid(<>
+      <div className="flex flex-col gap-2 sm:col-span-2">
+        <TextRow id={`${idPrefix}-custom-url`} label={t(`${latinPrefix}服务地址`)} value={value.custom.url} placeholder="https://example.com/translate" disabled={disabled} onCommit={(url) => onCommit({ custom: { url } })} />
+        <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("请求为 POST JSON（text、source、target、context），响应需包含 text、translation 或 translated 字段。")}</p>
+      </div>
+      <SecretRow id={`${idPrefix}-custom-api-key`} field="translationCustom" label={keyLabel} className="sm:col-span-2" disabled={disabled} onCommit={(apiKey) => onCommit({ custom: { apiKey } })} />
+      <CustomHeadersEditor idPrefix={idPrefix} headers={value.custom.headers} disabled={disabled} onCommit={(headers) => onCommit({ custom: { headers } })} />
+    </>),
   };
   return renderers[value.provider]();
 }

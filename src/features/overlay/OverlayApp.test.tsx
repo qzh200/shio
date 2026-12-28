@@ -30,11 +30,12 @@ const SEGMENT: SubtitleSegment = {
   id: 7, sessionId: 1, tsMs: 1_700_000_000_000, original: "hello", translated: "你好", translatedSecondary: "こんにちは", detectedLang: "en", targetLang: "zh-CN",
   durationMs: 900, latencyMs: 200, edited: false, translationSkipped: false, asrMs: 0, translateMs: 0,
 };
-async function ready(settings = makeSettings(), overrides: Record<string, unknown> = {}) {
+const translated = () => { const base = makeSettings(); return makeSettings({ translation: { ...base.translation, enabled: true } }); };
+async function ready(settings = translated(), overrides: Record<string, unknown> = {}) {
   setupInvoke(settings, overrides); renderWithProviders(<OverlayApp />); await screen.findByText("等待音频…");
 }
 const emit = (...events: Array<Parameters<typeof bus.emit>>) => act(async () => { for (const [name, payload] of events) bus.emit(name, payload); });
-const overlay = (patch: Partial<Settings["overlay"]>) => makeSettings({ overlay: { ...makeSettings().overlay, ...patch } });
+const overlay = (patch: Partial<Settings["overlay"]>) => { const base = translated(); return { ...base, overlay: { ...base.overlay, ...patch } }; };
 beforeEach(() => { invokeMock.mockReset(); bus.reset(); setupInvoke(makeSettings()); });
 afterEach(() => { window.history.replaceState({}, "", "/"); });
 describe("OverlayApp", () => {
@@ -44,6 +45,21 @@ describe("OverlayApp", () => {
     await user.click(screen.getByRole("button", { name: "开始" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_session", { resume: false }));
     expect(await screen.findByText("监听中")).toBeInTheDocument(); expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
+  });
+  it("toggles pure mode so only subtitles and background remain", async () => {
+    const user = userEvent.setup(); await ready();
+    const toggle = screen.getByRole("button", { name: "纯净模式" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByText("等待音频…")).toBeInTheDocument();
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("overlay-top-bar")).toHaveClass("opacity-0", "pointer-events-none");
+    expect(screen.queryByText("等待音频…")).not.toBeInTheDocument();
+    await emit(["pipeline-state", RUNNING_STATE], ["subtitle", SEGMENT]);
+    expect(screen.getByTestId("overlay-line-7")).toBeInTheDocument();
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("overlay-top-bar")).not.toHaveClass("opacity-0");
   });
   it("renders translated lines, secondary translation and direction chips from subtitle events", async () => {
     await ready(overlay({ directionLabels: true })); await emit(["pipeline-state", RUNNING_STATE], ["subtitle", SEGMENT]);
@@ -127,6 +143,14 @@ describe("OverlayApp", () => {
     await ready(); await emit(["subtitle-interim", { sessionId: 1, interimId: 3, tsMs: 0, original: "hel", detectedLang: "en", durationMs: 0, translated: "你", targetLang: "zh-CN" }]);
     const interim = await screen.findByTestId("overlay-interim");
     expect(interim).toHaveTextContent("你"); expect(interim).not.toHaveTextContent("翻译中…"); expect(interim).toHaveTextContent("hel");
+  });
+  it("shows original-only interim subtitles without a translating placeholder when translation is disabled", async () => {
+    const base = makeSettings();
+    await ready({ ...base, translation: { ...base.translation, enabled: false }, overlay: { ...base.overlay, showOriginal: false, showTranslation: true } });
+    await emit(["pipeline-state", RUNNING_STATE], ["subtitle-interim", { sessionId: 1, interimId: 4, tsMs: 0, original: "hel", detectedLang: "en", durationMs: 0 }]);
+    const interim = await screen.findByTestId("overlay-interim");
+    expect(interim).toHaveTextContent("hel");
+    expect(interim).not.toHaveTextContent("翻译中…");
   });
   it("clears the interim subtitle by session even when the final text differs", async () => {
     await ready();

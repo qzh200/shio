@@ -67,10 +67,11 @@ describe("SettingsPage", () => {
     await waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
   });
-  it("shows a saving indicator inline and confirms a completed save with a bottom-right toast", async () => {
+  it("confirms a completed save with a bottom-right toast and shows no inline saving indicator", async () => {
     const user = userEvent.setup(); let release: (() => void) | null = null; setupInvoke({ patch_settings: (args?: Record<string, unknown>) => new Promise<Settings>((resolve) => { release = () => resolve(applySettingsPatch(settings, args?.patch)); }) });
     renderPage("audio"); await screen.findByRole("heading", { name: "音频" }); await user.click(screen.getByRole("button", { name: "麦克风" }));
-    expect(await screen.findByText("保存中…")).toBeInTheDocument(); await waitFor(() => expect(release).not.toBeNull()); act(() => release?.());
+    await waitFor(() => expect(release).not.toBeNull());
+    expect(screen.queryByText("保存中…")).not.toBeInTheDocument(); act(() => release?.());
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("已保存", { id: "settings-saved", position: "bottom-right", duration: 2500 }));
     expect(screen.queryByText("已保存")).not.toBeInTheDocument(); expect(screen.queryByText("保存中…")).not.toBeInTheDocument();
   });

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref, type UIEvent } from "react";
 import { AnimatePresence, motion, useReducedMotion, type Transition } from "framer-motion";
-import { ArrowDown, AudioLines, Eye, EyeOff, GripHorizontal, Lock, Minus, PanelTopClose, PanelTopOpen, Pause, Play, Plus, PointerOff, RotateCcw, Settings as SettingsIcon, ShieldOff, Square, TriangleAlert, Unlock, type LucideIcon } from "lucide-react";
+import { ArrowDown, AudioLines, Eye, EyeOff, Focus, Lock, Minus, PanelTopClose, PanelTopOpen, Pause, Play, Plus, PointerOff, RotateCcw, Settings as SettingsIcon, ShieldOff, Square, TriangleAlert, Unlock, type LucideIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ContextMenu, useContextMenu, type ContextMenuItem } from "@/components/layout/ContextMenu";
@@ -64,7 +64,7 @@ export function OverlayCard({
   const entryCount = Math.max(1, lines.length + (interim ? 1 : 0));
   const effectiveFontSize = settings.autoFont ? Math.min(48, Math.max(14, settings.height / (entryCount * 1.7))) : settings.fontSize;
   const enter = reducedMotion ? false : { opacity: 0, y: 6 }, transition: Transition = reducedMotion ? { duration: 0 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] };
-  const [idle, setIdle] = useState(false), [stickToBottom, setStickToBottom] = useState(true);
+  const [idle, setIdle] = useState(false), [stickToBottom, setStickToBottom] = useState(true), [pure, setPure] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const { menu: contextMenuState, open: openContextMenu, close: closeContextMenu } = useContextMenu();
   useEffect(() => { setIdle(false); if (!state.running || state.phase === "paused") return; const timer = window.setTimeout(() => setIdle(true), IDLE_FADE_MS); return () => window.clearTimeout(timer); }, [state.running, state.phase, lines, interim]);
@@ -95,9 +95,9 @@ export function OverlayCard({
     <OverlayFrame idle={idle} reducedMotion={reducedMotion} onContextMenu={handleContextMenu}>
       <OverlaySurface contrast={resolved.contrast} style={surfaceStyle} />
       <OverlayContent style={contentStyle}>
-        <OverlayTopBar dragAttr={dragAttr} className={cn(topBarCls, settings.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing")}>
+        <OverlayTopBar dragAttr={dragAttr} className={cn(topBarCls, settings.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing", !reducedMotion && "transition-opacity duration-200", pure && "pointer-events-none opacity-0 group-hover/frame:pointer-events-auto group-hover/frame:opacity-100 group-focus-within/frame:pointer-events-auto group-focus-within/frame:opacity-100")}>
           <div {...dragAttr} className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch">
-            {settings.locked ? <Lock className="pointer-events-none h-3 w-3 shrink-0 opacity-60" aria-hidden="true" /> : <GripHorizontal className="pointer-events-none h-3.5 w-3.5 shrink-0 opacity-50" aria-hidden="true" />}
+            {settings.locked ? <Lock className="pointer-events-none h-3 w-3 shrink-0 opacity-60" aria-hidden="true" /> : null}
             <span data-testid="overlay-status-dot" aria-hidden="true" className={cn("pointer-events-none h-2 w-2 shrink-0 rounded-full", meta.dot, pulse && "motion-safe:animate-pulse")} />
             <span role="status" aria-live="polite" className="pointer-events-none shrink-0 font-medium text-ink/85">{t(meta.label)}</span>
             {state.running ? <LevelBars level={level} /> : null}
@@ -108,11 +108,11 @@ export function OverlayCard({
             <OverlayIconButton label={t("悬浮窗设置")} tooltip={t("在主窗口中打开悬浮窗设置")} onClick={onOpenOverlaySettings}><SettingsIcon className="h-3.5 w-3.5" aria-hidden="true" /></OverlayIconButton>
             {translationEnabled ? (
               <div role="group" aria-label={t("显示")} className="flex items-center gap-1.5">
-                <span aria-hidden="true" className="pl-1 text-[10.5px] text-ink-faint">{t("显示")}</span>
                 <OverlayToggleChip label={t("显示译文")} text={t("译文")} tooltip={settings.showTranslation ? t("隐藏译文") : t("显示译文")} pressed={settings.showTranslation} onClick={onToggleShowTranslation} Icon={settings.showTranslation ? Eye : EyeOff} />
                 <OverlayToggleChip label={t("显示原文")} text={t("原文")} tooltip={originalForced ? t("隐藏译文时始终显示原文") : settings.showOriginal ? t("隐藏原文") : t("显示原文")} pressed={originalShown} disabled={originalForced} onClick={onToggleShowOriginal} Icon={originalShown ? Eye : EyeOff} />
               </div>
             ) : null}
+            <OverlayIconButton label={t("纯净模式")} tooltip={pure ? t("退出纯净模式") : t("进入纯净模式")} pressed={pure} onClick={() => setPure((value) => !value)}><Focus className="h-3.5 w-3.5" aria-hidden="true" /></OverlayIconButton>
             {state.running ? (paused
               ? <OverlayIconButton label={t("继续")} tooltip={t("继续会话")} onClick={onResume}><Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" /></OverlayIconButton>
               : <OverlayIconButton label={t("暂停")} tooltip={t("暂停会话")} onClick={onPause}><Pause className="h-3 w-3 fill-current" aria-hidden="true" /></OverlayIconButton>) : null}
@@ -121,7 +121,7 @@ export function OverlayCard({
             <OverlayIconButton label={t("隐藏")} tooltip={t("隐藏悬浮窗")} onClick={onHide}><PanelTopClose className="h-3.5 w-3.5" aria-hidden="true" /></OverlayIconButton>
           </div>
         </OverlayTopBar>
-        {emptyState ? (
+        {emptyState ? (pure ? null : (
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
             <div className="flex items-center gap-2 text-ink-muted">
               <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-foreground/[0.05]"><AudioLines className={cn("h-4 w-4", pulse ? "text-primary" : "opacity-70")} aria-hidden="true" /></span>
@@ -129,8 +129,8 @@ export function OverlayCard({
             </div>
             <p className="overlay-text m-0 text-xs text-ink-muted">{t("开始监听后，识别与翻译结果会实时显示在这里")}</p>
           </div>
-        ) : (
-          <div className="relative flex min-h-0 flex-1 flex-col justify-end pt-11">
+        )) : (
+          <div className={cn("relative flex min-h-0 flex-1 flex-col justify-end", pure ? "pt-2" : "pt-11")}>
             <OverlayScroll scrollRef={scrollRef} onScroll={handleScroll} className="min-h-0 overflow-y-auto px-5 pb-4 pt-2">
               <div className="flex flex-col gap-2">
                 <AnimatePresence initial={false}>
@@ -156,17 +156,17 @@ export function OverlayCard({
                   })}
                   {interim ? (
                     <motion.div key={`interim-${interim.sessionId}-${interim.interimId}`} data-testid="overlay-interim" initial={enter} animate={{ opacity: 1, y: 0 }} transition={transition} className="flex shrink-0 flex-col gap-0.5">
-                      {settings.showTranslation ? <p className={interimCls} style={textEffectStyle("0.86em")} dir={textDirection(interim.targetLang, settings.autoDirection)}>{interim.translated && interim.translated.trim().length > 0 ? interim.translated : t("翻译中…")}</p> : null}
-                      {!settings.showTranslation || settings.showOriginal ? <p className={originalCls} style={textEffectStyle("0.78em")} dir={textDirection(interim.detectedLang, settings.autoDirection)}>{interim.original}</p> : null}
+                      {translationEnabled && settings.showTranslation ? <p className={interimCls} style={textEffectStyle("0.86em")} dir={textDirection(interim.targetLang, settings.autoDirection)}>{interim.translated && interim.translated.trim().length > 0 ? interim.translated : t("翻译中…")}</p> : null}
+                      {!translationEnabled || !settings.showTranslation || settings.showOriginal ? <p className={originalCls} style={textEffectStyle("0.78em")} dir={textDirection(interim.detectedLang, settings.autoDirection)}>{interim.original}</p> : null}
                     </motion.div>
                   ) : null}
                 </AnimatePresence>
               </div>
             </OverlayScroll>
-            {!stickToBottom && lines.length > 0 ? <button type="button" onClick={jumpToLatest} className="absolute bottom-2 right-4 z-20 inline-flex items-center gap-1 rounded-full border border-foreground/15 bg-[var(--overlay-bg)] px-2.5 py-1 text-[11px] font-medium text-ink shadow-panel transition-colors hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><ArrowDown className="h-3 w-3" aria-hidden="true" />{t("回到最新")}</button> : null}
+            {!stickToBottom && lines.length > 0 && !pure ? <button type="button" onClick={jumpToLatest} className="absolute bottom-2 right-4 z-20 inline-flex items-center gap-1 rounded-full border border-foreground/15 bg-[var(--overlay-bg)] px-2.5 py-1 text-[11px] font-medium text-ink shadow-panel transition-colors hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><ArrowDown className="h-3 w-3" aria-hidden="true" />{t("回到最新")}</button> : null}
           </div>
         )}
-        {settings.clickThrough ? <div data-testid="overlay-click-through-badge" role="img" aria-label={t(CLICK_THROUGH_HINT)} title={t(CLICK_THROUGH_HINT)} className={cn("pointer-events-none absolute right-3 top-3 z-30 inline-flex items-center gap-1.5 rounded-full border border-warning/40 bg-[var(--overlay-bg)] px-2 py-1 text-[11px] font-medium text-warning-text", resolved.contrast === "high" && "overlay-contrast-high")}><PointerOff className="h-3 w-3" aria-hidden="true" />{t("点击穿透")}</div> : null}
+        {settings.clickThrough && !pure ? <div data-testid="overlay-click-through-badge" role="img" aria-label={t(CLICK_THROUGH_HINT)} title={t(CLICK_THROUGH_HINT)} className={cn("pointer-events-none absolute right-3 top-3 z-30 inline-flex items-center gap-1.5 rounded-full border border-warning/40 bg-[var(--overlay-bg)] px-2 py-1 text-[11px] font-medium text-warning-text", resolved.contrast === "high" && "overlay-contrast-high")}><PointerOff className="h-3 w-3" aria-hidden="true" />{t("点击穿透")}</div> : null}
       </OverlayContent>
       <ContextMenu state={contextMenuState} onClose={closeContextMenu} />
     </OverlayFrame>

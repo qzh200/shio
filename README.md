@@ -30,7 +30,7 @@ Built with **Tauri 2** (Rust backend) and **React 18 + TypeScript + Tailwind CSS
 
 ## Highlights
 
-- **Streaming local speech recognition** — X-ASR streaming Zipformer transducer (Chinese + English, punctuation, CPU, ~162 MB) is the recommended model. Whisper `large-v3-turbo` (547 MB, Vulkan GPU or CPU) and any OpenAI-compatible ASR endpoint are also supported.
+- **Local speech recognition** — X-ASR-zh-en Zipformer transducer (~168 MB, Chinese + English, punctuation, live partials via incremental re-decoding, CPU or CUDA GPU) is the recommended model. Qwen3-ASR 0.6B (~941 MB) and 1.7B (~2.3 GB) are available for accuracy-focused use (whole-segment decoding without live partials, CPU or CUDA GPU). Whisper `large-v3-turbo` (547 MB, Vulkan GPU or CPU) and any OpenAI-compatible ASR endpoint are also supported. Every local model supports GPU inference.
 - **Flexible translation** — Google Translate, DeepL (free / Pro), LLM via any OpenAI-compatible API (Ollama, LM Studio, DeepSeek, SiliconFlow, OpenAI, OpenRouter, …), or a custom HTTP endpoint. Retries with backoff, LRU cache, bidirectional mode, speculative translation for partial results, and a system proxy mode.
 - **Always-on-top subtitle overlay** — transparent, draggable, resizable, click-through, edge-snapping, per-monitor position memory, stacked or side-by-side layouts, style presets, custom fonts, text shadow/stroke, and live preview in settings.
 - **Complete local history** — SQLite WAL + FTS5 full-text search, pagination with virtual scrolling, segment editing, favorites, batch retranslate/delete, audio playback, and Markdown / SRT / TXT export (bilingual, original, or translated).
@@ -72,18 +72,21 @@ Built with **Tauri 2** (Rust backend) and **React 18 + TypeScript + Tailwind CSS
 - System output loopback, microphone, mixed system + microphone, or specific applications (multi-select with exclusions).
 - Automatic reconnect on device loss (with backoff), anti-aliased resampling to 16 kHz, and a 3-second audio test.
 - Noise suppression (spectral gate), automatic gain, echo cancellation, voice-activated auto-start, and raw-quality session recording when audio retention is enabled.
-- Voice detection threshold, silence duration, and maximum segment length control segmentation. X-ASR uses model-based endpointing; Whisper uses an energy VAD gate with Silero VAD.
+- Voice detection threshold, silence duration, and maximum segment length control segmentation. Sherpa models use an energy VAD gate; Whisper uses an energy VAD gate with Silero VAD. Auto segment splits X-ASR-zh-en subtitles as soon as a comma or period is recognized.
 
 ### Speech recognition
 
 | Backend | Model | Runs on | Notes |
 | --- | --- | --- | --- |
-| **Sherpa / X-ASR** (recommended) | X-ASR 480 ms streaming Zipformer transducer, int8, ~162 MB | Local CPU | Chinese + English, punctuation, low latency streaming |
+| **Sherpa / X-ASR-zh-en** (recommended) | X-ASR-zh-en offline Zipformer transducer, int8, ~168 MB | Local CPU or CUDA GPU | Chinese + English, punctuation, live partials via incremental re-decoding |
+| **Sherpa / Qwen3-ASR** (high accuracy) | Qwen3-ASR 0.6B, int8, ~941 MB | Local CPU or CUDA GPU | Chinese + English, punctuation, higher accuracy; whole-segment decoding without live partials |
+| **Sherpa / Qwen3-ASR 1.7B** (max accuracy) | Qwen3-ASR 1.7B, int8, ~2.3 GB | Local CPU or CUDA GPU | Chinese + English, punctuation, highest accuracy; whole-segment decoding without live partials |
 | **Whisper** | `ggml-large-v3-turbo-q5_0.bin`, 547 MB | Local GPU (Vulkan, default build) or CPU | Multilingual, whole-segment decoding |
 | **OpenAI-compatible** | Your configured model | Remote API | Any `/v1/audio/transcriptions` endpoint |
 
 - Model downloads support an official source and a mirror, verified by exact size and SHA-256. Onboarding can download the recommended model in one click.
 - Optional CUDA build feature (`gpu-cuda`); the default build uses Vulkan (`gpu-vulkan`) and a CPU-only build is available with `--no-default-features`.
+- Optional GPU inference for all local Sherpa models (X-ASR-zh-en, Qwen3-ASR): enable “Use GPU Acceleration” under ASR → Advanced; requires an NVIDIA GPU with CUDA 12 / cuDNN 9 runtime libraries (downloaded automatically into `~/.shio/runtime/cuda` on first use; a system-wide installation is used if already present). GPU inference may be slower than CPU on some GPUs; compare before keeping it enabled.
 
 ### Translation
 
@@ -132,7 +135,7 @@ Built with **Tauri 2** (Rust backend) and **React 18 + TypeScript + Tailwind CSS
 
 ```bash
 pnpm install
-pnpm fetch:sherpa     # first time: downloads the sherpa-onnx win-x64 static runtime into src-tauri/vendor/sherpa/lib
+pnpm fetch:sherpa     # first run: download sherpa-onnx win-x64 CUDA shared runtime libs to src-tauri/vendor/sherpa/lib
 pnpm tauri dev        # full desktop app
 ```
 
@@ -151,7 +154,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test && cargo
 
 - **CPU-only Rust build**: `cargo build --no-default-features` (disables `gpu-vulkan`).
 - **CUDA build**: `cargo build --features gpu-cuda`.
-- `sherpa-onnx` ships `/MT` static libraries that conflict with the `/MD` runtime used by Rust and whisper.cpp; `.cargo/config.toml` points `SHERPA_ONNX_LIB_DIR` at the MD libraries fetched by `pnpm fetch:sherpa`.
+- `sherpa-onnx` uses the official CUDA shared runtime (`features = ["shared"]`); `pnpm fetch:sherpa` downloads the DLLs and import libs to `src-tauri/vendor/sherpa/lib`, and the installer places `onnxruntime.dll` and the other 3 DLLs next to the exe (taking precedence over same-named DLLs in system directories). CUDA 12 / cuDNN 9 runtime libraries are not bundled; enabling GPU acceleration downloads them into `~/.shio/runtime/cuda` (a system-wide installation is used if already present).
 - `src-tauri/third_party/whisper-rs-sys` is a patched copy of `whisper-rs-sys` 0.15.0 (an include guard in `rte.glsl` for Vulkan SDK 1.4.370+ shaderc). Do not remove `.cargo/config.toml` — it pins whisper.cpp optimization flags and SQLCipher settings.
 
 ## Project structure
@@ -184,7 +187,7 @@ Dependencies flow one way: `commands → pipeline / providers / audio / storage 
 | `~/.shio/settings.json` | Atomically written settings (no plaintext API keys; legacy fields are ignored with defaults) |
 | `~/.shio/shio.db` | SQLite WAL history database with FTS5 indexes; optionally SQLCipher-encrypted |
 | `~/.shio/audio/session-<id>.wav` | Session recordings when audio retention is enabled |
-| `~/.shio/models/` | Whisper `ggml-large-v3-turbo-q5_0.bin` and `sherpa/x-asr-480ms/` |
+| `~/.shio/models/` | Whisper `ggml-large-v3-turbo-q5_0.bin` and `sherpa/x-asr-zh-en/` |
 | `~/.shio/logs/` | Rotating `shio.log` and `shio-panic.log` |
 
 Pending switches (`shio.db.migrating`, `shio.db.restore`, `settings.json.restore`, `audio.restore/`) are applied atomically on the next launch.
@@ -204,7 +207,7 @@ Pushing a `v*` tag (or manually running the workflow) validates versions, runs f
 ## Known limitations
 
 - Full audio capture support is Windows-only.
-- Whisper decodes whole segments; the default X-ASR path streams chunks and supports Chinese + English only. Whisper handles additional languages.
+- Whisper decodes whole segments; the default X-ASR-zh-en path produces live partials via incremental re-decoding and supports Chinese + English only. Whisper handles additional languages.
 - The repository does not ship code-signing certificates; releases are unsigned unless you configure signing in `tauri.conf.json`.
 - Only a Windows NSIS installer is produced by the release workflow.
 
@@ -216,4 +219,4 @@ MITNC-1.1 is a **source-available** license (not OSI open source): it grants MIT
 
 ## Acknowledgements
 
-Shio stands on the shoulders of excellent open-source projects: [Tauri](https://tauri.app/), [whisper.cpp / whisper-rs](https://github.com/tazz4843/whisper-rs), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and the X-ASR streaming model from k2-fsa, [Radix UI](https://www.radix-ui.com/), [Tailwind CSS](https://tailwindcss.com/), [TanStack Query](https://tanstack.com/query), [Framer Motion](https://www.framer.com/motion/), and [Lucide](https://lucide.dev/).
+Shio stands on the shoulders of excellent open-source projects: [Tauri](https://tauri.app/), [whisper.cpp / whisper-rs](https://github.com/tazz4843/whisper-rs), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and the X-ASR-zh-en model from k2-fsa / X-ASR, [Radix UI](https://www.radix-ui.com/), [Tailwind CSS](https://tailwindcss.com/), [TanStack Query](https://tanstack.com/query), [Framer Motion](https://www.framer.com/motion/), and [Lucide](https://lucide.dev/).

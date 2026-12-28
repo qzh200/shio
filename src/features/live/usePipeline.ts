@@ -21,6 +21,7 @@ export interface SubtitleGap { at: number; ordinal: number; kind: "reconnect" | 
 const isFailed = (segment: SubtitleSegment) => segment.translated === null && !segment.translationSkipped && !segment.edited;
 interface UsePipelineResult {
   state: PipelineState; subtitles: SubtitleSegment[]; interims: InterimSubtitle[]; level: number; error: PipelineErrorPayload | null; segmentCount: number; averageLatency: number | null; elapsedSec: number; summary: PipelineSessionSummary | null; droppedSegments: number; openSession: SessionSummary | null;
+  resumePromptDismissed: boolean; dismissResumePrompt: () => void; reopenResumePrompt: () => void;
   mediaTasks: MediaImportTaskState[]; importingMedia: boolean; start: (resume?: boolean, options?: LiveSessionOptions) => Promise<void>; resumeLastSession: () => Promise<void>; dismissOpenSession: () => Promise<void>; stop: () => Promise<void>; pause: () => Promise<void>; resume: () => Promise<void>;
   gaps: SubtitleGap[]; retryFailed: () => Promise<number>; exportLast: (format: "srt" | "txt") => Promise<string | null>;
   retrySegment: (segmentId: number) => Promise<SubtitleSegment>; clearError: () => void; dismissSummary: () => void; importMedia: () => Promise<void>; cancelImport: (taskId: string) => Promise<void>; exportMediaTask: (sessionId: number) => Promise<void>; deleteMediaTask: (taskId: string, sessionId: number) => Promise<void>; dismissMediaTask: (taskId: string) => void;
@@ -37,7 +38,7 @@ function usePipelineState(): UsePipelineResult {
   const [state, setState] = useState<PipelineState>(IDLE_STATE), [subtitles, setSubtitles] = useState<SubtitleSegment[]>([]), [interims, setInterims] = useState<InterimSubtitle[]>([]);
   const [totals, setTotals] = useState(EMPTY_TOTALS), [sessionStartedAt, setSessionStartedAt] = useState<number | null>(null), [elapsedSec, setElapsedSec] = useState(0), [level, setLevel] = useState(0);
   const [error, setError] = useState<PipelineErrorPayload | null>(null), [summary, setSummary] = useState<PipelineSessionSummary | null>(null), [droppedSegments, setDroppedSegments] = useState(0);
-  const [openSession, setOpenSession] = useState<SessionSummary | null>(null), [mediaTasks, setMediaTasks] = useState<MediaImportTaskState[]>([]), [importingMedia, setImportingMedia] = useState(false);
+  const [openSession, setOpenSession] = useState<SessionSummary | null>(null), [resumePromptDismissed, setResumePromptDismissed] = useState(false), [mediaTasks, setMediaTasks] = useState<MediaImportTaskState[]>([]), [importingMedia, setImportingMedia] = useState(false);
   const importingMediaRef = useRef(false), mediaTimeoutsRef = useRef<number[]>([]), receivedStateRef = useRef(false), runningRef = useRef(false), wasRunningRef = useRef(false), subtitlesRef = useRef<SubtitleSegment[]>([]);
   const [gaps, setGaps] = useState<SubtitleGap[]>([]);
   const sessionClockRef = useRef<{ sessionId: number | null; startedAt: number } | null>(null), notifyAtRef = useRef<Record<string, number>>({});
@@ -150,7 +151,7 @@ function usePipelineState(): UsePipelineResult {
       if (subs.disposed) return;
       if (!receivedStateRef.current) applyNext(current);
       if (current.running || runRef.current?.state.running) return;
-      lastOpenSession().then((session) => { if (!subs.disposed && !runRef.current?.state.running) setOpenSession(session); }).catch((error: unknown) => console.error("读取未结束会话失败", error));
+      lastOpenSession().then((session) => { if (!subs.disposed && !runRef.current?.state.running) { setOpenSession(session); setResumePromptDismissed(false); } }).catch((error: unknown) => console.error("读取未结束会话失败", error));
     }).catch((error: unknown) => console.error("读取管线初始状态失败", error));
     return subs.dispose;
   }, [queryClient, applyNext]);
@@ -161,6 +162,8 @@ function usePipelineState(): UsePipelineResult {
   }, [applyNext]);
   const resumeLastSession = useCallback(() => start(true), [start]);
   const dismissOpenSession = useCallback(async () => { await endOpenSession(); setOpenSession(null); void queryClient.invalidateQueries({ queryKey: ["sessions"] }); }, [queryClient]);
+  const dismissResumePrompt = useCallback(() => setResumePromptDismissed(true), []);
+  const reopenResumePrompt = useCallback(() => setResumePromptDismissed(false), []);
   const stop = useCallback(async () => applyNext(await stopSession()), [applyNext]);
   const pause = useCallback(async () => applyNext(await pauseSession()), [applyNext]);
   const resume = useCallback(async () => applyNext(await resumeSession()), [applyNext]);
@@ -204,7 +207,7 @@ function usePipelineState(): UsePipelineResult {
   const exportMediaTask = useCallback(async (sessionId: number) => { try { const savedPath = await exportSession(sessionId, "srt"); if (savedPath === null) toast.message(tRef.current("已取消")); else toast.success(tRef.current("已导出到 {path}", { path: savedPath })); } catch (err) { fail("导出字幕失败", err); } }, [fail]);
   const deleteMediaTask = useCallback(async (taskId: string, sessionId: number) => { try { await deleteSession(sessionId); setMediaTasks((prev) => prev.filter((item) => item.task.taskId !== taskId)); toast.success(tRef.current("已删除临时会话")); } catch (err) { fail("删除临时会话失败", err); } }, [fail]);
   const dismissMediaTask = useCallback((taskId: string) => setMediaTasks((prev) => prev.filter((item) => item.task.taskId !== taskId)), []);
-  return { state, subtitles, interims, level, error, segmentCount: totals.segmentCount, averageLatency: totals.segmentCount === 0 ? null : Math.round(totals.totalLatencyMs / totals.segmentCount), elapsedSec, summary, droppedSegments, openSession, mediaTasks, importingMedia, gaps, start, resumeLastSession, dismissOpenSession, stop, pause, resume, retrySegment, retryFailed, exportLast, clearError, dismissSummary, importMedia, cancelImport, exportMediaTask, deleteMediaTask, dismissMediaTask };
+  return { state, subtitles, interims, level, error, segmentCount: totals.segmentCount, averageLatency: totals.segmentCount === 0 ? null : Math.round(totals.totalLatencyMs / totals.segmentCount), elapsedSec, summary, droppedSegments, openSession, resumePromptDismissed, dismissResumePrompt, reopenResumePrompt, mediaTasks, importingMedia, gaps, start, resumeLastSession, dismissOpenSession, stop, pause, resume, retrySegment, retryFailed, exportLast, clearError, dismissSummary, importMedia, cancelImport, exportMediaTask, deleteMediaTask, dismissMediaTask };
 }
 const PipelineContext = createContext<UsePipelineResult | null>(null);
 /** 把管线状态提升到页面之上：切换侧栏页面时字幕、错误与统计不丢失。 */

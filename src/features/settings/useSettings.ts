@@ -11,20 +11,20 @@ const queues = new WeakMap<QueryClient, Promise<unknown>>();
 function enqueue<T>(client: QueryClient, task: () => Promise<T>): Promise<T> {
   const previous = queues.get(client) ?? Promise.resolve(), run = previous.then(task, task); queues.set(client, run.catch(() => undefined)); return run;
 }
-export interface SettingsSaveStatus { pending: number; lastSavedAt: number | null }
-let saveStatus: SettingsSaveStatus = { pending: 0, lastSavedAt: null };
+export interface SettingsSaveStatus { lastSavedAt: number | null }
+let saveStatus: SettingsSaveStatus = { lastSavedAt: null };
 const saveStatusListeners = new Set<() => void>(), getSaveStatus = () => saveStatus;
 const setSaveStatus = (next: SettingsSaveStatus) => { saveStatus = next; for (const listener of saveStatusListeners) listener(); };
 const subscribeSaveStatus = (listener: () => void) => { saveStatusListeners.add(listener); return () => { saveStatusListeners.delete(listener); }; };
-const beginSave = () => setSaveStatus({ ...saveStatus, pending: saveStatus.pending + 1 }), endSave = (saved: boolean) => setSaveStatus({ pending: Math.max(0, saveStatus.pending - 1), lastSavedAt: saved ? Date.now() : saveStatus.lastSavedAt });
-/** 订阅设置自动保存状态：在途补丁数与最近一次成功保存时间。 */
+const markSaved = () => setSaveStatus({ lastSavedAt: Date.now() });
+/** 订阅设置自动保存状态：最近一次成功保存时间。 */
 export const useSettingsSaveStatus = (): SettingsSaveStatus => useSyncExternalStore(subscribeSaveStatus, getSaveStatus, getSaveStatus);
 const invalidateDerived = (client: QueryClient) => { for (const queryKey of [["engine-readiness"], SECRET_STATUS_QUERY_KEY, ["shortcut-status"], SPEECH_MODELS_QUERY_KEY, ["usage-stats"], ["sessions"], ["data-stats"]]) void client.invalidateQueries({ queryKey }); };
 function useSettingsMutation<TArg>(task: (arg: TArg) => Promise<Settings>, errorPrefix: string) {
   const queryClient = useQueryClient(), { t } = useI18n();
   return useCallback(async (arg: TArg): Promise<Settings | null> => {
-    beginSave(); try { const saved = await enqueue(queryClient, () => task(arg)); queryClient.setQueryData(SETTINGS_QUERY_KEY, saved); invalidateDerived(queryClient); endSave(true); return saved; }
-    catch (error) { toast.error(t("{prefix}：{error}", { prefix: t(errorPrefix), error: toErrorMessage(error) })); endSave(false); return null; }
+    try { const saved = await enqueue(queryClient, () => task(arg)); queryClient.setQueryData(SETTINGS_QUERY_KEY, saved); invalidateDerived(queryClient); markSaved(); return saved; }
+    catch (error) { toast.error(t("{prefix}：{error}", { prefix: t(errorPrefix), error: toErrorMessage(error) })); return null; }
   }, [queryClient, t, errorPrefix]);
 }
 export const useSettingsData = () => useQuery({ queryKey: SETTINGS_QUERY_KEY, queryFn: getSettings });

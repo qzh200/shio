@@ -6,8 +6,8 @@
 CMAKE_C_FLAGS_RELEASE = "/utf-8 /MD /O2 /Ob2 /DNDEBUG"
 CMAKE_CXX_FLAGS_RELEASE = "/utf-8 /MD /O2 /Ob2 /DNDEBUG"
 LIBSQLITE3_FLAGS = "-DSQLCIPHER_CRYPTO_CUSTOM=aws_lc_sqlcipher_setup -DSQLITE_EXTRA_INIT_MUTEXED=sqlcipher_extra_init"
-# sherpa-onnx 的 crates.io 默认静态库是 /MT（静态 CRT），与 Rust / whisper.cpp 的 /MD 冲突；
-# 改用官方 win-x64-static-MD 静态库（scripts/fetch-sherpa.mjs 下载到 vendor/sherpa/lib）。
+# sherpa-onnx 使用官方 CUDA 共享运行库（features = ["shared"]）：DLL 与导入库由 scripts/fetch-sherpa.mjs
+# 下载到 vendor/sherpa/lib；构建脚本会把 DLL 复制到 target 输出目录。
 SHERPA_ONNX_LIB_DIR = { value = "vendor/sherpa/lib", relative = true }
 # ts-rs 生成前端类型：输出到 src/types/generated，大整数（i64/u64）映射为 number。
 TS_RS_EXPORT_DIR = { value = "../src/types/generated", relative = true }

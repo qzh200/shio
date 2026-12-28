@@ -101,7 +101,7 @@ async fn fetch_file<R: tauri::Runtime>(client: &reqwest::Client, url: &str, part
     }
     out.flush().await.map_err(|err| derr(format!("写入模型文件失败：{err}")))?; Ok(file_bytes)
 }
-/// 从官方 tar.bz2 归档解出模型文件：只取清单里的文件名，逐个校验大小与 SHA256 后移入模型目录。
+/// 从官方 tar.bz2 归档解出模型文件：只取清单里的相对路径（归档顶层目录已去掉，保留 tokenizer/ 等子目录），逐个校验大小与 SHA256 后移入模型目录。
 pub(crate) fn extract_model_archive(archive_path: &Path, dir: &Path, spec: &SpeechModelSpec) -> AppResult<()> {
     let temp = dir.join(".extract");
     if temp.exists() { std::fs::remove_dir_all(&temp)?; }
@@ -114,9 +114,13 @@ pub(crate) fn extract_model_archive(archive_path: &Path, dir: &Path, spec: &Spee
             let mut entry = entry?;
             if !entry.header().entry_type().is_file() { continue; }
             let path = entry.path()?;
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue; };
-            if !wanted.contains(name) { continue; }
-            let mut out = std::fs::File::create(temp.join(name))?;
+            // k2-fsa 归档都带一个顶层模型目录；去掉顶层后按清单里的相对路径匹配（支持 tokenizer/xxx）。
+            let rel: PathBuf = if path.components().count() > 1 { path.components().skip(1).collect() } else { path.to_path_buf() };
+            let Some(rel_name) = rel.to_str().map(|name| name.replace('\\', "/")) else { continue; };
+            if !wanted.contains(rel_name.as_str()) { continue; }
+            let out_path = temp.join(&rel_name);
+            if let Some(parent) = out_path.parent() { std::fs::create_dir_all(parent)?; }
+            let mut out = std::fs::File::create(&out_path)?;
             std::io::copy(&mut entry, &mut out)?;
         }
         for file in &spec.files {
@@ -124,7 +128,9 @@ pub(crate) fn extract_model_archive(archive_path: &Path, dir: &Path, spec: &Spee
             let actual = std::fs::metadata(&extracted).map_err(|_| derr(format!("模型归档缺少文件：{}", file.file_name)))?.len();
             if !model_catalog::size_within_tolerance(actual, file.bytes) { return Err(derr(format!("模型归档中的 {} 大小与预期不符", file.file_name))); }
             if let Some(expected) = file.sha256.as_deref() { verify_model_file(&extracted, expected)?; }
-            std::fs::rename(&extracted, dir.join(&file.file_name))?;
+            let dest = dir.join(&file.file_name);
+            if let Some(parent) = dest.parent() { std::fs::create_dir_all(parent)?; }
+            std::fs::rename(&extracted, dest)?;
         }
         Ok(())
     })();
@@ -135,7 +141,7 @@ pub(crate) async fn download_speech_model_inner<R: tauri::Runtime>(app: &AppHand
     let _guard = try_acquire_download(state, id)?;
     let (src, proxy) = { let s = state.settings.read().unwrap(); (resolve_download_source(source, saved_source(&s, spec.kind)), s.proxy.clone()) };
     tokio::fs::create_dir_all(dir).await?;
-    let builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(30 * 60));
+    let builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(120 * 60));
     let client = providers::apply_proxy(builder, &proxy)?.build().map_err(|err| derr(format!("初始化下载客户端失败：{err}")))?;
     let archive = model_catalog::archive_download(spec, src);
     let mut progress = DownloadProgress { app, name: id, done: 0, total: archive.as_ref().map_or_else(|| spec.files.iter().map(|f| f.bytes).sum(), |archive| archive.bytes) };
@@ -156,6 +162,7 @@ pub(crate) async fn download_speech_model_inner<R: tauri::Runtime>(app: &AppHand
     } else {
         for file in &spec.files {
             let (url, final_path, part_path) = (url_for(spec, file, src), dir.join(&file.file_name), dir.join(format!("{}.part", file.file_name)));
+            if let Some(parent) = final_path.parent() { tokio::fs::create_dir_all(parent).await?; }
             if let Ok(meta) = tokio::fs::metadata(&final_path).await {
                 if meta.is_file() && model_catalog::size_within_tolerance(meta.len(), file.bytes) {
                     progress.done = progress.done.saturating_add(file.bytes);
@@ -184,7 +191,7 @@ pub(crate) async fn download_speech_model_inner<R: tauri::Runtime>(app: &AppHand
         // 当前配置的流式模型可用时不自动切换：下载/更新不应改变正在使用的识别模型。
         let current = state.settings.read().unwrap().clone();
         let current_dir = expand_tilde(&current.asr.sherpa.model_dir);
-        if !crate::providers::asr_sherpa::looks_like_streaming(&current_dir) {
+        if !crate::providers::asr_sherpa::is_usable_model_dir(&current_dir) {
             let mut next = current; next.asr.sherpa.model_dir = path_str.clone();
             match persist_settings_redacted(state, next) { Ok(saved) => emit_changed(app, &saved), Err(err) => log::warn!("自动切换 Sherpa 模型目录失败：{err}") }
         }
@@ -202,6 +209,65 @@ pub async fn download_speech_model(app: AppHandle, state: State<'_, AppState>, i
     crate::tray::refresh(&app);
     Ok(path)
 }
+/// 从 NVIDIA wheel（zip）里解出全部 DLL 到运行库目录（只保留文件名，忽略 wheel 内路径）。
+pub(crate) fn extract_wheel_dlls(wheel_path: &Path, dest: &Path) -> AppResult<()> {
+    let file = std::fs::File::open(wheel_path).map_err(|err| derr(format!("打开运行库归档失败：{err}")))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|err| derr(format!("读取运行库归档失败：{err}")))?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|err| derr(format!("读取运行库归档失败：{err}")))?;
+        let entry_name = entry.name().to_string();
+        let Some(name) = Path::new(&entry_name).file_name().and_then(|name| name.to_str()).map(str::to_string) else { continue; };
+        if !name.to_ascii_lowercase().ends_with(".dll") { continue; }
+        let mut out = std::fs::File::create(dest.join(&name)).map_err(|err| derr(format!("写入运行库 {name} 失败：{err}")))?;
+        std::io::copy(&mut entry, &mut out).map_err(|err| derr(format!("解压运行库 {name} 失败：{err}")))?;
+    }
+    Ok(())
+}
+/// 确保 runtime 目录下 CUDA 12 / cuDNN 9 运行库完整（GPU 加速用）：逐个下载 wheel、校验 SHA-256 后解出 DLL。已完整时直接返回 false。
+pub(crate) async fn ensure_cuda_runtime_inner<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState, runtime_dir: &Path, wheels: &[model_catalog::CudaRuntimeWheel], url_for: impl Fn(&model_catalog::CudaRuntimeWheel) -> String) -> AppResult<bool> {
+    if crate::providers::asr_sherpa::cuda_runtime_missing_in(std::slice::from_ref(&runtime_dir.to_path_buf())).is_empty() { return Ok(false); }
+    let _guard = try_acquire_download(state, "cuda-runtime")?;
+    tokio::fs::create_dir_all(runtime_dir).await?;
+    let proxy = state.settings.read().unwrap().proxy.clone();
+    let builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(120 * 60));
+    let client = providers::apply_proxy(builder, &proxy)?.build().map_err(|err| derr(format!("初始化下载客户端失败：{err}")))?;
+    let temp = runtime_dir.join(".download");
+    let _ = tokio::fs::remove_dir_all(&temp).await;
+    tokio::fs::create_dir_all(&temp).await?;
+    let mut progress = DownloadProgress { app, name: "cuda-runtime", done: 0, total: wheels.iter().map(|wheel| wheel.bytes).sum() };
+    let outcome: AppResult<()> = async {
+        for wheel in wheels {
+            let wheel_path = temp.join(&wheel.file_name);
+            let bytes = fetch_file(&client, &url_for(wheel), &wheel_path, &mut progress, wheel.bytes).await?;
+            if bytes != wheel.bytes { return Err(derr(format!("下载的文件 {} 大小与预期不符", wheel.file_name))); }
+            verify_model_file(&wheel_path, &wheel.sha256)?;
+            extract_wheel_dlls(&wheel_path, runtime_dir)?;
+            let _ = tokio::fs::remove_file(&wheel_path).await;
+        }
+        let missing = crate::providers::asr_sherpa::cuda_runtime_missing_in(std::slice::from_ref(&runtime_dir.to_path_buf()));
+        if !missing.is_empty() { return Err(derr(format!("GPU 运行库不完整，缺少：{}", missing.join("、")))); }
+        Ok(())
+    }.await;
+    let _ = tokio::fs::remove_dir_all(&temp).await;
+    match &outcome {
+        Ok(()) => prog(app, "cuda-runtime", progress.total.max(progress.done), progress.total.max(progress.done), true),
+        Err(_) => prog(app, "cuda-runtime", 0, 0, true),
+    }
+    outcome?;
+    Ok(true)
+}
+#[cfg(windows)]
+#[tauri::command]
+pub async fn download_cuda_runtime(app: AppHandle, state: State<'_, AppState>) -> AppResult<bool> {
+    // 系统或 PATH 里已有完整 CUDA 12 / cuDNN 9 时无需下载。
+    if crate::providers::asr_sherpa::cuda_runtime_missing_in(&crate::providers::asr_sherpa::cuda_search_dirs()).is_empty() { return Ok(false); }
+    ensure_cuda_runtime_inner(&app, state.inner(), &model_catalog::cuda_runtime_dir_in(&state.data_dir), model_catalog::cuda_runtime_wheels(), |wheel| wheel.url.clone()).await
+}
+#[cfg(not(windows))]
+#[tauri::command]
+pub async fn download_cuda_runtime(_app: AppHandle, _state: State<'_, AppState>) -> AppResult<bool> {
+    Err(derr("GPU 加速目前仅支持 Windows"))
+}
 
 #[tauri::command]
 pub fn engine_readiness(state: State<'_, AppState>, settings: Option<Settings>) -> AppResult<EngineReadiness> { Ok(evaluate_readiness(&resolve_draft_settings(&state, settings))) }
@@ -212,7 +278,7 @@ fn ri(ready: bool, ok_code: &str, ok_detail: &str, no_code: &str, no_detail: &st
 const ASR_READINESS: [(&str, &str, &str, &str); 3] = [
     ("asr.model_ready", "模型已就绪", "asr.model_missing", "尚未下载模型，请在设置中下载"),
     ("asr.config_ready", "服务已配置", "asr.config_missing", "请填写服务地址与 API Key"),
-    ("asr.sherpa_ready", "模型已就绪", "asr.sherpa_missing", "尚未下载 X-ASR 识别模型，请在设置中下载"),
+    ("asr.sherpa_ready", "模型已就绪", "asr.sherpa_missing", "尚未下载本地识别模型，请在设置中下载"),
 ];
 fn translation_readiness(t: &TranslationSettings) -> ReadinessItem {
     if !t.enabled { return ReadinessItem { ready: true, code: "translation.disabled".into(), detail: "翻译已关闭（仅识别）".into() }; }
@@ -228,7 +294,7 @@ pub(crate) fn evaluate_readiness(settings: &Settings) -> EngineReadiness {
     let has = |v: &str| !v.trim().is_empty();
     let (model, oa) = (expand_tilde(&settings.asr.local.model_path), &settings.asr.openai);
     let sherpa_dir = expand_tilde(&settings.asr.sherpa.model_dir);
-    let sherpa_ready = crate::providers::asr_sherpa::looks_like_streaming(&sherpa_dir);
+    let sherpa_ready = crate::providers::asr_sherpa::is_usable_model_dir(&sherpa_dir);
     let (ready, idx) = match settings.asr.provider {
         AsrProviderKind::WhisperLocal => (whisper_models::is_usable_model_file(&model), 0), AsrProviderKind::OpenAi => (has(&oa.base_url) && has(&oa.api_key), 1), AsrProviderKind::Sherpa => (sherpa_ready, 2),
     };
@@ -277,11 +343,11 @@ fn open_in_file_manager(path: &Path) -> AppResult<()> {
 mod tests {
     use super::*;
     use crate::domain::settings::{AsrProviderKind, TranslationProviderKind, TranslationSettings};
-    use crate::providers::model_catalog::X_ASR_MODEL_ID;
+    use crate::providers::model_catalog::X_ASR_ZH_EN_MODEL_ID;
     use crate::providers::whisper_models::MIN_MODEL_BYTES;
     fn write_model(path: &Path, len: usize) { std::fs::create_dir_all(path.parent().unwrap()).unwrap(); std::fs::write(path, vec![0u8; len]).unwrap(); }
     fn ready_settings() -> (tempfile::TempDir, Settings) {
-        let dir = tempfile::tempdir().unwrap(); let mut s = Settings::default(); s.asr.provider = AsrProviderKind::WhisperLocal;
+        let dir = tempfile::tempdir().unwrap(); let mut s = Settings::default(); s.asr.provider = AsrProviderKind::WhisperLocal; s.translation.enabled = true;
         s.asr.local.model_path = { let p = dir.path().join("ggml-large-v3-turbo-q5_0.bin"); write_model(&p, MIN_MODEL_BYTES as usize); p }.to_string_lossy().into_owned(); (dir, s)
     }
     fn code(item: &ReadinessItem, ready: bool, code: &str) { assert_eq!((item.ready, item.code.as_str()), (ready, code)); }
@@ -292,9 +358,13 @@ mod tests {
         s.asr.provider = AsrProviderKind::OpenAi; s.asr.openai.api_key = "  ".into(); code(&evaluate_readiness(&s).asr, false, "asr.config_missing"); s.asr.openai.base_url = "https://example.com/v1".into(); s.asr.openai.api_key = "sk-test".into(); code(&evaluate_readiness(&s).asr, true, "asr.config_ready");
 
         s.asr.provider = AsrProviderKind::Sherpa; s.asr.sherpa.model_dir = dir.path().join("missing-sherpa").to_string_lossy().into_owned();
-        let report = evaluate_readiness(&s); code(&report.asr, false, "asr.sherpa_missing"); assert_eq!(report.asr.detail, "尚未下载 X-ASR 识别模型，请在设置中下载");
-        let streaming = dir.path().join("x-asr"); for name in ["encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt"] { write_model(&streaming.join(name), 1); }
-        s.asr.sherpa.model_dir = streaming.to_string_lossy().into_owned(); code(&evaluate_readiness(&s).asr, true, "asr.sherpa_ready");
+        let report = evaluate_readiness(&s); code(&report.asr, false, "asr.sherpa_missing"); assert_eq!(report.asr.detail, "尚未下载本地识别模型，请在设置中下载");
+        let legacy = dir.path().join("legacy-x-asr"); for name in ["encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt"] { write_model(&legacy.join(name), 1); }
+        s.asr.sherpa.model_dir = legacy.to_string_lossy().into_owned(); code(&evaluate_readiness(&s).asr, false, "asr.sherpa_missing");
+        let x_asr = dir.path().join("x-asr"); for name in ["encoder-epoch-99-avg-1.int8.onnx", "decoder-epoch-99-avg-1.onnx", "joiner-epoch-99-avg-1.int8.onnx", "tokens.txt"] { write_model(&x_asr.join(name), 1); }
+        s.asr.sherpa.model_dir = x_asr.to_string_lossy().into_owned(); code(&evaluate_readiness(&s).asr, true, "asr.sherpa_ready");
+        let qwen3 = dir.path().join("qwen3"); for name in ["conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx", "tokenizer/vocab.json", "tokenizer/merges.txt"] { write_model(&qwen3.join(name), 1); }
+        s.asr.sherpa.model_dir = qwen3.to_string_lossy().into_owned(); code(&evaluate_readiness(&s).asr, true, "asr.sherpa_ready");
         let (_dir, mut s) = ready_settings(); s.translation.enabled = false; let report = evaluate_readiness(&s); code(&report.translation, true, "translation.disabled"); assert_eq!(report.translation.detail, "翻译已关闭（仅识别）"); s.translation.enabled = true; type Case = (TranslationProviderKind, &'static str, &'static str, fn(&mut Settings)); let cases: [Case; 4] = [
             (TranslationProviderKind::DeepL, "translation.deepl_key_missing", "请填写 DeepL API Key", |s| s.translation.deepl.api_key = " key ".into()),
             (TranslationProviderKind::Llm, "translation.llm_config_missing", "请填写服务地址与模型", |s| { s.translation.llm.base_url = "http://localhost:11434/v1".into(); s.translation.llm.model = "model".into(); }),
@@ -302,7 +372,7 @@ mod tests {
             (TranslationProviderKind::Google, "translation.ready", "可直接使用", |_| {}),
         ];
         for (kind, missing_code, missing_detail, fill) in cases {
-            s.translation = TranslationSettings::default(); s.translation.provider = kind;
+            s.translation = TranslationSettings::default(); s.translation.enabled = true; s.translation.provider = kind;
             if kind == TranslationProviderKind::Llm { s.translation.llm.base_url = " ".into(); }
             if kind == TranslationProviderKind::Google {
                 let report = evaluate_readiness(&s); assert_eq!((report.translation.ready, report.translation.code.as_str(), report.translation.detail.as_str(), report.issues.len()), (true, missing_code, missing_detail, 0), "{kind:?}");
@@ -318,8 +388,8 @@ mod tests {
         assert!(matches!(verify_model_file(&path, &"0".repeat(64)).unwrap_err(), AppError::Provider { provider, message, .. } if provider == DOWNLOAD_PROVIDER && message.contains("SHA-256"))); let mb = 75u64 * 1024 * 1024; assert!(model_catalog::size_within_tolerance(mb, mb) && model_catalog::size_within_tolerance(mb * 95 / 100, mb) && !model_catalog::size_within_tolerance(mb * 94 / 100, mb) && !model_catalog::size_within_tolerance(0, mb));
     }
     #[test]
-    fn download_guard_and_data_stats() { let dir = tempfile::tempdir().unwrap(); let state = AppState::initialize(dir.path().to_path_buf(), std::sync::Arc::new(|_| {})).unwrap(); let guard = try_acquire_download(&state, X_ASR_MODEL_ID).unwrap();
-        assert!(matches!(try_acquire_download(&state, X_ASR_MODEL_ID), Err(AppError::Validation(message)) if message == "该模型正在下载中")); drop(try_acquire_download(&state, "large-v3-turbo").unwrap()); drop(guard); try_acquire_download(&state, X_ASR_MODEL_ID).unwrap();
+    fn download_guard_and_data_stats() { let dir = tempfile::tempdir().unwrap(); let state = AppState::initialize(dir.path().to_path_buf(), std::sync::Arc::new(|_| {})).unwrap();         let guard = try_acquire_download(&state, X_ASR_ZH_EN_MODEL_ID).unwrap();
+        assert!(matches!(try_acquire_download(&state, X_ASR_ZH_EN_MODEL_ID), Err(AppError::Validation(message)) if message == "该模型正在下载中")); drop(try_acquire_download(&state, "large-v3-turbo").unwrap()); drop(guard); try_acquire_download(&state, X_ASR_ZH_EN_MODEL_ID).unwrap();
         let db = dir.path().join("shio.db"); let history = SqliteHistoryStore::open(&db, None).unwrap(); let session = history.create_session("en", "zh-CN").unwrap();
         history.add_segment(session, crate::domain::subtitle::NewSegment { ts_ms: 1, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap();
         let stats = compute_data_stats(&db, &history).unwrap(); assert_eq!((stats.session_count, stats.segment_count, stats.db_size_bytes > 0), (1, 1, true));
@@ -344,16 +414,16 @@ mod tests {
         let turbo = model_catalog::find_spec("large-v3-turbo").unwrap();
         let turbo_path = model_catalog::model_file_path_in(root, turbo, "ggml-large-v3-turbo-q5_0.bin");
         sparse(&turbo_path, 547 * 1024 * 1024);
-        let x_asr = model_catalog::find_spec(X_ASR_MODEL_ID).unwrap();
+        let x_asr = model_catalog::find_spec(X_ASR_ZH_EN_MODEL_ID).unwrap();
         let x_asr_dir = fill_spec(root, x_asr);
         let mut settings = Settings::default();
         settings.asr.local.model_path = turbo_path.to_string_lossy().into_owned();
         settings.asr.sherpa.model_dir = x_asr_dir.to_string_lossy().into_owned();
         let listed = list_speech_models_in(root, &settings);
-        assert_eq!(listed.len(), 2);
+        assert_eq!(listed.len(), 4);
         let turbo_status = listed.iter().find(|m| m.id == "large-v3-turbo").unwrap();
         assert!(turbo_status.active && turbo_status.downloaded && turbo_status.size_bytes == 547 * 1024 * 1024);
-        let x_asr_status = listed.iter().find(|m| m.id == X_ASR_MODEL_ID).unwrap();
+        let x_asr_status = listed.iter().find(|m| m.id == X_ASR_ZH_EN_MODEL_ID).unwrap();
         assert!(x_asr_status.active && x_asr_status.downloaded && x_asr_status.size_bytes == x_asr.files.iter().map(|f| f.bytes).sum::<u64>());
         // 删除规则
         let dir = tempfile::tempdir().unwrap();
@@ -361,7 +431,7 @@ mod tests {
         let st = app.state::<AppState>();
         st.update_settings(|_| Ok(settings.clone())).unwrap();
         assert!(matches!(delete_speech_model_in(root, &st, "large-v3-turbo").unwrap_err(), AppError::Validation(_)));
-        assert!(matches!(delete_speech_model_in(root, &st, X_ASR_MODEL_ID).unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(delete_speech_model_in(root, &st, X_ASR_ZH_EN_MODEL_ID).unwrap_err(), AppError::Validation(_)));
         assert!(matches!(delete_speech_model_in(root, &st, "not-a-model").unwrap_err(), AppError::Validation(_)));
         assert!(matches!(delete_speech_model_in(root, &st, "base").unwrap_err(), AppError::Validation(_)));
         settings.asr.local.model_path = root.join("other.bin").to_string_lossy().into_owned();
@@ -369,7 +439,7 @@ mod tests {
         st.update_settings(|_| Ok(settings.clone())).unwrap();
         delete_speech_model_in(root, &st, "large-v3-turbo").unwrap();
         assert!(!turbo_path.exists());
-        delete_speech_model_in(root, &st, X_ASR_MODEL_ID).unwrap();
+        delete_speech_model_in(root, &st, X_ASR_ZH_EN_MODEL_ID).unwrap();
         assert!(!x_asr_dir.exists());
         assert!(matches!(delete_speech_model_in(root, &st, "large-v3-turbo").unwrap_err(), AppError::NotFound(_)));
         assert_eq!(resolve_download_source(None, ModelDownloadSource::Mirror), ModelDownloadSource::Mirror);
@@ -405,6 +475,12 @@ mod tests {
         assert_eq!(path, models_dir.join("ggml-test.bin").to_string_lossy());
         assert_eq!(st.settings.read().unwrap().asr.local.model_path, path);
         assert!(models_dir.join("ggml-test.bin").is_file());
+        // 嵌套文件路径（Qwen3-ASR 1.7B 的 tokenizer/…）会自动创建父目录
+        let nested = SpeechModelSpec { id: "test-model".into(), kind: SpeechModelKind::Sherpa, label: "Test".into(), size_mb: 0, files: vec![ModelFileSpec { file_name: "tokenizer/vocab.json".into(), url_name: "tokenizer/vocab.json".into(), size_mb: 0, bytes: 0, sha256: None }] };
+        let nested_dir = dir.path().join("nested-model");
+        let nested_path = download_speech_model_inner(app.handle(), &st, "test-model", &nested, None, &nested_dir, url_for).await.unwrap();
+        assert_eq!(nested_path, nested_dir.to_string_lossy());
+        assert!(nested_dir.join("tokenizer/vocab.json").is_file());
         // 已可用的当前模型不会再次自动切换
         let usable_path = models_dir.join("usable.bin"); sparse(&usable_path, whisper_models::MIN_MODEL_BYTES);
         st.update_settings(|s| { let mut n = s.clone(); n.asr.local.model_path = usable_path.to_string_lossy().into_owned(); Ok(n) }).unwrap();
@@ -442,16 +518,16 @@ mod tests {
         let _guard = try_acquire_download(&st, "test-model").unwrap();
         assert!(download_speech_model_inner(app.handle(), &st, "test-model", &whisper, None, &models_dir, url_for).await.is_err());
         drop(_guard);
-        // Sherpa 流式模型：当前模型不可用时下载后自动切换
+        // Sherpa 模型：当前模型不可用时下载后自动切换
         st.update_settings(|s| { let mut n = s.clone(); n.asr.sherpa.model_dir = dir.path().join("missing-sherpa").to_string_lossy().into_owned(); Ok(n) }).unwrap();
         let sherpa = spec(SpeechModelKind::Sherpa, "tokens.txt", None, 0);
         let sherpa_dir = dir.path().join("x-asr-model");
         std::fs::create_dir_all(&sherpa_dir).unwrap();
-        for (name, content) in [("encoder.int8.onnx", b"e".as_slice()), ("decoder.onnx", b"d"), ("joiner.int8.onnx", b"j"), ("tokens.txt", b"tok")] { std::fs::write(sherpa_dir.join(name), content).unwrap(); }
+        for (name, content) in [("encoder-epoch-99-avg-1.int8.onnx", b"e".as_slice()), ("decoder-epoch-99-avg-1.onnx", b"d"), ("joiner-epoch-99-avg-1.int8.onnx", b"j"), ("tokens.txt", b"tok")] { std::fs::write(sherpa_dir.join(name), content).unwrap(); }
         let path = download_speech_model_inner(app.handle(), &st, "test-model", &sherpa, None, &sherpa_dir, url_for).await.unwrap();
         assert_eq!(path, sherpa_dir.to_string_lossy());
         assert_eq!(st.settings.read().unwrap().asr.sherpa.model_dir, path);
-        // 当前流式模型已可用：下载其他模型不再改变正在使用的模型目录
+        // 当前模型已可用：下载其他模型不再改变正在使用的模型目录
         let other_dir = dir.path().join("other-sherpa-model");
         let path = download_speech_model_inner(app.handle(), &st, "test-model", &sherpa, None, &other_dir, url_for).await.unwrap();
         assert_eq!(path, other_dir.to_string_lossy());
@@ -467,11 +543,11 @@ mod tests {
     fn extract_archive_keeps_only_listed_files_and_verifies_them() {
         let dir = tempfile::tempdir().unwrap();
         let archive_path = dir.path().join("model.tar.bz2");
-        let (encoder, tokens) = (b"encoder-bytes".to_vec(), b"tokens-bytes".to_vec());
+        let (encoder, tokens, vocab) = (b"encoder-bytes".to_vec(), b"tokens-bytes".to_vec(), b"{\"vocab\":1}".to_vec());
         {
             let file = std::fs::File::create(&archive_path).unwrap();
             let mut builder = tar::Builder::new(bzip2::write::BzEncoder::new(file, bzip2::Compression::default()));
-            for (name, content) in [("model/encoder.int8.onnx", encoder.as_slice()), ("model/tokens.txt", tokens.as_slice()), ("model/README.md", b"ignore".as_slice()), ("model/test_wavs/0.wav", b"wav".as_slice())] {
+            for (name, content) in [("model/encoder.int8.onnx", encoder.as_slice()), ("model/tokens.txt", tokens.as_slice()), ("model/tokenizer/vocab.json", vocab.as_slice()), ("model/README.md", b"ignore".as_slice()), ("model/test_wavs/0.wav", b"wav".as_slice())] {
                 let mut header = tar::Header::new_gnu(); header.set_size(content.len() as u64); header.set_mode(0o644); header.set_cksum();
                 builder.append_data(&mut header, name, content).unwrap();
             }
@@ -480,11 +556,12 @@ mod tests {
         let spec_for = |encoder_sha: Option<&str>| SpeechModelSpec { id: "test-model".into(), kind: SpeechModelKind::Sherpa, label: "Test".into(), size_mb: 0, files: vec![
             ModelFileSpec { file_name: "encoder.int8.onnx".into(), url_name: "encoder.int8.onnx".into(), size_mb: 0, bytes: encoder.len() as u64, sha256: encoder_sha.map(str::to_string) },
             ModelFileSpec { file_name: "tokens.txt".into(), url_name: "tokens.txt".into(), size_mb: 0, bytes: tokens.len() as u64, sha256: None },
+            ModelFileSpec { file_name: "tokenizer/vocab.json".into(), url_name: "tokenizer/vocab.json".into(), size_mb: 0, bytes: vocab.len() as u64, sha256: None },
         ] };
         let target = dir.path().join("target");
         let good_sha = format!("{:x}", Sha256::digest(&encoder));
         extract_model_archive(&archive_path, &target, &spec_for(Some(&good_sha))).unwrap();
-        assert_eq!((std::fs::read(target.join("encoder.int8.onnx")).unwrap(), std::fs::read(target.join("tokens.txt")).unwrap()), (encoder.clone(), tokens.clone()));
+        assert_eq!((std::fs::read(target.join("encoder.int8.onnx")).unwrap(), std::fs::read(target.join("tokens.txt")).unwrap(), std::fs::read(target.join("tokenizer/vocab.json")).unwrap()), (encoder.clone(), tokens.clone(), vocab.clone()));
         assert!(!target.join("README.md").exists() && !target.join("test_wavs").exists() && !target.join(".extract").exists());
         // 校验失败：不落盘并清理临时目录
         let bad = dir.path().join("bad");
@@ -493,5 +570,43 @@ mod tests {
         // 归档缺少清单文件
         let missing = SpeechModelSpec { id: "test-model".into(), kind: SpeechModelKind::Sherpa, label: "Test".into(), size_mb: 0, files: vec![ModelFileSpec { file_name: "absent.onnx".into(), url_name: "absent.onnx".into(), size_mb: 0, bytes: 10, sha256: None }] };
         assert!(extract_model_archive(&archive_path, &dir.path().join("missing"), &missing).unwrap_err().to_string().contains("缺少文件"));
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cuda_runtime_download_extracts_dlls_and_verifies_sha() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = mock_state(&dir);
+        let st = app.state::<AppState>();
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buffer);
+            let options = zip::write::SimpleFileOptions::default();
+            for dll in crate::providers::asr_sherpa::CUDA_RUNTIME_DLLS {
+                writer.start_file(format!("nvidia/pkg/bin/{dll}"), options).unwrap();
+                writer.write_all(dll.as_bytes()).unwrap();
+            }
+            writer.start_file("nvidia/pkg/README.txt", options).unwrap();
+            writer.write_all(b"ignore").unwrap();
+            writer.finish().unwrap();
+        }
+        let wheel_bytes = buffer.into_inner();
+        let sha = format!("{:x}", Sha256::digest(&wheel_bytes));
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET")).respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(wheel_bytes.clone())).mount(&server).await;
+        let wheel = |sha: &str| model_catalog::CudaRuntimeWheel { file_name: "cuda-test.whl".into(), url: format!("{}/cuda-test.whl", server.uri()), bytes: wheel_bytes.len() as u64, sha256: sha.into() };
+        let runtime_dir = dir.path().join("runtime").join("cuda");
+        // SHA 校验失败：报错且不留下 DLL / 临时目录
+        let err = ensure_cuda_runtime_inner(app.handle(), &st, &runtime_dir, &[wheel(&"0".repeat(64))], |w| w.url.clone()).await.unwrap_err();
+        assert!(err.to_string().contains("SHA-256"));
+        assert!(!runtime_dir.join("cudart64_12.dll").exists() && !runtime_dir.join(".download").exists());
+        // 下载并解出全部 DLL（忽略非 DLL 文件）
+        assert!(ensure_cuda_runtime_inner(app.handle(), &st, &runtime_dir, &[wheel(&sha)], |w| w.url.clone()).await.unwrap());
+        for dll in crate::providers::asr_sherpa::CUDA_RUNTIME_DLLS {
+            assert_eq!(std::fs::read(runtime_dir.join(dll)).unwrap(), dll.as_bytes());
+        }
+        assert!(!runtime_dir.join("README.txt").exists() && !runtime_dir.join(".download").exists());
+        // 已完整时直接返回 false
+        let bad_url = |_: &model_catalog::CudaRuntimeWheel| "http://127.0.0.1:1/never".to_string();
+        assert!(!ensure_cuda_runtime_inner(app.handle(), &st, &runtime_dir, &[wheel(&sha)], bad_url).await.unwrap());
     }
 }
