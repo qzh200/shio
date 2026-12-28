@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-red?style=flat-square" alt="许可证：MITNC-1.1" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square" alt="许可证：GPL-3.0-or-later" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0f2942?style=flat-square" alt="平台：Windows 10/11" />
   <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2021" />
@@ -30,7 +30,7 @@ Shio 采集系统声音、麦克风、系统声音与麦克风的混音，或指
 
 ## 特性亮点
 
-- **本地语音识别** — 推荐 X-ASR-zh-en Zipformer transducer 模型（约 168 MB，中英双语、带标点，增量重解码提供实时 partial，CPU）；另提供 Qwen3-ASR 0.6B（约 941 MB）与 1.7B（约 2.3 GB）高精度模型（按语音段整段识别，适合更看重准确率的场景，CPU）；同时支持 Whisper `large-v3-turbo`（547 MB，Vulkan GPU 或 CPU）以及任意 OpenAI 兼容识别接口。GPU 加速仅通过 Vulkan（Whisper）实现，Sherpa 模型在 CPU 上运行。
+- **本地语音识别** — 推荐 X-ASR-zh-en Zipformer transducer 模型（约 168 MB，中英双语、带标点，增量重解码提供实时 partial，CPU）；另提供 Qwen3-ASR 0.6B（约 941 MB）与 1.7B（约 2.3 GB）高精度模型（按语音段整段识别，适合更看重准确率的场景，CPU）；TinyASR 语言包（每个约 43 MB，纯 Rust、INT4、CPU，带标点、段落切分与语种识别，15 个语言包覆盖 75 种语言）；同时支持 Whisper `large-v3-turbo`（547 MB，Vulkan GPU 或 CPU）以及任意 OpenAI 兼容识别接口。GPU 加速仅通过 Vulkan（Whisper）实现，Sherpa 与 TinyASR 模型在 CPU 上运行。
 - **灵活的翻译服务** — Google 翻译、DeepL（免费 / Pro）、LLM（任意 OpenAI 兼容接口：Ollama、LM Studio、DeepSeek、硅基流动、OpenAI、OpenRouter 等）或自定义 HTTP 接口；支持重试退避、LRU 缓存、双向翻译、中间结果推测翻译与系统代理。
 - **置顶双语悬浮窗** — 透明、可拖拽、可缩放、点击穿透、边缘吸附、按显示器记忆位置、堆叠或并排布局、样式预设、自定义字体、文字阴影 / 描边，并在设置页提供所见即所得预览。
 - **完整的本地历史** — SQLite WAL + FTS5 全文搜索、分页与虚拟滚动、字幕编辑、收藏、批量重译 / 删除、录音回放，以及 Markdown / SRT / TXT 导出（双语 / 原文 / 译文）。
@@ -81,12 +81,14 @@ Shio 采集系统声音、麦克风、系统声音与麦克风的混音，或指
 | **Sherpa / X-ASR-zh-en**（推荐） | X-ASR-zh-en 离线 Zipformer transducer，int8，约 168 MB | 本地 CPU | 中英双语、带标点，增量重解码提供实时 partial |
 | **Sherpa / Qwen3-ASR**（高精度） | Qwen3-ASR 0.6B，int8，约 941 MB | 本地 CPU | 中英双语、带标点、准确率更高；按语音段整段识别，无实时 partial |
 | **Sherpa / Qwen3-ASR 1.7B**（最高精度） | Qwen3-ASR 1.7B，int8，约 2.3 GB | 本地 CPU | 中英双语、带标点、准确率最高；按语音段整段识别，无实时 partial |
+| **TinyASR** | 语言包（`tinyasr-zh`、`tinyasr-en-es-it-pt` 等），每个约 43 MB | 本地 CPU | 15 个语言包覆盖 75 种语言，每次识别一种语言（tinylid 自动识别），带标点、段落切分与实时流式输出 |
 | **Whisper** | `ggml-large-v3-turbo-q5_0.bin`，547 MB | 本地 GPU（默认 Vulkan 构建）或 CPU | 多语言，整段识别 |
 | **OpenAI 兼容** | 自行配置的模型 | 远程 API | 任意 `/v1/audio/transcriptions` 接口 |
 
 - 模型下载支持官方源与镜像源，按精确大小与 SHA-256 校验；首次引导可一键下载推荐模型。
 - GPU 加速通过 Vulkan 实现（`gpu-vulkan`，默认构建；`--no-default-features` 可构建纯 CPU 版本）。Whisper 在「语音识别 → 高级选项」开启「使用 GPU 加速」后使用 Vulkan，无可用 Vulkan GPU 时自动回退到 CPU。无需安装 CUDA 工具包或额外下载运行库。
 - Sherpa 本地模型（X-ASR-zh-en、Qwen3-ASR）在 CPU 上运行：sherpa-onnx / ONNX Runtime 在 Windows 上没有 Vulkan 执行提供器。
+- TinyASR 在 CPU 上运行（纯 Rust SIMD）；每个语言包每次会话只识别一种语言，源语言为「自动」时用 tinylid 从最初检测到的语音自动识别。
 
 ### 翻译
 
@@ -206,16 +208,16 @@ docs/                        发布指南与 README 图片资源
 ## 已知限制
 
 - 完整音频采集仅支持 Windows。
-- Whisper 为整段识别；默认 X-ASR-zh-en 路径通过增量重解码提供实时 partial，仅支持中英双语，Whisper 支持更多语言。
+- Whisper 为整段识别；默认 X-ASR-zh-en 路径通过增量重解码提供实时 partial，仅支持中英双语，Whisper 支持更多语言，TinyASR 语言包覆盖 75 种语言（每个包一种语言）。
 - 仓库不内置代码签名证书；未配置签名时发布产物为未签名版本。
 - 发布工作流仅产出 Windows NSIS 安装包。
 
 ## 许可证
 
-[MITNC-1.1（MIT + No Capture）](LICENSE) © 2026 qzh200
+[GNU 通用公共许可证 v3.0 或更高版本](LICENSE) © 2026 qzh200
 
-MITNC-1.1 是**源码可用（source-available）**许可证，并非 OSI 开源协议：除“被排除方”外，授予与 MIT 相同的权利——使用、复制、修改、合并、发布、分发、再许可与销售。“被排除方”指在公开数据上训练通用模型、却限制公开研究或以不对等方式封闭前沿模型的 AI 实验室；商业使用、分支与转售对其他人完全自由。详见[上游许可证](https://github.com/the-shop/mitnc)。
+Shio 是自由软件：你可以依据自由软件基金会发布的 GNU 通用公共许可证（第 3 版或你选择的任何更高版本）的条款重新分发和/或修改它。Shio 的发布是希望它有用，但不提供任何担保，甚至不包含适销性或特定用途适用性的默示担保。详见 [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.html)。随附的 TinyASR 库与模型（`src-tauri/third_party/tinyasr`，TelegramMessenger/TinyASR）同样采用 GPL-3.0-or-later 许可。
 
 ## 致谢
 
-Shio 离不开优秀的开源项目：[Tauri](https://tauri.app/)、[whisper.cpp / whisper-rs](https://github.com/tazz4843/whisper-rs)、[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 与 k2-fsa / X-ASR 的 X-ASR-zh-en 模型、[Radix UI](https://www.radix-ui.com/)、[Tailwind CSS](https://tailwindcss.com/)、[TanStack Query](https://tanstack.com/query)、[Framer Motion](https://www.framer.com/motion/) 以及 [Lucide](https://lucide.dev/)。
+Shio 离不开优秀的开源项目：[Tauri](https://tauri.app/)、[whisper.cpp / whisper-rs](https://github.com/tazz4843/whisper-rs)、[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 与 k2-fsa / X-ASR 的 X-ASR-zh-en 模型、[TinyASR](https://github.com/dkaraush/tinyasr) 与 TelegramMessenger 的模型、[Radix UI](https://www.radix-ui.com/)、[Tailwind CSS](https://tailwindcss.com/)、[TanStack Query](https://tanstack.com/query)、[Framer Motion](https://www.framer.com/motion/) 以及 [Lucide](https://lucide.dev/)。

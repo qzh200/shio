@@ -10,6 +10,7 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
     asr: {
       provider: "whisper_local", openai: { baseUrl: "https://api.openai.com/v1", apiKey: "", model: "whisper-1" }, local: { modelPath: "~/.shio/models/ggml-large-v3-turbo-q5_0.bin", downloadSource: "official", useGpu: false, numThreads: 0 },
       sherpa: { modelDir: "~/.shio/models/sherpa/x-asr-zh-en", downloadSource: "official", numThreads: 8 },
+      tinyasr: { modelDir: "~/.shio/models/tinyasr/tinyasr-zh", downloadSource: "official", numThreads: 4 },
     },
     translation: {
       provider: "google", sourceLanguage: "auto", targetLanguage: "zh-CN", deepl: { apiKey: "", pro: false },

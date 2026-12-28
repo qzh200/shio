@@ -17,6 +17,17 @@ export function AsrProviderFields({ idPrefix, value, labelPrefix = "", disabled 
         </Field>
       </AdvancedSection>
     </div>;
+  if (value.provider === "tinyasr") return <div className="flex flex-col gap-4">
+      <ModelManager kinds={["tinyasr"]} downloadSource={value.tinyasr.downloadSource} onSelectModel={(model) => void onPatch({ provider: "tinyasr", tinyasr: { modelDir: model.dir } })} disabled={disabled} />
+      <AdvancedSection>
+        <NumberSliderField label={t("推理线程数")} value={value.tinyasr.numThreads} min={1} max={8} step={1} unit={t("线程")} hint={t("TinyASR 使用 CPU 推理；4 线程通常最快，更多线程收益有限。")} disabled={disabled} onCommit={(numThreads) => onPatch({ tinyasr: { numThreads } })} />
+        <SegmentedField label={t("模型下载源")} className="sm:col-span-2" labelId={`${idPrefix}-tinyasr-download-source`} value={value.tinyasr.downloadSource} options={MODEL_DOWNLOAD_SOURCE_OPTIONS.map((option) => ({ value: option.value, label: t(option.label) }))} hint={t("网络较慢时可切换到镜像源。")} disabled={disabled} onChange={(downloadSource) => onPatch({ tinyasr: { downloadSource } })} />
+        <Field id={`${idPrefix}-tinyasr-dir`} label={t("模型目录")} className="sm:col-span-2">
+          <SettingTextInput id={`${idPrefix}-tinyasr-dir`} value={value.tinyasr.modelDir} mono disabled={disabled} onCommit={(modelDir) => onPatch({ tinyasr: { modelDir } })} />
+          <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("TinyASR 每个语言包只识别一种语言；源语言为「自动」时按语音自动识别。")}</p>
+        </Field>
+      </AdvancedSection>
+    </div>;
   if (value.provider === "sherpa") return <div className="flex flex-col gap-4">
       <ModelManager kinds={["sherpa"]} downloadSource={value.sherpa.downloadSource} onSelectModel={(model) => void onPatch({ provider: "sherpa", sherpa: { modelDir: model.dir } })} disabled={disabled} />
       <AdvancedSection>

@@ -8,6 +8,38 @@ pub const X_ASR_ZH_EN_MODEL_ID: &str = "x-asr-zh-en";
 pub const QWEN3_MODEL_ID: &str = "qwen3-asr-0.6b";
 pub const QWEN3_1_7B_MODEL_ID: &str = "qwen3-asr-1.7b";
 pub const WHISPER_REPO: &str = "ggerganov/whisper.cpp";
+/// TinyASR 语言包（HF 仓库 TelegramMessenger/TinyASR 的 models/ 目录，全部为 .gz 压缩，运行时解压到内存）。
+const TINYASR_REPO: &str = "TelegramMessenger/TinyASR";
+/// 每个 TinyASR 语言包共用的 Silero VAD、tinypar 段落模型与 tinylid 语种识别模型（文件名, 显示 MB, 字节数, sha256）。
+const TINYASR_SHARED_FILES: [(&str, u32, u64, &str); 3] = [
+    ("silero_vad.onnx.gz", 2, 1_936_861, "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"),
+    ("tinypar.tpar.gz", 1, 714_826, "cc84c450dd4e4fd84932e09f1e4154cced22ce2026a2e949d26ceeca072a4d50"),
+    ("tinylid.bin.gz", 4, 3_877_996, "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876"),
+];
+/// TinyASR 语言包：(包名, 语言说明, 压缩后字节数, sha256)。覆盖应用支持的全部源语言。
+const TINYASR_PACKS: [(&str, &str, u64, &str); 15] = [
+    ("zh", "中文（简体/繁体）", 37_248_428, "533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59"),
+    ("en-es-it-pt", "英语/西班牙语/意大利语/葡萄牙语", 32_201_841, "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20"),
+    ("en-ru-uk", "英语/俄语/乌克兰语", 33_400_935, "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53"),
+    ("ja", "日语", 38_764_152, "a45ae9ceefd835f445129186d305162ee40a2c7603b2c8bd762e4a51cbb303d7"),
+    ("ko", "韩语", 37_771_646, "90628502ceb88b0d06f7d47a0d01f2a2c5be7ff5df940050c8a58837396a24f0"),
+    ("fr-de", "法语/德语", 32_274_593, "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226"),
+    ("yue", "粤语", 39_728_127, "8e7cce5aed5c546930259bb7f0eb5073b72194c2a403775b5b30e00c32fec29e"),
+    ("vi", "越南语", 36_794_068, "57435cb0ccc03aabd571b15fe550dcb5474f7abc75d4e7f541aaa7d5cf6d25fe"),
+    ("th-lo", "泰语/老挝语", 36_804_870, "0293cfe94a3a344c308365e348570427d6436f7bcc737da961d69eedc4c2b7d8"),
+    ("id-ms", "印尼语/马来语", 31_307_736, "5f4dc3a9a59b4ffbac3dfcef3cbd487c1859cb3967f38c1400e7a85230ae7eac"),
+    ("hi-mr-ur", "印地语/马拉地语/乌尔都语", 31_845_582, "e3e961db0dfb0fc7508b70015280a1e7aae97d5a458840ca08b7d475e59a94ed"),
+    ("tr-az", "土耳其语/阿塞拜疆语", 31_313_496, "8c24de3262e4615cb0734a32be7ebf9e48eaddf60d9a9bfd4f95d16bb0691a78"),
+    ("ar", "阿拉伯语", 31_288_180, "ab77dcb6a17fd2b4b0d0ecf1534f6b1147ab28dbabcd6e5a4c4340bdd5eeb4e3"),
+    ("nl-sv-no-da-is-af", "荷兰语/瑞典语/挪威语/丹麦语/冰岛语/南非荷兰语", 38_278_216, "f3953e13b986071c11fc333ae6d9ca973fc0a67e9364fb5203e4ac7082e8d234"),
+    ("pl-cs-sk", "波兰语/捷克语/斯洛伐克语", 31_813_763, "66ecf9a7b787e9dc77e8b1eb56357e38f309101ea8c531825b34961f8da891fd"),
+];
+fn tinyasr_spec(pack: &str, langs: &str, bytes: u64, sha256: &str) -> SpeechModelSpec {
+    let mut files = vec![file(&format!("{pack}.tzf.gz"), bytes.div_ceil(1024 * 1024) as u32, bytes, Some(sha256))];
+    files.extend(TINYASR_SHARED_FILES.iter().map(|(name, size_mb, bytes, sha)| file(name, *size_mb, *bytes, Some(sha))));
+    let size_mb: u32 = files.iter().map(|f| f.size_mb).sum();
+    SpeechModelSpec { id: format!("tinyasr-{pack}"), kind: SpeechModelKind::TinyAsr, label: format!("TinyASR {langs} · {size_mb} MB"), size_mb, files }
+}
 /// X-ASR-zh-en 离线模型只发布在官方 GitHub Release 的 tar.bz2 归档（无 HF 镜像仓库），下载时两种下载源都走归档。
 const X_ASR_ZH_EN_ARCHIVE_NAME: &str = "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03.tar.bz2";
 const X_ASR_ZH_EN_ARCHIVE_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03.tar.bz2";
@@ -58,7 +90,7 @@ fn build_specs() -> Vec<SpeechModelSpec> {
         remote_file("tokenizer/tokenizer_config.json", "tokenizer/tokenizer_config.json", 0, 12_487, "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"),
         remote_file("tokenizer/vocab.json", "tokenizer/vocab.json", 3, 2_776_833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
     ];
-    vec![
+    let mut specs = vec![
         whisper("large-v3-turbo", "Large v3 Turbo · 高精度 · 547 MB", "ggml-large-v3-turbo-q5_0.bin", 547, None),
         SpeechModelSpec {
             id: X_ASR_ZH_EN_MODEL_ID.to_string(), kind: SpeechModelKind::Sherpa, label: format!("X-ASR-zh-en · 推荐（中英，带标点）· {x_asr_zh_en_size_mb} MB"), size_mb: x_asr_zh_en_size_mb, files: x_asr_zh_en_files,
@@ -69,7 +101,9 @@ fn build_specs() -> Vec<SpeechModelSpec> {
         SpeechModelSpec {
             id: QWEN3_1_7B_MODEL_ID.to_string(), kind: SpeechModelKind::Sherpa, label: "Qwen3-ASR 1.7B · 最高精度 · 2294 MB".to_string(), size_mb: 2294, files: qwen3_1_7b_files,
         },
-    ]
+    ];
+    specs.extend(TINYASR_PACKS.iter().map(|(pack, langs, bytes, sha)| tinyasr_spec(pack, langs, *bytes, sha)));
+    specs
 }
 static SPECS: LazyLock<Vec<SpeechModelSpec>> = LazyLock::new(build_specs);
 pub fn specs() -> &'static [SpeechModelSpec] { SPECS.as_slice() }
@@ -78,6 +112,7 @@ pub fn model_dir_in(root: &std::path::Path, spec: &SpeechModelSpec) -> PathBuf {
     match spec.kind {
         SpeechModelKind::Whisper => root.to_path_buf(),
         SpeechModelKind::Sherpa => root.join("sherpa").join(&spec.id),
+        SpeechModelKind::TinyAsr => root.join("tinyasr").join(&spec.id),
     }
 }
 pub fn model_dir(spec: &SpeechModelSpec) -> PathBuf { model_dir_in(&paths::models_dir(), spec) }
@@ -106,6 +141,7 @@ pub fn file_url(spec: &SpeechModelSpec, file: &ModelFileSpec, source: ModelDownl
         SpeechModelKind::Sherpa if spec.id == QWEN3_MODEL_ID => QWEN3_ARCHIVE_URL.to_string(),
         SpeechModelKind::Sherpa if spec.id == QWEN3_1_7B_MODEL_ID => format!("https://modelscope.cn/models/{QWEN3_1_7B_REPO}/resolve/{QWEN3_1_7B_REVISION}/{}", file.url_name),
         SpeechModelKind::Sherpa => X_ASR_ZH_EN_ARCHIVE_URL.to_string(),
+        SpeechModelKind::TinyAsr => hf_url(TINYASR_REPO, &format!("models/{}", file.url_name), source),
     }
 }
 /// 需要先下载 tar.bz2 归档再解包的模型（两种下载源都走归档）；其它模型返回 None（逐文件下载）。
@@ -123,7 +159,7 @@ mod tests {
     #[test]
     fn specs_paths_urls_and_tolerance_match_contract() {
         let specs = specs();
-        assert_eq!((specs.iter().map(|s| s.id.as_str()).collect::<HashSet<_>>().len(), specs.len()), (4, 4));
+        assert_eq!((specs.iter().map(|s| s.id.as_str()).collect::<HashSet<_>>().len(), specs.len()), (19, 19));
         for spec in specs {
             assert!(spec.size_mb > 0 && !spec.files.is_empty() && !spec.label.trim().is_empty() && spec.files.iter().all(|f| !f.file_name.is_empty() && !f.url_name.is_empty() && f.bytes > 0), "{}", spec.id);
         }
@@ -170,7 +206,19 @@ mod tests {
             assert!(archive.url == X_ASR_ZH_EN_ARCHIVE_URL && archive.file_name == X_ASR_ZH_EN_ARCHIVE_NAME && archive.bytes == 136_396_739 && archive.sha256 == X_ASR_ZH_EN_ARCHIVE_SHA256);
         }
         assert!(archive_download(turbo, ModelDownloadSource::Official).is_none());
+        let tiny_zh = find_spec("tinyasr-zh").unwrap();
+        assert!(tiny_zh.kind == SpeechModelKind::TinyAsr && tiny_zh.files.len() == 4 && tiny_zh.label.contains("中文") && tiny_zh.label.contains("43 MB"));
+        assert_eq!(model_dir(tiny_zh), root.join("tinyasr").join("tinyasr-zh"));
+        assert_eq!(tiny_zh.files.iter().map(|f| f.bytes).sum::<u64>(), 37_248_428 + 1_936_861 + 714_826 + 3_877_996);
+        for file in &tiny_zh.files {
+            assert!(file.sha256.as_deref().is_some_and(|sha| sha.len() == 64) && file.file_name.ends_with(".gz"), "{}", file.file_name);
+        }
+        assert_eq!(file_url(tiny_zh, &tiny_zh.files[0], ModelDownloadSource::Mirror), "https://hf-mirror.com/TelegramMessenger/TinyASR/resolve/main/models/zh.tzf.gz");
+        assert_eq!(file_url(tiny_zh, &tiny_zh.files[0], ModelDownloadSource::Official), "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/zh.tzf.gz");
+        assert!(archive_download(tiny_zh, ModelDownloadSource::Official).is_none());
+        for pack in TINYASR_PACKS { assert!(find_spec(&format!("tinyasr-{}", pack.0)).is_some(), "{}", pack.0); }
         assert_eq!(serde_json::to_value(SpeechModelKind::Sherpa).unwrap(), "sherpa");
+        assert_eq!(serde_json::to_value(SpeechModelKind::TinyAsr).unwrap(), "tinyasr");
         assert!(find_spec("no-such-model").is_none());
         assert_eq!((model_dir(turbo).as_path(), model_file_path(turbo, "ggml-large-v3-turbo-q5_0.bin")), (root.as_path(), root.join("ggml-large-v3-turbo-q5_0.bin")));
         assert_eq!((model_file_path(x_asr, "tokens.txt")), root.join("sherpa").join(X_ASR_ZH_EN_MODEL_ID).join("tokens.txt"));

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AudioLines, Cloud, HardDrive, LoaderCircle, RefreshCw, TriangleAlert, type LucideIcon } from "lucide-react";
+import { AudioLines, Cloud, Cpu, HardDrive, LoaderCircle, RefreshCw, TriangleAlert, type LucideIcon } from "lucide-react";
 import { toErrorMessage } from "@/lib/api/errors";
 import { engineReadiness } from "@/lib/api/providers";
 import { testAudioCapture, testTranslation } from "@/lib/api/session";
@@ -22,7 +22,7 @@ import { SegmentedField } from "@/components/settings/SegmentedField";
 import { TranslationProviderFields } from "@/components/settings/TranslationProviderFields";
 import { SETTINGS_QUERY_KEY, usePatchSettings } from "@/features/settings/useSettings";
 
-const ASR_PROVIDER_ICONS: Record<AsrProviderKind, LucideIcon> = { whisper_local: HardDrive, openai: Cloud, sherpa: AudioLines };
+const ASR_PROVIDER_ICONS: Record<AsrProviderKind, LucideIcon> = { whisper_local: HardDrive, openai: Cloud, sherpa: AudioLines, tinyasr: Cpu };
 const TRANSLATION_SAMPLE = "Hello, how are you?";
 type PendingAction = "settings" | "capture" | "translation" | "skip" | "finish";
 type TestFeedback = { kind: "success" | "error"; message: string };

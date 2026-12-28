@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-red?style=flat-square" alt="License: MITNC-1.1" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square" alt="License: GPL-3.0-or-later" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0f2942?style=flat-square" alt="Platform: Windows 10/11" />
   <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2021" />
@@ -30,7 +30,7 @@ Built with **Tauri 2** (Rust backend) and **React 18 + TypeScript + Tailwind CSS
 
 ## Highlights
 
-- **Local speech recognition** — X-ASR-zh-en Zipformer transducer (~168 MB, Chinese + English, punctuation, live partials via incremental re-decoding, CPU) is the recommended model. Qwen3-ASR 0.6B (~941 MB) and 1.7B (~2.3 GB) are available for accuracy-focused use (whole-segment decoding without live partials, CPU). Whisper `large-v3-turbo` (547 MB, Vulkan GPU or CPU) and any OpenAI-compatible ASR endpoint are also supported. GPU acceleration uses Vulkan only (Whisper); Sherpa models run on CPU.
+- **Local speech recognition** — X-ASR-zh-en Zipformer transducer (~168 MB, Chinese + English, punctuation, live partials via incremental re-decoding, CPU) is the recommended model. Qwen3-ASR 0.6B (~941 MB) and 1.7B (~2.3 GB) are available for accuracy-focused use (whole-segment decoding without live partials, CPU). TinyASR language packs (~43 MB each, CPU-only, pure Rust, INT4, punctuation + paragraphing + spoken language ID) cover 75 languages across 15 packs. Whisper `large-v3-turbo` (547 MB, Vulkan GPU or CPU) and any OpenAI-compatible ASR endpoint are also supported. GPU acceleration uses Vulkan only (Whisper); Sherpa and TinyASR models run on CPU.
 - **Flexible translation** — Google Translate, DeepL (free / Pro), LLM via any OpenAI-compatible API (Ollama, LM Studio, DeepSeek, SiliconFlow, OpenAI, OpenRouter, …), or a custom HTTP endpoint. Retries with backoff, LRU cache, bidirectional mode, speculative translation for partial results, and a system proxy mode.
 - **Always-on-top subtitle overlay** — transparent, draggable, resizable, click-through, edge-snapping, per-monitor position memory, stacked or side-by-side layouts, style presets, custom fonts, text shadow/stroke, and live preview in settings.
 - **Complete local history** — SQLite WAL + FTS5 full-text search, pagination with virtual scrolling, segment editing, favorites, batch retranslate/delete, audio playback, and Markdown / SRT / TXT export (bilingual, original, or translated).
@@ -81,12 +81,14 @@ Built with **Tauri 2** (Rust backend) and **React 18 + TypeScript + Tailwind CSS
 | **Sherpa / X-ASR-zh-en** (recommended) | X-ASR-zh-en offline Zipformer transducer, int8, ~168 MB | Local CPU | Chinese + English, punctuation, live partials via incremental re-decoding |
 | **Sherpa / Qwen3-ASR** (high accuracy) | Qwen3-ASR 0.6B, int8, ~941 MB | Local CPU | Chinese + English, punctuation, higher accuracy; whole-segment decoding without live partials |
 | **Sherpa / Qwen3-ASR 1.7B** (max accuracy) | Qwen3-ASR 1.7B, int8, ~2.3 GB | Local CPU | Chinese + English, punctuation, highest accuracy; whole-segment decoding without live partials |
+| **TinyASR** | Language packs (`tinyasr-zh`, `tinyasr-en-es-it-pt`, …), ~43 MB each | Local CPU | 75 languages in 15 packs, one language per recognition (auto-detected with tinylid), punctuation, paragraphing, live streaming |
 | **Whisper** | `ggml-large-v3-turbo-q5_0.bin`, 547 MB | Local GPU (Vulkan, default build) or CPU | Multilingual, whole-segment decoding |
 | **OpenAI-compatible** | Your configured model | Remote API | Any `/v1/audio/transcriptions` endpoint |
 
 - Model downloads support an official source and a mirror, verified by exact size and SHA-256. Onboarding can download the recommended model in one click.
 - GPU acceleration uses Vulkan (`gpu-vulkan`, the default build; CPU-only build with `--no-default-features`). Whisper enables it with “Use GPU Acceleration” under ASR → Advanced and falls back to CPU when no Vulkan GPU is available. No CUDA toolkit or extra runtime download is needed.
 - Sherpa local models (X-ASR-zh-en, Qwen3-ASR) run on CPU: sherpa-onnx / ONNX Runtime has no Vulkan execution provider on Windows.
+- TinyASR runs on CPU (pure Rust SIMD); each language pack recognizes one language per session, and with source language "Auto" the language is detected from the first speech with tinylid.
 
 ### Translation
 
@@ -206,16 +208,16 @@ Pushing a `v*` tag (or manually running the workflow) validates versions, runs f
 ## Known limitations
 
 - Full audio capture support is Windows-only.
-- Whisper decodes whole segments; the default X-ASR-zh-en path produces live partials via incremental re-decoding and supports Chinese + English only. Whisper handles additional languages.
+- Whisper decodes whole segments; the default X-ASR-zh-en path produces live partials via incremental re-decoding and supports Chinese + English only. Whisper handles additional languages, and TinyASR packs cover 75 languages (one language per pack).
 - The repository does not ship code-signing certificates; releases are unsigned unless you configure signing in `tauri.conf.json`.
 - Only a Windows NSIS installer is produced by the release workflow.
 
 ## License
 
-[MITNC-1.1 (MIT + No Capture)](LICENSE) © 2026 qzh200
+[GNU General Public License v3.0 or later](LICENSE) © 2026 qzh200
 
-MITNC-1.1 is a **source-available** license (not OSI open source): it grants MIT-style rights — use, copy, modify, merge, publish, distribute, sublicense, and sell — to everyone except *Excluded Parties*, AI labs that train on public knowledge and then restrict public research or gate frontier models asymmetrically. Commercial use, forks, and resale are free for everyone else. See the [upstream license](https://github.com/the-shop/mitnc) for details.
+Shio is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. Shio is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.html) for details. The bundled TinyASR library and models (`src-tauri/third_party/tinyasr`, TelegramMessenger/TinyASR) are also licensed under GPL-3.0-or-later.
 
 ## Acknowledgements
 
-Shio stands on the shoulders of excellent open-source projects: [Tauri](https://tauri.app/), [whisper.cpp / whisper-rs](https://github.com/tazz4843/whisper-rs), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and the X-ASR-zh-en model from k2-fsa / X-ASR, [Radix UI](https://www.radix-ui.com/), [Tailwind CSS](https://tailwindcss.com/), [TanStack Query](https://tanstack.com/query), [Framer Motion](https://www.framer.com/motion/), and [Lucide](https://lucide.dev/).
+Shio stands on the shoulders of excellent open-source projects: [Tauri](https://tauri.app/), [whisper.cpp / whisper-rs](https://github.com/tazz4843/whisper-rs), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and the X-ASR-zh-en model from k2-fsa / X-ASR, [TinyASR](https://github.com/dkaraush/tinyasr) and its models from TelegramMessenger, [Radix UI](https://www.radix-ui.com/), [Tailwind CSS](https://tailwindcss.com/), [TanStack Query](https://tanstack.com/query), [Framer Motion](https://www.framer.com/motion/), and [Lucide](https://lucide.dev/).

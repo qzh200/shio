@@ -32,12 +32,13 @@ fn prog<R: tauri::Runtime>(app: &AppHandle<R>, name: &str, downloaded: u64, tota
 }
 fn active(state: &AppState) -> PathBuf { expand_tilde(&state.settings.read().unwrap().asr.local.model_path) }
 pub(crate) fn list_speech_models_in(models_dir: &Path, settings: &Settings) -> Vec<SpeechModelStatus> {
-    let (active_whisper, sherpa_dir) = (expand_tilde(&settings.asr.local.model_path), expand_tilde(&settings.asr.sherpa.model_dir));
+    let (active_whisper, sherpa_dir, tinyasr_dir) = (expand_tilde(&settings.asr.local.model_path), expand_tilde(&settings.asr.sherpa.model_dir), expand_tilde(&settings.asr.tinyasr.model_dir));
     model_catalog::specs().iter().map(|spec| {
         let dir = model_catalog::model_dir_in(models_dir, spec);
         let active = match spec.kind {
             SpeechModelKind::Whisper => spec.files.first().map(|f| model_catalog::model_file_path_in(models_dir, spec, &f.file_name) == active_whisper).unwrap_or(false),
             SpeechModelKind::Sherpa => dir == sherpa_dir,
+            SpeechModelKind::TinyAsr => dir == tinyasr_dir,
         };
         let size_bytes = spec.files.iter().filter_map(|f| std::fs::metadata(model_catalog::model_file_path_in(models_dir, spec, &f.file_name)).ok()).filter(|m| m.is_file()).map(|m| m.len()).sum();
         SpeechModelStatus { id: spec.id.clone(), kind: spec.kind, label: spec.label.clone(), dir: dir.to_string_lossy().into_owned(), downloaded: model_catalog::is_downloaded_in(models_dir, spec), size_bytes, active }
@@ -48,7 +49,7 @@ pub fn list_speech_models(state: State<'_, AppState>) -> Vec<SpeechModelStatus> 
     let settings = state.settings.read().unwrap().clone();
     list_speech_models_in(&paths::models_dir(), &settings)
 }
-fn saved_source(settings: &Settings, kind: SpeechModelKind) -> ModelDownloadSource { match kind { SpeechModelKind::Sherpa => settings.asr.sherpa.download_source, SpeechModelKind::Whisper => settings.asr.local.download_source } }
+fn saved_source(settings: &Settings, kind: SpeechModelKind) -> ModelDownloadSource { match kind { SpeechModelKind::Sherpa => settings.asr.sherpa.download_source, SpeechModelKind::TinyAsr => settings.asr.tinyasr.download_source, SpeechModelKind::Whisper => settings.asr.local.download_source } }
 pub(crate) fn delete_speech_model_in(models_dir: &Path, state: &AppState, id: &str) -> AppResult<()> {
     let Some(spec) = model_catalog::find_spec(id) else { return Err(AppError::Validation(format!("未知的模型：{id}"))); };
     let dir = model_catalog::model_dir_in(models_dir, spec);
@@ -57,6 +58,7 @@ pub(crate) fn delete_speech_model_in(models_dir: &Path, state: &AppState, id: &s
         match spec.kind {
             SpeechModelKind::Whisper => { let a = expand_tilde(&s.asr.local.model_path); spec.files.iter().any(|f| model_catalog::model_file_path_in(models_dir, spec, &f.file_name) == a) }
             SpeechModelKind::Sherpa => expand_tilde(&s.asr.sherpa.model_dir) == dir,
+            SpeechModelKind::TinyAsr => expand_tilde(&s.asr.tinyasr.model_dir) == dir,
         }
     };
     if in_use { return Err(AppError::Validation("当前正在使用该模型，请先切换其他模型".into())); }
@@ -182,7 +184,7 @@ pub(crate) async fn download_speech_model_inner<R: tauri::Runtime>(app: &AppHand
             if let Err(err) = outcome { let _ = tokio::fs::remove_file(&part_path).await; return Err(err); }
         }
     }
-    let downloaded_path = if spec.kind == SpeechModelKind::Sherpa { dir.to_path_buf() } else { spec.files.first().map(|f| dir.join(&f.file_name)).unwrap_or_else(|| dir.to_path_buf()) };
+    let downloaded_path = if spec.kind == SpeechModelKind::Whisper { spec.files.first().map(|f| dir.join(&f.file_name)).unwrap_or_else(|| dir.to_path_buf()) } else { dir.to_path_buf() };
     let path_str = downloaded_path.to_string_lossy().into_owned();
     if spec.kind == SpeechModelKind::Whisper && !whisper_models::is_usable_model_file(&active(state)) {
         let mut next = state.settings.read().unwrap().clone(); next.asr.local.model_path = path_str.clone();
@@ -194,6 +196,13 @@ pub(crate) async fn download_speech_model_inner<R: tauri::Runtime>(app: &AppHand
         if !crate::providers::asr_sherpa::is_usable_model_dir(&current_dir) {
             let mut next = current; next.asr.sherpa.model_dir = path_str.clone();
             match persist_settings_redacted(state, next) { Ok(saved) => emit_changed(app, &saved), Err(err) => log::warn!("自动切换 Sherpa 模型目录失败：{err}") }
+        }
+    } else if spec.kind == SpeechModelKind::TinyAsr {
+        let current = state.settings.read().unwrap().clone();
+        let current_dir = expand_tilde(&current.asr.tinyasr.model_dir);
+        if !crate::providers::asr_tinyasr::is_usable_model_dir(&current_dir) {
+            let mut next = current; next.asr.tinyasr.model_dir = path_str.clone();
+            match persist_settings_redacted(state, next) { Ok(saved) => emit_changed(app, &saved), Err(err) => log::warn!("自动切换 TinyASR 模型目录失败：{err}") }
         }
     }
     prog(app, id, progress.done, progress.total.max(progress.done), true); Ok(path_str)
@@ -215,10 +224,11 @@ fn ri(ready: bool, ok_code: &str, ok_detail: &str, no_code: &str, no_detail: &st
     let (code, detail) = if ready { (ok_code, ok_detail) } else { (no_code, no_detail) };
     ReadinessItem { ready, code: code.into(), detail: detail.into() }
 }
-const ASR_READINESS: [(&str, &str, &str, &str); 3] = [
+const ASR_READINESS: [(&str, &str, &str, &str); 4] = [
     ("asr.model_ready", "模型已就绪", "asr.model_missing", "尚未下载模型，请在设置中下载"),
     ("asr.config_ready", "服务已配置", "asr.config_missing", "请填写服务地址与 API Key"),
     ("asr.sherpa_ready", "模型已就绪", "asr.sherpa_missing", "尚未下载本地识别模型，请在设置中下载"),
+    ("asr.tinyasr_ready", "模型已就绪", "asr.tinyasr_missing", "尚未下载本地识别模型，请在设置中下载"),
 ];
 fn translation_readiness(t: &TranslationSettings) -> ReadinessItem {
     if !t.enabled { return ReadinessItem { ready: true, code: "translation.disabled".into(), detail: "翻译已关闭（仅识别）".into() }; }
@@ -235,8 +245,11 @@ pub(crate) fn evaluate_readiness(settings: &Settings) -> EngineReadiness {
     let (model, oa) = (expand_tilde(&settings.asr.local.model_path), &settings.asr.openai);
     let sherpa_dir = expand_tilde(&settings.asr.sherpa.model_dir);
     let sherpa_ready = crate::providers::asr_sherpa::is_usable_model_dir(&sherpa_dir);
+    let tinyasr_dir = expand_tilde(&settings.asr.tinyasr.model_dir);
+    let tinyasr_ready = crate::providers::asr_tinyasr::is_usable_model_dir(&tinyasr_dir);
     let (ready, idx) = match settings.asr.provider {
         AsrProviderKind::WhisperLocal => (whisper_models::is_usable_model_file(&model), 0), AsrProviderKind::OpenAi => (has(&oa.base_url) && has(&oa.api_key), 1), AsrProviderKind::Sherpa => (sherpa_ready, 2),
+        AsrProviderKind::TinyAsr => (tinyasr_ready, 3),
     };
     let (ok_code, ok_detail, no_code, no_detail) = ASR_READINESS[idx];
     let (asr, translation) = (ri(ready, ok_code, ok_detail, no_code, no_detail), translation_readiness(&settings.translation));
@@ -305,6 +318,12 @@ mod tests {
         s.asr.sherpa.model_dir = x_asr.to_string_lossy().into_owned(); code(&evaluate_readiness(&s).asr, true, "asr.sherpa_ready");
         let qwen3 = dir.path().join("qwen3"); for name in ["conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx", "tokenizer/vocab.json", "tokenizer/merges.txt"] { write_model(&qwen3.join(name), 1); }
         s.asr.sherpa.model_dir = qwen3.to_string_lossy().into_owned(); code(&evaluate_readiness(&s).asr, true, "asr.sherpa_ready");
+        s.asr.provider = AsrProviderKind::TinyAsr; s.asr.tinyasr.model_dir = dir.path().join("missing-tinyasr").to_string_lossy().into_owned();
+        let report = evaluate_readiness(&s); code(&report.asr, false, "asr.tinyasr_missing"); assert_eq!(report.asr.detail, "尚未下载本地识别模型，请在设置中下载");
+        let tinyasr = dir.path().join("tinyasr"); write_model(&tinyasr.join("zh.tzf.gz"), 1);
+        s.asr.tinyasr.model_dir = tinyasr.to_string_lossy().into_owned(); code(&evaluate_readiness(&s).asr, false, "asr.tinyasr_missing");
+        write_model(&tinyasr.join("silero_vad.onnx.gz"), 1);
+        code(&evaluate_readiness(&s).asr, true, "asr.tinyasr_ready");
         let (_dir, mut s) = ready_settings(); s.translation.enabled = false; let report = evaluate_readiness(&s); code(&report.translation, true, "translation.disabled"); assert_eq!(report.translation.detail, "翻译已关闭（仅识别）"); s.translation.enabled = true; type Case = (TranslationProviderKind, &'static str, &'static str, fn(&mut Settings)); let cases: [Case; 4] = [
             (TranslationProviderKind::DeepL, "translation.deepl_key_missing", "请填写 DeepL API Key", |s| s.translation.deepl.api_key = " key ".into()),
             (TranslationProviderKind::Llm, "translation.llm_config_missing", "请填写服务地址与模型", |s| { s.translation.llm.base_url = "http://localhost:11434/v1".into(); s.translation.llm.model = "model".into(); }),
@@ -356,15 +375,20 @@ mod tests {
         sparse(&turbo_path, 547 * 1024 * 1024);
         let x_asr = model_catalog::find_spec(X_ASR_ZH_EN_MODEL_ID).unwrap();
         let x_asr_dir = fill_spec(root, x_asr);
+        let tiny_zh = model_catalog::find_spec("tinyasr-zh").unwrap();
+        let tiny_dir = fill_spec(root, tiny_zh);
         let mut settings = Settings::default();
         settings.asr.local.model_path = turbo_path.to_string_lossy().into_owned();
         settings.asr.sherpa.model_dir = x_asr_dir.to_string_lossy().into_owned();
+        settings.asr.tinyasr.model_dir = tiny_dir.to_string_lossy().into_owned();
         let listed = list_speech_models_in(root, &settings);
-        assert_eq!(listed.len(), 4);
+        assert_eq!(listed.len(), model_catalog::specs().len());
         let turbo_status = listed.iter().find(|m| m.id == "large-v3-turbo").unwrap();
         assert!(turbo_status.active && turbo_status.downloaded && turbo_status.size_bytes == 547 * 1024 * 1024);
         let x_asr_status = listed.iter().find(|m| m.id == X_ASR_ZH_EN_MODEL_ID).unwrap();
         assert!(x_asr_status.active && x_asr_status.downloaded && x_asr_status.size_bytes == x_asr.files.iter().map(|f| f.bytes).sum::<u64>());
+        let tiny_status = listed.iter().find(|m| m.id == "tinyasr-zh").unwrap();
+        assert!(tiny_status.active && tiny_status.downloaded && tiny_status.kind == SpeechModelKind::TinyAsr && tiny_status.size_bytes == tiny_zh.files.iter().map(|f| f.bytes).sum::<u64>());
         // 删除规则
         let dir = tempfile::tempdir().unwrap();
         let (app, _) = mock_state(&dir);
@@ -372,15 +396,19 @@ mod tests {
         st.update_settings(|_| Ok(settings.clone())).unwrap();
         assert!(matches!(delete_speech_model_in(root, &st, "large-v3-turbo").unwrap_err(), AppError::Validation(_)));
         assert!(matches!(delete_speech_model_in(root, &st, X_ASR_ZH_EN_MODEL_ID).unwrap_err(), AppError::Validation(_)));
+        assert!(matches!(delete_speech_model_in(root, &st, "tinyasr-zh").unwrap_err(), AppError::Validation(_)));
         assert!(matches!(delete_speech_model_in(root, &st, "not-a-model").unwrap_err(), AppError::Validation(_)));
         assert!(matches!(delete_speech_model_in(root, &st, "base").unwrap_err(), AppError::Validation(_)));
         settings.asr.local.model_path = root.join("other.bin").to_string_lossy().into_owned();
         settings.asr.sherpa.model_dir = root.join("other-sherpa").to_string_lossy().into_owned();
+        settings.asr.tinyasr.model_dir = root.join("other-tinyasr").to_string_lossy().into_owned();
         st.update_settings(|_| Ok(settings.clone())).unwrap();
         delete_speech_model_in(root, &st, "large-v3-turbo").unwrap();
         assert!(!turbo_path.exists());
         delete_speech_model_in(root, &st, X_ASR_ZH_EN_MODEL_ID).unwrap();
         assert!(!x_asr_dir.exists());
+        delete_speech_model_in(root, &st, "tinyasr-zh").unwrap();
+        assert!(!tiny_dir.exists());
         assert!(matches!(delete_speech_model_in(root, &st, "large-v3-turbo").unwrap_err(), AppError::NotFound(_)));
         assert_eq!(resolve_download_source(None, ModelDownloadSource::Mirror), ModelDownloadSource::Mirror);
         assert_eq!(resolve_download_source(Some(ModelDownloadSource::Official), ModelDownloadSource::Mirror), ModelDownloadSource::Official);
@@ -478,6 +506,15 @@ mod tests {
         std::fs::write(skip_dir.join("tokens.txt"), b"existing").unwrap();
         let skip_spec = spec(SpeechModelKind::Sherpa, "tokens.txt", None, 8);
         assert_eq!(download_speech_model_inner(app.handle(), &st, "test-model", &skip_spec, None, &skip_dir, bad_url).await.unwrap(), skip_dir.to_string_lossy());
+        // TinyASR 模型：当前目录不可用时下载后自动切换
+        st.update_settings(|s| { let mut n = s.clone(); n.asr.tinyasr.model_dir = dir.path().join("missing-tinyasr").to_string_lossy().into_owned(); Ok(n) }).unwrap();
+        let tinyasr = spec(SpeechModelKind::TinyAsr, "zh.tzf.gz", None, 0);
+        let tinyasr_dir = dir.path().join("tinyasr-zh-model");
+        std::fs::create_dir_all(&tinyasr_dir).unwrap();
+        std::fs::write(tinyasr_dir.join("zh.tzf.gz"), b"m").unwrap();
+        std::fs::write(tinyasr_dir.join("silero_vad.onnx.gz"), b"v").unwrap();
+        let path = download_speech_model_inner(app.handle(), &st, "test-model", &tinyasr, None, &tinyasr_dir, url_for).await.unwrap();
+        assert_eq!((path, st.settings.read().unwrap().asr.tinyasr.model_dir.clone()), (tinyasr_dir.to_string_lossy().into_owned(), tinyasr_dir.to_string_lossy().into_owned()));
     }
     #[test]
     fn extract_archive_keeps_only_listed_files_and_verifies_them() {

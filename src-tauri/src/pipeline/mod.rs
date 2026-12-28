@@ -91,7 +91,8 @@ impl Pipeline {
         let ctx = WorkerContext { cfg: self.cfg.clone(), cancel: control.stop.clone(), paused: control.paused.clone(), session_id, phase: Arc::new(worker::PhaseState::default()) };
         let consumer = match streaming {
             Some(recognizer) => {
-                let stream_config = StreamConfig::from(self.audio.as_ref());
+                let mut stream_config = StreamConfig::from(self.audio.as_ref());
+                stream_config.language = (self.cfg.source_lang != "auto").then(|| self.cfg.source_lang.clone());
                 tokio::spawn(consume_streaming(control.clone(), finalized.clone(), ctx, recognizer, stream_config))
             }
             None => tokio::spawn(consume_segments(control.clone(), finalized.clone(), ctx)),
@@ -525,6 +526,7 @@ fn asr_fingerprint(settings: &Settings) -> String {
         }
         AsrProviderKind::OpenAi => format!("openai|{}|{}|{}|{proxy}", settings.asr.openai.base_url, settings.asr.openai.model, hash_text(&settings.asr.openai.api_key)),
         AsrProviderKind::Sherpa => format!("sherpa|{}|{}|{}|{}|{}", settings.asr.sherpa.model_dir, settings.asr.sherpa.num_threads, settings.audio.silence_ms, settings.audio.max_segment_ms, settings.audio.auto_segment),
+        AsrProviderKind::TinyAsr => format!("tinyasr|{}|{}", settings.asr.tinyasr.model_dir, settings.asr.tinyasr.num_threads),
     }
 }
 /// 翻译器构建指纹：翻译设置与代理的 JSON 哈希（包含服务商/凭据/目标语言变化）。
@@ -1310,7 +1312,7 @@ mod tests {
         let mut settings = test_settings();
         settings.audio.silence_ms = 700; settings.audio.max_segment_ms = 4_000; settings.audio.auto_segment = false; settings.audio.threshold = 0.02;
         run_once(&h, &settings).await;
-        assert_eq!(*seen.lock().unwrap(), Some(StreamConfig { silence_ms: 700, max_segment_ms: 4_000, auto_segment: false, threshold: 0.02 }));
+        assert_eq!(*seen.lock().unwrap(), Some(StreamConfig { silence_ms: 700, max_segment_ms: 4_000, auto_segment: false, threshold: 0.02, language: None }));
         let seg = h.history.session_segments(session_id_of(&h)).unwrap().remove(0);
         assert_eq!((seg.original.as_str(), seg.detected_lang.as_deref()), ("hello world", Some("en")));
     }
