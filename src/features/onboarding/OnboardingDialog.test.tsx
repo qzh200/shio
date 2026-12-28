@@ -49,7 +49,7 @@ beforeEach(() => { invokeMock.mockReset(); });
 describe("OnboardingDialog", () => {
   it("requires a downloaded model before testing and offers an inline X-ASR download", async () => {
     let downloaded = false;
-    const model: SpeechModelStatus = { id: "x-asr-480ms", kind: "sherpa", label: "X-ASR", dir: "C:/models/x-asr-480ms", downloaded: false, sizeBytes: 0, active: false };
+    const model: SpeechModelStatus = { id: "x-asr-zh-en", kind: "sherpa", label: "X-ASR-zh-en", dir: "C:/models/x-asr-zh-en", downloaded: false, sizeBytes: 0, active: false };
     const user = await open({
       engine_readiness: () => downloaded ? readyReadiness : { ...readyReadiness, asr: missingModel, issues: [{ ...missingModel, section: "asr" }] },
       list_speech_models: () => [{ ...model, downloaded, active: downloaded }],
@@ -59,7 +59,7 @@ describe("OnboardingDialog", () => {
     await user.click(screen.getByRole("button", { name: "X-ASR（推荐）" }));
     expect(await screen.findByText("Sherpa 模型未就绪，请下载模型")).toBeInTheDocument();
     expect(captureButton()).toBeDisabled();
-    await user.click(await screen.findByRole("button", { name: "下载 X-ASR" }));
+    await user.click(await screen.findByRole("button", { name: "下载 X-ASR-zh-en" }));
     await waitFor(() => expect(captureButton()).toBeEnabled());
   });
 

@@ -365,7 +365,7 @@ mod tests {
         let (_dir, _store, state) = state_with_secrets(&[]);
         patch_settings_in_state(&state, &serde_json::json!({"audio": {"silenceMs": 700}, "overlay": {"fontSize": 26}, "general": {"theme": "dark", "mainWindowWidth": 1200, "shortcuts": {"toggleSession": "Ctrl+Alt+S"}, "diagnosticsIncludeContent": true}, "history": {"enabled": false, "keepAudio": true}}), |_| {}).unwrap();
         state.update_settings(|c| { let mut n = c.clone(); n.history.encrypt = true; Ok(n) }).unwrap();
-        let saved = reset_section_in_state(&state, SettingsResetSection::Audio).unwrap(); assert_eq!((saved.audio.silence_ms, saved.overlay.font_size), (450, 26));
+        let saved = reset_section_in_state(&state, SettingsResetSection::Audio).unwrap(); assert_eq!((saved.audio.silence_ms, saved.audio.auto_gain, saved.overlay.font_size), (150, true, 26));
         let saved = reset_section_in_state(&state, SettingsResetSection::Overlay).unwrap(); assert_eq!((saved.overlay.font_size, saved.general.theme), (22, ThemeMode::Dark));
         let saved = reset_section_in_state(&state, SettingsResetSection::Appearance).unwrap();
         assert_eq!((saved.general.theme, saved.general.main_window_width, saved.general.close_behavior, saved.general.shortcuts.toggle_session.as_str()), (ThemeMode::System, 980, CloseBehavior::Tray, "Ctrl+Alt+S"));

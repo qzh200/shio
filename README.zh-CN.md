@@ -30,7 +30,7 @@ Shio 采集系统声音、麦克风、系统声音与麦克风的混音，或指
 
 ## 特性亮点
 
-- **本地流式语音识别** — 推荐 X-ASR 流式 Zipformer transducer 模型（中英双语、带标点、CPU 运行、约 162 MB）；同时支持 Whisper `large-v3-turbo`（547 MB，Vulkan GPU 或 CPU）以及任意 OpenAI 兼容识别接口。
+- **本地语音识别** — 推荐 X-ASR-zh-en Zipformer transducer 模型（约 168 MB，中英双语、带标点，增量重解码提供实时 partial，CPU 或 CUDA GPU）；另提供 Qwen3-ASR 0.6B（约 941 MB）与 1.7B（约 2.3 GB）高精度模型（按语音段整段识别，适合更看重准确率的场景，CPU 或 CUDA GPU）；同时支持 Whisper `large-v3-turbo`（547 MB，Vulkan GPU 或 CPU）以及任意 OpenAI 兼容识别接口。所有本地模型均支持 GPU 推理。
 - **灵活的翻译服务** — Google 翻译、DeepL（免费 / Pro）、LLM（任意 OpenAI 兼容接口：Ollama、LM Studio、DeepSeek、硅基流动、OpenAI、OpenRouter 等）或自定义 HTTP 接口；支持重试退避、LRU 缓存、双向翻译、中间结果推测翻译与系统代理。
 - **置顶双语悬浮窗** — 透明、可拖拽、可缩放、点击穿透、边缘吸附、按显示器记忆位置、堆叠或并排布局、样式预设、自定义字体、文字阴影 / 描边，并在设置页提供所见即所得预览。
 - **完整的本地历史** — SQLite WAL + FTS5 全文搜索、分页与虚拟滚动、字幕编辑、收藏、批量重译 / 删除、录音回放，以及 Markdown / SRT / TXT 导出（双语 / 原文 / 译文）。
@@ -72,18 +72,21 @@ Shio 采集系统声音、麦克风、系统声音与麦克风的混音，或指
 - 系统输出回环、麦克风、系统声音 + 麦克风混音，或指定应用（多选并支持排除）。
 - 设备断开自动重连（带退避）、抗混叠重采样到 16 kHz、3 秒试音。
 - 噪声抑制（谱门限）、自动增益、回声消除、语音自动开始，以及开启保留音频后的原始质量录音。
-- 语音检测阈值、静音结束时长与最长分段时长控制分段：X-ASR 由模型判定端点，Whisper 使用能量 VAD + Silero VAD 门控。
+- 语音检测阈值、静音结束时长与最长分段时长控制分段：Sherpa 模型使用能量 VAD 门控，Whisper 使用能量 VAD + Silero VAD 门控。自动分段会在 X-ASR-zh-en 识别出逗号、句号时立即切分字幕段。
 
 ### 语音识别
 
 | 后端 | 模型 | 运行位置 | 说明 |
 | --- | --- | --- | --- |
-| **Sherpa / X-ASR**（推荐） | X-ASR 480 ms 流式 Zipformer transducer，int8，约 162 MB | 本地 CPU | 中英双语、带标点、低延迟流式 |
+| **Sherpa / X-ASR-zh-en**（推荐） | X-ASR-zh-en 离线 Zipformer transducer，int8，约 168 MB | 本地 CPU 或 CUDA GPU | 中英双语、带标点，增量重解码提供实时 partial |
+| **Sherpa / Qwen3-ASR**（高精度） | Qwen3-ASR 0.6B，int8，约 941 MB | 本地 CPU 或 CUDA GPU | 中英双语、带标点、准确率更高；按语音段整段识别，无实时 partial |
+| **Sherpa / Qwen3-ASR 1.7B**（最高精度） | Qwen3-ASR 1.7B，int8，约 2.3 GB | 本地 CPU 或 CUDA GPU | 中英双语、带标点、准确率最高；按语音段整段识别，无实时 partial |
 | **Whisper** | `ggml-large-v3-turbo-q5_0.bin`，547 MB | 本地 GPU（默认 Vulkan 构建）或 CPU | 多语言，整段识别 |
 | **OpenAI 兼容** | 自行配置的模型 | 远程 API | 任意 `/v1/audio/transcriptions` 接口 |
 
 - 模型下载支持官方源与镜像源，按精确大小与 SHA-256 校验；首次引导可一键下载推荐模型。
 - 可选 CUDA 构建特性（`gpu-cuda`）；默认构建使用 Vulkan（`gpu-vulkan`），`--no-default-features` 可构建纯 CPU 版本。
+- 所有本地 Sherpa 模型（X-ASR-zh-en、Qwen3-ASR）均可开启 GPU 推理：在「语音识别 → 高级选项」开启「使用 GPU 加速」，需要 NVIDIA 显卡与 CUDA 12 / cuDNN 9 运行库（首次开启时自动下载到 `~/.shio/runtime/cuda`，系统已安装则直接使用）。部分显卡上 GPU 推理可能比 CPU 更慢，建议对比后再保留开启。
 
 ### 翻译
 
@@ -132,7 +135,7 @@ Shio 采集系统声音、麦克风、系统声音与麦克风的混音，或指
 
 ```bash
 pnpm install
-pnpm fetch:sherpa     # 首次：下载 sherpa-onnx win-x64 静态运行库到 src-tauri/vendor/sherpa/lib
+pnpm fetch:sherpa     # 首次：下载 sherpa-onnx win-x64 CUDA 共享运行库到 src-tauri/vendor/sherpa/lib
 pnpm tauri dev        # 启动完整桌面应用
 ```
 
@@ -151,7 +154,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test && cargo
 
 - **纯 CPU Rust 构建**：`cargo build --no-default-features`（关闭 `gpu-vulkan`）。
 - **CUDA 构建**：`cargo build --features gpu-cuda`。
-- `sherpa-onnx` 默认静态库使用 `/MT`，与 Rust / whisper.cpp 的 `/MD` 冲突；`.cargo/config.toml` 将 `SHERPA_ONNX_LIB_DIR` 指向 `pnpm fetch:sherpa` 下载的 MD 静态库。
+- `sherpa-onnx` 使用官方 CUDA 共享运行库（`features = ["shared"]`）；`pnpm fetch:sherpa` 下载并解出 DLL 与导入库到 `src-tauri/vendor/sherpa/lib`，安装包会把 `onnxruntime.dll` 等 4 个 DLL 放到 exe 同目录（优先于系统目录里的同名 DLL）。CUDA 12 / cuDNN 9 运行库不随安装包分发；开启 GPU 加速时会自动下载到 `~/.shio/runtime/cuda`（系统已安装则直接使用）。
 - `src-tauri/third_party/whisper-rs-sys` 是 `whisper-rs-sys` 0.15.0 的本地补丁副本（仅给 `rte.glsl` 加 include guard，兼容 Vulkan SDK 1.4.370+ 的 shaderc）。请勿删除 `.cargo/config.toml`，它固定了 whisper.cpp 优化参数与 SQLCipher 配置。
 
 ## 目录结构
@@ -184,7 +187,7 @@ docs/                        发布指南与 README 图片资源
 | `~/.shio/settings.json` | 原子写盘的设置（不含明文 API Key；旧字段按默认值忽略） |
 | `~/.shio/shio.db` | SQLite WAL 历史数据库与 FTS5 索引；可选 SQLCipher 加密 |
 | `~/.shio/audio/session-<id>.wav` | 开启保留音频后的会话录音 |
-| `~/.shio/models/` | Whisper `ggml-large-v3-turbo-q5_0.bin` 与 `sherpa/x-asr-480ms/` |
+| `~/.shio/models/` | Whisper `ggml-large-v3-turbo-q5_0.bin` 与 `sherpa/x-asr-zh-en/` |
 | `~/.shio/logs/` | 轮转日志 `shio.log` 与崩溃日志 `shio-panic.log` |
 
 待生效的切换文件（`shio.db.migrating`、`shio.db.restore`、`settings.json.restore`、`audio.restore/`）会在下次启动时原子应用。
@@ -204,7 +207,7 @@ docs/                        发布指南与 README 图片资源
 ## 已知限制
 
 - 完整音频采集仅支持 Windows。
-- Whisper 为整段识别；默认 X-ASR 流式路径仅支持中英双语，Whisper 支持更多语言。
+- Whisper 为整段识别；默认 X-ASR-zh-en 路径通过增量重解码提供实时 partial，仅支持中英双语，Whisper 支持更多语言。
 - 仓库不内置代码签名证书；未配置签名时发布产物为未签名版本。
 - 发布工作流仅产出 Windows NSIS 安装包。
 
@@ -216,4 +219,4 @@ MITNC-1.1 是**源码可用（source-available）**许可证，并非 OSI 开源
 
 ## 致谢
 
-Shio 离不开优秀的开源项目：[Tauri](https://tauri.app/)、[whisper.cpp / whisper-rs](https://github.com/tazz4843/whisper-rs)、[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 与 k2-fsa 的 X-ASR 流式模型、[Radix UI](https://www.radix-ui.com/)、[Tailwind CSS](https://tailwindcss.com/)、[TanStack Query](https://tanstack.com/query)、[Framer Motion](https://www.framer.com/motion/) 以及 [Lucide](https://lucide.dev/)。
+Shio 离不开优秀的开源项目：[Tauri](https://tauri.app/)、[whisper.cpp / whisper-rs](https://github.com/tazz4843/whisper-rs)、[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 与 k2-fsa / X-ASR 的 X-ASR-zh-en 模型、[Radix UI](https://www.radix-ui.com/)、[Tailwind CSS](https://tailwindcss.com/)、[TanStack Query](https://tanstack.com/query)、[Framer Motion](https://www.framer.com/motion/) 以及 [Lucide](https://lucide.dev/)。

@@ -46,7 +46,7 @@ dirs = "6"
 hound = "3.5"
 futures-util = "0.3"
 whisper-rs = "0.16"
-sherpa-onnx = "2.0.4"
+sherpa-onnx = { version = "2.0.4", default-features = false, features = ["shared"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 bzip2 = "0.6"
@@ -64,7 +64,7 @@ gpu-cuda = ["whisper-rs/cuda"]
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"
-windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_KernelStreaming", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_KernelStreaming", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
 
 # Vulkan SDK >= 1.4.370 的 shaderc 拒绝重复的 RoundingModeRTE 执行模式声明；
 # 本地补丁给 rte.glsl 加 include guard，其余保持 whisper-rs-sys 0.15.0 原样。

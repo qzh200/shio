@@ -78,19 +78,19 @@ fn ensure_hex_color(value: &str, label: &str) -> AppResult<()> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)]
 pub struct AudioSettings {
     pub source: AudioSourceKind, pub device_id: Option<String>, pub mic_device_id: Option<String>, pub process_names: Vec<String>, pub exclude_processes: Vec<String>, pub silence_ms: u32,
-    pub min_speech_ms: u32, pub max_segment_ms: u32, pub threshold: f32, pub auto_reconnect: bool, pub mic_gain: f32, pub noise_suppression: bool,
+    pub min_speech_ms: u32, pub max_segment_ms: u32, pub auto_segment: bool, pub threshold: f32, pub auto_reconnect: bool, pub mic_gain: f32, pub noise_suppression: bool,
     pub auto_gain: bool, pub echo_cancel: bool, pub record_original_quality: bool, pub auto_start_on_voice: bool,
 }
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { source: AudioSourceKind::Loopback, device_id: None, mic_device_id: None, process_names: Vec::new(), exclude_processes: Vec::new(), silence_ms: 450, min_speech_ms: 600, max_segment_ms: 10000, threshold: 0.012, auto_reconnect: true, mic_gain: 1.0, noise_suppression: true, auto_gain: false, echo_cancel: false, record_original_quality: false, auto_start_on_voice: false }
+        Self { source: AudioSourceKind::Loopback, device_id: None, mic_device_id: None, process_names: Vec::new(), exclude_processes: Vec::new(), silence_ms: 150, min_speech_ms: 600, max_segment_ms: 10000, auto_segment: true, threshold: 0.012, auto_reconnect: true, mic_gain: 1.0, noise_suppression: true, auto_gain: true, echo_cancel: false, record_original_quality: false, auto_start_on_voice: false }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum AudioSourceKind { #[default] Loopback, Microphone, Mix, Process }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct AsrSettings { pub provider: AsrProviderKind, pub openai: OpenAiAsrConfig, pub local: LocalWhisperConfig, pub sherpa: SherpaConfig }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "snake_case")] pub enum AsrProviderKind { #[default] WhisperLocal, #[serde(rename = "openai")] OpenAi, Sherpa }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct SherpaConfig { pub model_dir: String, pub download_source: ModelDownloadSource, pub num_threads: u32 }
-impl Default for SherpaConfig { fn default() -> Self { Self { model_dir: "~/.shio/models/sherpa/x-asr-480ms".into(), download_source: ModelDownloadSource::Official, num_threads: 8 } } }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct SherpaConfig { pub model_dir: String, pub download_source: ModelDownloadSource, pub num_threads: u32, pub use_gpu: bool }
+impl Default for SherpaConfig { fn default() -> Self { Self { model_dir: "~/.shio/models/sherpa/x-asr-zh-en".into(), download_source: ModelDownloadSource::Official, num_threads: 8, use_gpu: false } } }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct OpenAiAsrConfig { pub base_url: String, pub api_key: String, pub model: String }
 impl Default for OpenAiAsrConfig { fn default() -> Self { Self { base_url: "https://api.openai.com/v1".into(), api_key: String::new(), model: "whisper-1".into() } } }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum ModelDownloadSource { #[default] Official, Mirror }
@@ -254,20 +254,21 @@ mod tests {
     #[test]
     fn defaults_roundtrip_and_legacy_load() {
         let s = Settings::default();
-        assert_eq!((s.audio.silence_ms, s.audio.min_speech_ms, s.audio.max_segment_ms, s.audio.auto_reconnect, s.asr.sherpa.num_threads, s.asr.local.num_threads), (450, 600, 10000, true, 8, 0));
-        assert_eq!((s.asr.sherpa.model_dir.as_str(), s.asr.local.model_path.as_str(), s.translation.source_language.as_str(), s.translation.target_language.as_str(), s.translation.secondary_target_language.as_str(), s.translation.retry_max_attempts), ("~/.shio/models/sherpa/x-asr-480ms", "~/.shio/models/ggml-large-v3-turbo-q5_0.bin", "auto", "zh-CN", "en", 3));
+        assert_eq!((s.audio.silence_ms, s.audio.auto_gain, s.audio.min_speech_ms, s.audio.max_segment_ms, s.audio.auto_segment, s.audio.auto_reconnect, s.asr.sherpa.num_threads, s.asr.local.num_threads), (150, true, 600, 10000, true, true, 8, 0));
+        assert!(!s.asr.sherpa.use_gpu && !s.asr.local.use_gpu);
+        assert_eq!((s.asr.sherpa.model_dir.as_str(), s.asr.local.model_path.as_str(), s.translation.source_language.as_str(), s.translation.target_language.as_str(), s.translation.secondary_target_language.as_str(), s.translation.retry_max_attempts), ("~/.shio/models/sherpa/x-asr-zh-en", "~/.shio/models/ggml-large-v3-turbo-q5_0.bin", "auto", "zh-CN", "en", 3));
         assert_eq!((s.general.main_window_width, s.general.main_window_height, s.general.theme, s.general.shortcuts.toggle_pause.as_str(), s.general.shortcuts.toggle_click_through.as_str()), (980, 680, ThemeMode::System, "Ctrl+Shift+P", "Ctrl+Shift+L"));
         assert_eq!((s.history.enabled, s.history.encrypt, s.overlay.style_preset), (true, false, OverlayStylePreset::Classic));
         assert!(s.validate().is_ok());
         let mut m = Settings::default();
         m.translation.bidirectional = true; m.overlay.style_preset = OverlayStylePreset::HighContrast; m.overlay.per_monitor_positions.insert("DISPLAY1".into(), OverlayPosition { x: 12, y: 34 });
         let json = serde_json::to_string(&m).unwrap();
-        for expected in ["\"maxSegmentMs\":10000", "\"numThreads\":8", "\"micGain\":1.0", "\"retryMaxAttempts\":3", "\"secondaryTargetLanguage\":\"en\"", "\"bidirectional\":true", "\"stylePreset\":\"high-contrast\"", "\"perMonitorPositions\":{\"DISPLAY1\":{\"x\":12,\"y\":34}}", "\"provider\":\"whisper_local\""] { assert!(json.contains(expected), "JSON 缺少 {expected}：{json}"); }
+        for expected in ["\"maxSegmentMs\":10000", "\"autoSegment\":true", "\"numThreads\":8", "\"micGain\":1.0", "\"retryMaxAttempts\":3", "\"secondaryTargetLanguage\":\"en\"", "\"bidirectional\":true", "\"stylePreset\":\"high-contrast\"", "\"perMonitorPositions\":{\"DISPLAY1\":{\"x\":12,\"y\":34}}", "\"provider\":\"whisper_local\""] { assert!(json.contains(expected), "JSON 缺少 {expected}：{json}"); }
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), m);
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap(), Settings::default());
         let legacy = r#"{"audio":{"source":"microphone","silenceMs":500,"queueCapacity":1},"asr":{"local":{"modelPath":"C:/models/base.bin"}},"translation":{"targetLanguage":"en","provider":"deepl","glossary":"a = b","glossaryCheck":true,"glossaryProfiles":[{"id":"p","name":"n","content":"c"}],"fallbackProviders":["deepl"],"extraTargetLanguages":["ja"],"memoryEnabled":true},"overlay":{"opacity":0.5,"showOriginal":false,"highlightTerms":true,"windowMode":"split","webOverlayEnabled":true},"general":{"theme":"dark","presets":[{"id":"x"}],"autoSwitchPresets":true},"history":{"retentionDays":30},"sync":{"enabled":true}}"#;
         let p: Settings = serde_json::from_str(legacy).unwrap();
-        assert_eq!((p.audio.source, p.audio.silence_ms, p.audio.auto_reconnect, p.asr.local.model_path.as_str()), (AudioSourceKind::Microphone, 500, true, "C:/models/base.bin"));
+        assert_eq!((p.audio.source, p.audio.silence_ms, p.audio.auto_reconnect, p.audio.auto_segment, p.asr.local.model_path.as_str()), (AudioSourceKind::Microphone, 500, true, true, "C:/models/base.bin"));
         let value = serde_json::to_value(&p).unwrap();
         assert!(value["audio"].get("queueCapacity").is_none());
         assert!(value["translation"].get("glossary").is_none() && value["translation"].get("glossaryCheck").is_none() && value["translation"].get("glossaryProfiles").is_none());

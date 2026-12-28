@@ -35,20 +35,37 @@ impl Segmenter {
         self.pending.clear(); self.pre_roll.clear();
         match self.speech.take() { Some(s) if s.speech_ms >= self.config.min_speech_ms => Some(s.buf), _ => None }
     }
+    /// 当前未收束语音段的采样（含预卷）；无语音时为空。供离线模型在分段收束前做增量重解码。
+    pub fn pending_speech(&self) -> &[f32] { self.speech.as_ref().map(|speech| speech.buf.as_slice()).unwrap_or(&[]) }
     pub fn last_rms(&self) -> f32 { self.last_rms }
     fn end_speech(&mut self, speech: Speech) -> Option<Vec<f32>> {
         let keep = self.pre_roll_samples.min(speech.buf.len()); self.pre_roll.clear(); self.pre_roll.extend_from_slice(&speech.buf[speech.buf.len() - keep..]);
         (speech.speech_ms >= self.config.min_speech_ms).then_some(speech.buf)
     }
-    /// 达到最长时长时，在最后 SPLIT_WINDOW_MS 内寻找能量最低的帧边界切分，余下部分作为下一段开头。
-    fn split_long_speech(&mut self) -> Vec<f32> {
-        let speech = self.speech.take().expect("speech state present"); let window_start = speech.buf.len().saturating_sub(self.split_window_samples);
-        let best = speech.levels.iter().filter(|(end, _)| *end >= window_start && *end < speech.buf.len()).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(end, _)| *end);
-        let split = best.unwrap_or(speech.buf.len()).clamp(self.frame_len, speech.buf.len().saturating_sub(self.frame_len).max(self.frame_len));
+    /// 当前语音段在最近 `window_samples` 采样内能量最低的帧边界（采样偏移）。
+    fn best_split_offset(&self, window_samples: usize) -> Option<usize> {
+        let speech = self.speech.as_ref()?; let window_start = speech.buf.len().saturating_sub(window_samples);
+        speech.levels.iter().filter(|(end, _)| *end >= window_start && *end < speech.buf.len()).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(end, _)| *end)
+    }
+    /// 在指定采样偏移切分当前语音段：返回前缀，尾部继续作为当前语音段；切分点限制为至少保留一帧尾部，语音段过短时返回 None。
+    pub fn split_speech_at(&mut self, split: usize) -> Option<Vec<f32>> {
+        let speech = self.speech.take()?;
+        let split = split.clamp(self.frame_len, speech.buf.len().saturating_sub(self.frame_len).max(self.frame_len));
+        if split >= speech.buf.len() { self.speech = Some(speech); return None; }
         let tail = speech.buf[split..].to_vec(); let mut levels = VecDeque::with_capacity(self.level_history);
         for (end, level) in speech.levels.iter() { if *end > split { levels.push_back((*end - split, *level)); } }
-        let speech_ms = ((tail.len() / self.frame_len) as u32 * self.frame_ms).max(self.frame_ms); self.speech = Some(Speech { buf: tail, speech_ms, silence_run_ms: 0, levels });
-        speech.buf[..split].to_vec()
+        let speech_ms = ((tail.len() / self.frame_len) as u32 * self.frame_ms).max(self.frame_ms);
+        self.speech = Some(Speech { buf: tail, speech_ms, silence_run_ms: 0, levels });
+        Some(speech.buf[..split].to_vec())
+    }
+    /// 达到最长时长时的兜底切分：在最后 SPLIT_WINDOW_MS 内寻找能量最低的帧边界切分当前语音段，返回切出的前缀。
+    pub fn split_pending_at_lowest_energy(&mut self) -> Option<Vec<f32>> {
+        let split = self.best_split_offset(self.split_window_samples)?;
+        self.split_speech_at(split)
+    }
+    fn split_long_speech(&mut self) -> Vec<f32> {
+        if let Some(prefix) = self.split_pending_at_lowest_energy() { return prefix; }
+        self.speech.take().map(|speech| speech.buf).unwrap_or_default()
     }
     fn noise_floor(&mut self, level: f32) -> f32 {
         self.frame_index += 1; while self.floor_levels.back().is_some_and(|(_, floor)| *floor >= level) { self.floor_levels.pop_back(); }
@@ -97,5 +114,41 @@ mod tests {
         let mut flush = Segmenter::new(cfg(2000)); assert!(flush.push(&silence(100)).is_empty() && flush.push(&tone(300)).is_empty() && flush.flush().expect("pending speech").len() >= 16 * 300 && flush.flush().is_none());
         let mut long = Segmenter::new(cfg(600)); let mut out = long.push(&silence(100)); out.extend(long.push(&tone(1500))); out.extend(long.push(&silence(300))); assert!(out.len() >= 2 && out.iter().all(|seg| !seg.is_empty() && seg.len() <= 16 * 700));
         let mut chunked = Segmenter::new(cfg(2000)); let mut stream = silence(100); stream.extend(tone(300)); stream.extend(silence(400)); let mut out = Vec::new(); for chunk in stream.chunks(37) { out.extend(chunked.push(chunk)); } assert_eq!(out.len(), 1);
+    }
+    #[test]
+    fn split_speech_at_keeps_tail_as_pending_speech() {
+        let mut s = Segmenter::new(cfg(10_000));
+        assert!(s.split_speech_at(16 * 100).is_none());
+        assert!(s.push(&silence(100)).is_empty());
+        assert!(s.split_speech_at(16 * 100).is_none());
+        let _ = s.push(&tone(1000));
+        let before = s.pending_speech().len();
+        let prefix = s.split_speech_at(16 * 400).expect("split prefix");
+        assert_eq!(prefix.len(), 16 * 400);
+        assert!(s.pending_speech().len() >= before - 16 * 400 && s.pending_speech().len() < before);
+        // 尾部继续作为当前语音段，可在静音后正常收束
+        let mut out = s.push(&silence(300));
+        out.extend(s.push(&tone(200)));
+        out.extend(s.push(&silence(300)));
+        assert!(!out.is_empty() && out.iter().all(|seg| !seg.is_empty()));
+    }
+    #[test]
+    fn pending_speech_tracks_current_segment_and_split_tail() {
+        let mut s = Segmenter::new(cfg(600));
+        assert!(s.pending_speech().is_empty());
+        assert!(s.push(&silence(100)).is_empty());
+        assert!(s.pending_speech().is_empty());
+        let _ = s.push(&tone(300));
+        assert!(s.pending_speech().len() >= 16 * 300);
+        let out = s.push(&silence(300));
+        assert_eq!(out.len(), 1);
+        assert!(s.pending_speech().is_empty());
+        // 超长段切分后，余下尾部仍留在当前语音缓冲中
+        let mut long = Segmenter::new(cfg(600));
+        assert!(long.push(&silence(100)).is_empty());
+        let first = long.push(&tone(1000));
+        assert!(!first.is_empty());
+        let tail = long.pending_speech().len();
+        assert!(tail > 0 && tail < 16 * 600);
     }
 }

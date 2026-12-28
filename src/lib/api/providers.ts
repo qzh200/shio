@@ -6,5 +6,6 @@ const optional = <T,>(cmd: string, args?: Record<string, unknown>, extra?: Recor
 };
 export const listSpeechModels = () => invoke<SpeechModelStatus[]>("list_speech_models"); export const downloadSpeechModel = (id: string, source?: ModelDownloadSource) => optional<string>("download_speech_model", { id }, source === undefined ? undefined : { source });
 export const deleteSpeechModel = (id: string) => invoke<void>("delete_speech_model", { id });
+export const downloadCudaRuntime = () => invoke<boolean>("download_cuda_runtime");
 export const engineReadiness = (settings?: Settings) => optional<EngineReadiness>("engine_readiness", undefined, settings === undefined ? undefined : { settings });
 export const clearTranslationCache = () => invoke<number>("clear_translation_cache");

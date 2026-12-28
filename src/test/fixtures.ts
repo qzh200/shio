@@ -4,12 +4,12 @@ export const IDLE_PIPELINE_STATE: PipelineState = { running: false, sessionId: n
 export function makeSettings(overrides: Partial<Settings> = {}): Settings {
   const base: Settings = {
     audio: {
-      source: "loopback", deviceId: null, micDeviceId: null, processNames: [], excludeProcesses: [], silenceMs: 450, minSpeechMs: 600, maxSegmentMs: 10000, threshold: 0.012, autoReconnect: true, micGain: 1,
-      noiseSuppression: true, autoGain: false, echoCancel: false, recordOriginalQuality: false, autoStartOnVoice: false,
+      source: "loopback", deviceId: null, micDeviceId: null, processNames: [], excludeProcesses: [], silenceMs: 150, minSpeechMs: 600, maxSegmentMs: 10000, autoSegment: true, threshold: 0.012, autoReconnect: true, micGain: 1,
+      noiseSuppression: true, autoGain: true, echoCancel: false, recordOriginalQuality: false, autoStartOnVoice: false,
     },
     asr: {
       provider: "whisper_local", openai: { baseUrl: "https://api.openai.com/v1", apiKey: "", model: "whisper-1" }, local: { modelPath: "~/.shio/models/ggml-large-v3-turbo-q5_0.bin", downloadSource: "official", useGpu: false, numThreads: 0 },
-      sherpa: { modelDir: "~/.shio/models/sherpa/x-asr-480ms", downloadSource: "official", numThreads: 8 },
+      sherpa: { modelDir: "~/.shio/models/sherpa/x-asr-zh-en", downloadSource: "official", numThreads: 8, useGpu: false },
     },
     translation: {
       provider: "google", sourceLanguage: "auto", targetLanguage: "zh-CN", deepl: { apiKey: "", pro: false },
