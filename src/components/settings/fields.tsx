@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronRight, Eye, EyeOff, LoaderCircle, Trash2, type LucideIcon } from "lucide-react";
 import { toast } from "sonner"; import { useI18n } from "@/lib/i18n"; import { cn } from "@/lib/utils"; import type { ApiKeyField } from "@/types";
-import { Button, type ButtonProps } from "@/components/ui/button"; import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"; import { Input } from "@/components/ui/input"; import { Label } from "@/components/ui/label"; import { Slider } from "@/components/ui/slider"; import { Switch } from "@/components/ui/switch";
+import { Button, type ButtonProps } from "@/components/ui/button"; import { DialogShell } from "@/components/ui/dialog"; import { Input } from "@/components/ui/input"; import { Label } from "@/components/ui/label"; import { Slider } from "@/components/ui/slider"; import { Switch } from "@/components/ui/switch";
 import { useClearApiKey, useSecretStatus } from "@/features/settings/useSettings";
 const DEBOUNCE_MS = 300, NUMBER_INPUT = "px-2 text-right font-mono tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none";
 const useLatest = <T,>(value: T) => { const ref = useRef(value); ref.current = value; return ref; };
@@ -97,11 +97,5 @@ export function AdvancedSection({ children, className }: { children: ReactNode; 
 }
 export function ConfirmDialog({ open, title, description, confirmLabel, icon: Icon, busy, disabled, error, onCancel, onConfirm, children }: { open: boolean; title: string; description: ReactNode; confirmLabel: string; icon: LucideIcon; busy: boolean; disabled?: boolean; error?: string | null; onCancel: () => void; onConfirm: () => Promise<void> | void; children?: ReactNode }) {
   const { t } = useI18n();
-  return <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onCancel(); }}>
-      <DialogContent>
-        <DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>{description}</DialogDescription></DialogHeader>{children}
-        {error ? <p role="alert" className="break-words text-xs text-destructive-text">{error}</p> : null}
-        <DialogFooter><Button variant="outline" size="sm" onClick={onCancel} disabled={busy}>{t("取消")}</Button><Button variant="destructive" size="sm" onClick={() => void onConfirm()} disabled={busy || disabled} aria-busy={busy}>{busy ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Icon aria-hidden="true" />}{confirmLabel}</Button></DialogFooter>
-      </DialogContent>
-    </Dialog>;
+  return <DialogShell open={open} onClose={onCancel} busy={busy} title={title} description={description} error={error} footer={<><Button variant="outline" size="sm" onClick={onCancel} disabled={busy}>{t("取消")}</Button><Button variant="destructive" size="sm" onClick={() => void onConfirm()} disabled={busy || disabled} aria-busy={busy}>{busy ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Icon aria-hidden="true" />}{confirmLabel}</Button></>}>{children}</DialogShell>;
 }

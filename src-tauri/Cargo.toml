@@ -1,8 +1,8 @@
 [package]
 name = "shio"
-version = "0.1.1"
+version = "0.1.2"
 description = "Shio real-time audio translator"
-license-file = "../LICENSE"
+license = "GPL-3.0-or-later"
 edition = "2021"
 rust-version = "1.85"
 
@@ -47,6 +47,8 @@ hound = "3.5"
 futures-util = "0.3"
 whisper-rs = "0.16"
 sherpa-onnx = { version = "2.0.4", default-features = false, features = ["shared"] }
+tinyasr = { path = "third_party/tinyasr" }
+flate2 = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 bzip2 = "0.6"
@@ -60,7 +62,6 @@ ts-rs = { version = "12", features = ["serde-compat", "no-serde-warnings"] }
 [features]
 default = ["gpu-vulkan"]
 gpu-vulkan = ["whisper-rs/vulkan"]
-gpu-cuda = ["whisper-rs/cuda"]
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"
@@ -86,3 +87,7 @@ lto = "thin"
 opt-level = "s"
 panic = "unwind"
 strip = "symbols"
+
+# TinyASR 是纯 Rust 推理库：开发构建也按发布级优化编译，否则实时识别会慢数十倍。
+[profile.dev.package.tinyasr]
+opt-level = 3

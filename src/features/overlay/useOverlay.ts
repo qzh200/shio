@@ -9,14 +9,14 @@ import type { InterimSubtitle, OverlaySettings, PipelineState, Settings, Subtitl
 const IDLE_STATE: PipelineState = { running: false, sessionId: null, phase: "idle", error: null };
 export function useOverlay() {
   const [settings, setSettings] = useState<Settings | null>(null), [settingsError, setSettingsError] = useState<string | null>(null);
-  const [lines, setLines] = useState<SubtitleSegment[]>([]), [interim, setInterim] = useState<InterimSubtitle | null>(null);
+  const [lines, setLines] = useState<SubtitleSegment[]>([]), [interims, setInterims] = useState<InterimSubtitle[]>([]);
   const [state, setState] = useState<PipelineState>(IDLE_STATE), [level, setLevel] = useState(0);
   const settingsRef = useRef<Settings | null>(null), mountedRef = useRef(true), receivedStateRef = useRef(false), runningRef = useRef(false), patchQueueRef = useRef<Promise<unknown>>(Promise.resolve()), sessionRef = useRef<number | null>(null);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const updateSettings = useCallback((next: Settings | null) => { settingsRef.current = next; setSettings(next); }, []);
   const syncSession = useCallback((next: PipelineState, force = false) => {
     if (!force && (next.sessionId === null || next.sessionId === sessionRef.current)) return;
-    sessionRef.current = next.sessionId; setLines([]);
+    sessionRef.current = next.sessionId; setLines([]); setInterims([]);
   }, []);
   const loadSettings = useCallback(() => {
     setSettingsError(null);
@@ -29,12 +29,16 @@ export function useOverlay() {
     register(onSubtitle((segment) => {
       if (sessionRef.current === null) sessionRef.current = segment.sessionId;
       setLines((prev) => [...prev, segment]);
-      setInterim((prev) => (prev && prev.sessionId === segment.sessionId ? null : prev));
+      // 字幕按识别顺序依次完成：收起该段及之前所有已合并的待翻译占位（interimId 单调递增）。
+      setInterims((prev) => prev.filter((item) => item.sessionId !== segment.sessionId || item.interimId > segment.interimId));
     }));
-    register(onSubtitleInterim(setInterim));
+    register(onSubtitleInterim((interim) => setInterims((prev) => {
+      const index = prev.findIndex((item) => item.sessionId === interim.sessionId && item.interimId === interim.interimId);
+      return index >= 0 ? [...prev.slice(0, index), interim, ...prev.slice(index + 1)] : [...prev, interim];
+    })));
     register(onPipelineState((next) => {
       receivedStateRef.current = true; runningRef.current = next.running; setState(next);
-      if (!next.running) { setLevel(0); setInterim(null); }
+      if (!next.running) { setLevel(0); setInterims([]); }
       syncSession(next);
     }));
     register(onSettingsChanged(updateSettings));
@@ -49,7 +53,7 @@ export function useOverlay() {
   }, [updateSettings, loadSettings, syncSession]);
   const run = useCallback(async (action: () => Promise<void>) => { try { await action(); } catch (err) { toast.error(toErrorMessage(err)); } }, []);
   const applySession = useCallback((next: PipelineState) => {
-    runningRef.current = next.running; setInterim(null); setState(next); if (!next.running) setLevel(0);
+    runningRef.current = next.running; setInterims([]); setState(next); if (!next.running) setLevel(0);
   }, []);
   const actions = useMemo(() => {
     const session = (fn: () => Promise<PipelineState>) => () => run(async () => applySession(await fn()));
@@ -68,5 +72,5 @@ export function useOverlay() {
       })); },
     };
   }, [run, applySession, updateSettings, syncSession]);
-  return { settings, settingsError, retrySettings: loadSettings, lines, interim, state, level, ...actions };
+  return { settings, settingsError, retrySettings: loadSettings, lines, interims, state, level, ...actions };
 }

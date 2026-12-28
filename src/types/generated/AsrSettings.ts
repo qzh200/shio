@@ -3,5 +3,6 @@ import type { AsrProviderKind } from "./AsrProviderKind";
 import type { LocalWhisperConfig } from "./LocalWhisperConfig";
 import type { OpenAiAsrConfig } from "./OpenAiAsrConfig";
 import type { SherpaConfig } from "./SherpaConfig";
+import type { TinyAsrConfig } from "./TinyAsrConfig";
 
-export type AsrSettings = { provider: AsrProviderKind, openai: OpenAiAsrConfig, local: LocalWhisperConfig, sherpa: SherpaConfig, };
+export type AsrSettings = { provider: AsrProviderKind, openai: OpenAiAsrConfig, local: LocalWhisperConfig, sherpa: SherpaConfig, tinyasr: TinyAsrConfig, };

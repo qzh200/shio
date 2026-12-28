@@ -8,7 +8,7 @@ import { useOverlay } from "./useOverlay";
 
 export function OverlayApp() {
   const queryClient = useQueryClient(), { t } = useI18n();
-  const { settings, settingsError, retrySettings, lines, interim, state, level, start, stop, pause, resume, hide, openMain, openOverlaySettings, toggleShowOriginal, toggleShowTranslation, patchOverlay, adjustFontSize, resetPosition } = useOverlay();
+  const { settings, settingsError, retrySettings, lines, interims, state, level, start, stop, pause, resume, hide, openMain, openOverlaySettings, toggleShowOriginal, toggleShowTranslation, patchOverlay, adjustFontSize, resetPosition } = useOverlay();
   const resolvedTheme = useTheme(settings?.general.theme ?? "system");
   // 悬浮窗通过本地状态持有设置；同步到查询缓存，供 useI18n 读取界面语言。
   useEffect(() => { if (settings) queryClient.setQueryData(["settings"], settings); }, [settings, queryClient]);
@@ -27,7 +27,7 @@ export function OverlayApp() {
   if (!settings) return <div data-testid="overlay-root" className="h-full w-full" style={{ background: "transparent" }} />;
   return (
     <div data-testid="overlay-root" className="h-full w-full" style={{ background: "transparent" }} onContextMenu={(event) => event.preventDefault()}>
-      <OverlayCard settings={settings.overlay} lines={lines} interim={interim} state={state} level={level} theme={resolvedTheme} privacyMode={!settings.history.enabled} translationEnabled={settings.translation.enabled}
+      <OverlayCard settings={settings.overlay} lines={lines} interims={interims} state={state} level={level} theme={resolvedTheme} privacyMode={!settings.history.enabled} translationEnabled={settings.translation.enabled}
         onStart={start} onStop={stop} onHide={hide} onOpenMain={openMain} onOpenOverlaySettings={openOverlaySettings} onToggleShowOriginal={toggleShowOriginal} onToggleShowTranslation={toggleShowTranslation} onPatchSettings={patchOverlay}
         onPause={pause} onResume={resume} onAdjustFontSize={adjustFontSize} onResetPosition={resetPosition} />
     </div>

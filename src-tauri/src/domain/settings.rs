@@ -39,6 +39,7 @@ impl Settings {
         ensure_base_url(&t.llm.base_url, "LLM 翻译")?;
         ensure_ranges! {
             a.mic_gain => 0.0..=2.0, "麦克风增益", ""; self.asr.sherpa.num_threads => 1..=16, "Sherpa 线程数", "";
+            self.asr.tinyasr.num_threads => 1..=8, "TinyASR 线程数", "";
             self.asr.local.num_threads => 0..=32, "Whisper 线程数", ""; t.retry_max_attempts => 1..=5, "翻译重试次数", "";
             t.llm.temperature => 0.0..=2.0, "LLM 温度", ""; t.llm.max_tokens => 0..=32768, "LLM 最大输出长度", ""; t.llm.context_size => 0..=20, "LLM 上下文条数", "";
             t.retry_base_delay_ms => 100..=5000, "重试基础间隔", "毫秒";
@@ -87,10 +88,12 @@ impl Default for AudioSettings {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum AudioSourceKind { #[default] Loopback, Microphone, Mix, Process }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct AsrSettings { pub provider: AsrProviderKind, pub openai: OpenAiAsrConfig, pub local: LocalWhisperConfig, pub sherpa: SherpaConfig }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "snake_case")] pub enum AsrProviderKind { #[default] WhisperLocal, #[serde(rename = "openai")] OpenAi, Sherpa }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct SherpaConfig { pub model_dir: String, pub download_source: ModelDownloadSource, pub num_threads: u32, pub use_gpu: bool }
-impl Default for SherpaConfig { fn default() -> Self { Self { model_dir: "~/.shio/models/sherpa/x-asr-zh-en".into(), download_source: ModelDownloadSource::Official, num_threads: 8, use_gpu: false } } }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "camelCase", default)] pub struct AsrSettings { pub provider: AsrProviderKind, pub openai: OpenAiAsrConfig, pub local: LocalWhisperConfig, pub sherpa: SherpaConfig, pub tinyasr: TinyAsrConfig }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "snake_case")] pub enum AsrProviderKind { #[default] WhisperLocal, #[serde(rename = "openai")] OpenAi, Sherpa, #[serde(rename = "tinyasr")] TinyAsr }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct SherpaConfig { pub model_dir: String, pub download_source: ModelDownloadSource, pub num_threads: u32 }
+impl Default for SherpaConfig { fn default() -> Self { Self { model_dir: "~/.shio/models/sherpa/x-asr-zh-en".into(), download_source: ModelDownloadSource::Official, num_threads: 8 } } }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct TinyAsrConfig { pub model_dir: String, pub download_source: ModelDownloadSource, pub num_threads: u32 }
+impl Default for TinyAsrConfig { fn default() -> Self { Self { model_dir: "~/.shio/models/tinyasr/tinyasr-zh".into(), download_source: ModelDownloadSource::Official, num_threads: 4 } } }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase", default)] pub struct OpenAiAsrConfig { pub base_url: String, pub api_key: String, pub model: String }
 impl Default for OpenAiAsrConfig { fn default() -> Self { Self { base_url: "https://api.openai.com/v1".into(), api_key: String::new(), model: "whisper-1".into() } } }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)] #[serde(rename_all = "lowercase")] pub enum ModelDownloadSource { #[default] Official, Mirror }
@@ -255,7 +258,8 @@ mod tests {
     fn defaults_roundtrip_and_legacy_load() {
         let s = Settings::default();
         assert_eq!((s.audio.silence_ms, s.audio.auto_gain, s.audio.min_speech_ms, s.audio.max_segment_ms, s.audio.auto_segment, s.audio.auto_reconnect, s.asr.sherpa.num_threads, s.asr.local.num_threads), (150, true, 600, 10000, true, true, 8, 0));
-        assert!(!s.asr.sherpa.use_gpu && !s.asr.local.use_gpu);
+        assert!(!s.asr.local.use_gpu);
+        assert_eq!((s.asr.tinyasr.model_dir.as_str(), s.asr.tinyasr.num_threads), ("~/.shio/models/tinyasr/tinyasr-zh", 4));
         assert_eq!((s.asr.sherpa.model_dir.as_str(), s.asr.local.model_path.as_str(), s.translation.source_language.as_str(), s.translation.target_language.as_str(), s.translation.secondary_target_language.as_str(), s.translation.retry_max_attempts), ("~/.shio/models/sherpa/x-asr-zh-en", "~/.shio/models/ggml-large-v3-turbo-q5_0.bin", "auto", "zh-CN", "en", 3));
         assert_eq!((s.general.main_window_width, s.general.main_window_height, s.general.theme, s.general.shortcuts.toggle_pause.as_str(), s.general.shortcuts.toggle_click_through.as_str()), (980, 680, ThemeMode::System, "Ctrl+Shift+P", "Ctrl+Shift+L"));
         assert_eq!((s.history.enabled, s.history.encrypt, s.overlay.style_preset), (true, false, OverlayStylePreset::Classic));
@@ -285,7 +289,7 @@ mod tests {
         for (opacity, ok) in [(0.19, false), (0.2, true), (1.0, true), (1.01, false)] { s.overlay.opacity = opacity; assert_eq!(s.validate().is_ok(), ok, "opacity={opacity}"); }
         s.overlay.opacity = 0.86;
         #[allow(clippy::type_complexity)]
-        let cases: [(&str, fn(&mut Settings)); 21] = [
+        let cases: [(&str, fn(&mut Settings)); 22] = [
             ("悬浮窗字号", |s| s.overlay.font_size = 13), ("悬浮窗宽度", |s| s.overlay.width = 319),
             ("悬浮窗高度", |s| s.overlay.height = 1201), ("悬浮窗背景颜色", |s| s.overlay.background_color = "#12345".into()), ("悬浮窗背景颜色", |s| s.overlay.background_color = "123456".into()),
             ("悬浮窗文字颜色", |s| s.overlay.text_color = "#12345g".into()), ("主窗口宽度", |s| s.general.main_window_width = 719), ("主窗口高度", |s| s.general.main_window_height = 479),
@@ -293,7 +297,7 @@ mod tests {
             ("静音结束时长", |s| s.audio.silence_ms = 149), ("最短语音时长", |s| s.audio.min_speech_ms = 99), ("不支持的目标语言", |s| s.translation.target_language = "xx-YY".into()),
             ("不支持的目标语言", |s| s.translation.target_language = "auto".into()), ("不支持的源语言", |s| s.translation.source_language = "nope".into()),
             ("不支持的次要目标语言", |s| s.translation.secondary_target_language = "auto".into()), ("翻译重试次数", |s| s.translation.retry_max_attempts = 0), ("重试基础间隔", |s| s.translation.retry_base_delay_ms = 99),
-            ("Sherpa 线程数", |s| s.asr.sherpa.num_threads = 0), ("Whisper 线程数", |s| s.asr.local.num_threads = 33),
+            ("Sherpa 线程数", |s| s.asr.sherpa.num_threads = 0), ("TinyASR 线程数", |s| s.asr.tinyasr.num_threads = 9), ("Whisper 线程数", |s| s.asr.local.num_threads = 33),
         ];
         for (needle, apply) in cases { let mut bad = s.clone(); apply(&mut bad); assert_invalid(&bad, needle); }
         s.translation.secondary_target_language = "zh-CN".into(); s.translation.bidirectional = true;

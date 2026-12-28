@@ -1,8 +1,8 @@
-//! 语音模型目录（Whisper / Sherpa 流式识别）的类型定义。
+//! 语音模型目录（Whisper / Sherpa / TinyASR 本地识别）的类型定义。
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)] #[serde(rename_all = "snake_case")]
-pub enum SpeechModelKind { Whisper, Sherpa }
+pub enum SpeechModelKind { Whisper, Sherpa, #[serde(rename = "tinyasr")] TinyAsr }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase")]
 pub struct ModelFileSpec { pub file_name: String, pub url_name: String, pub size_mb: u32, pub bytes: u64, pub sha256: Option<String> }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)] #[serde(rename_all = "camelCase")]

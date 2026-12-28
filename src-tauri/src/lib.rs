@@ -3,7 +3,7 @@ pub mod audio; pub mod commands; pub mod domain; pub mod frontend_events; pub mo
 pub mod shortcuts; pub mod state; pub mod storage; pub mod tray; #[cfg(test)] mod type_export;
 use crate::commands::{adopt_main_window_size, apply_overlay_settings, handle_overlay_moved_labeled, handle_overlay_resized_labeled};
 use crate::domain::settings::CloseBehavior;
-use crate::frontend_events::{AudioLevelPayload, PipelineDroppedPayload, PipelineErrorPayload, RetranslateProgressPayload, EVENT_AUDIO_LEVEL, EVENT_PIPELINE_DROPPED, EVENT_PIPELINE_ERROR, EVENT_PIPELINE_STATE, EVENT_RETRANSLATE_PROGRESS, EVENT_SUBTITLE, EVENT_SUBTITLE_INTERIM};
+use crate::frontend_events::{AudioLevelPayload, PipelineDroppedPayload, PipelineErrorPayload, RetranslateProgressPayload, SubtitlePayload, EVENT_AUDIO_LEVEL, EVENT_PIPELINE_DROPPED, EVENT_PIPELINE_ERROR, EVENT_PIPELINE_STATE, EVENT_RETRANSLATE_PROGRESS, EVENT_SUBTITLE, EVENT_SUBTITLE_INTERIM};
 use crate::pipeline::{EventSink, PipelineEvent};
 use crate::state::AppState;
 use crate::storage::secrets::SystemSecretStore;
@@ -43,7 +43,7 @@ fn launched_minimized(args: impl IntoIterator<Item = String>) -> bool { args.int
 pub(crate) fn build_event_sink<R: Runtime>(sink_handle: AppHandle<R>) -> EventSink {
     Arc::new(move |event| {
         let result = match event {
-            PipelineEvent::Subtitle(segment) => sink_handle.emit(EVENT_SUBTITLE, &segment),
+            PipelineEvent::Subtitle { segment, interim_id } => sink_handle.emit(EVENT_SUBTITLE, SubtitlePayload { segment, interim_id }),
             PipelineEvent::Interim(interim) => sink_handle.emit(EVENT_SUBTITLE_INTERIM, &interim),
             PipelineEvent::State(state) => {
                 let result = sink_handle.emit(EVENT_PIPELINE_STATE, &state);
@@ -119,7 +119,7 @@ pub fn run() {
             get_settings patch_settings reset_settings reset_settings_section secret_status clear_api_key shortcut_status export_diagnostics check_update install_update list_audio_devices list_audio_processes
             start_session stop_session pause_session resume_session pipeline_state list_sessions_page session_segments retranslate_segment retranslate_session delete_session clear_history search_history rename_session export_session
             export_sessions set_session_favorite delete_segment usage_stats backup_data restore_backup session_audio_path last_open_session end_open_session set_history_encryption hide_overlay
-            toggle_overlay toggle_overlay_show_original toggle_overlay_show_translation get_overlay_visible show_main_window open_overlay_settings set_overlay_click_through reset_overlay_position test_asr test_translation list_speech_models download_speech_model download_cuda_runtime delete_speech_model
+            toggle_overlay toggle_overlay_show_original toggle_overlay_show_translation get_overlay_visible show_main_window open_overlay_settings set_overlay_click_through reset_overlay_position test_asr test_translation list_speech_models download_speech_model delete_speech_model
             engine_readiness open_data_dir open_logs_dir data_stats app_info clear_translation_cache notify_user
             retranslate_segments cancel_retranslate update_segment snap_overlay export_session_audio import_media_file cancel_media_import delete_sessions delete_segments
             test_audio_capture export_live_subtitles retry_live_segments
@@ -176,7 +176,7 @@ mod tests {
         let sink = build_event_sink(app.handle().clone());
         let session = st.history.create_session("en", "zh-CN").unwrap();
         let segment = st.history.segment(st.history.add_segment(session, NewSegment { ts_ms: 1_000, original: "hello", translated: Some("你好"), translated_secondary: None, detected_lang: Some("en"), target_lang: Some("zh-CN"), duration_ms: 500, latency_ms: 10, edited: false, translation_skipped: false, asr_ms: 0, translate_ms: 0 }).unwrap()).unwrap();
-        sink(PipelineEvent::Subtitle(segment.clone()));
+        sink(PipelineEvent::Subtitle { segment: segment.clone(), interim_id: 1 });
         sink(PipelineEvent::Interim(crate::domain::subtitle::InterimSubtitle { session_id: 1, interim_id: 1, ts_ms: 1_000, original: "hel".into(), translated: None, detected_lang: Some("en".into()), target_lang: None, duration_ms: 300 }));
         sink(PipelineEvent::State(PipelineState { running: true, session_id: Some(1), phase: crate::domain::subtitle::PipelinePhase::Listening, ..PipelineState::idle() }));
         sink(PipelineEvent::Level(0.42));

@@ -1,4 +1,4 @@
-import { AudioLines, Cloud, HardDrive, Play, type LucideIcon } from "lucide-react";
+import { AudioLines, Cloud, Cpu, HardDrive, Play, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { testAsr } from "@/lib/api/session";
 import { useI18n } from "@/lib/i18n";
@@ -10,9 +10,9 @@ import { BusyButton } from "@/components/settings/fields";
 import { AsrProviderFields } from "@/components/settings/AsrProviderFields";
 import { SegmentedField } from "@/components/settings/SegmentedField";
 import { useProviderTest } from "../useSettings";
-const PROVIDER_ICONS: Record<AsrProviderKind, LucideIcon> = { whisper_local: HardDrive, openai: Cloud, sherpa: AudioLines };
+const PROVIDER_ICONS: Record<AsrProviderKind, LucideIcon> = { whisper_local: HardDrive, openai: Cloud, sherpa: AudioLines, tinyasr: Cpu };
 export interface AsrSectionProps { settings: Settings }
-/** 语音识别配置：本地 Whisper / OpenAI 兼容 / Sherpa 本地模型，修改自动保存。 */
+/** 语音识别配置：本地 Whisper / OpenAI 兼容 / Sherpa 本地 / TinyASR 本地模型，修改自动保存。 */
 export function AsrSection({ settings }: AsrSectionProps) {
   const { t } = useI18n(), value = settings.asr;
   const { apply, reset, test, testing, result, failure } = useProviderTest<AsrTestOutput>(settings, testAsr, (output) => toast.success(output.text.trim() ? t("识别成功：{text}", { text: output.text }) : t("识别完成，但未识别到文本")), "测试识别失败");

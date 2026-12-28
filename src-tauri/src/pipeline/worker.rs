@@ -1,5 +1,6 @@
 //! 语音段的识别、翻译与落库处理：识别与翻译拆成两阶段，由不同任务并发执行。
 use super::filter::filter_transcript;
+use super::segment_text::{split_text_pieces, TextPiece};
 use super::{asr_language, context_line, EventSink, PipelineEvent};
 use crate::audio::{pcm::{encode_wav_16k_mono, TARGET_SAMPLE_RATE}, segmenter::SegmenterConfig, RawAudioSink};
 use crate::domain::{error::{AppError, AppResult}, language::iso639_1, subtitle::{InterimSubtitle, NewSegment, PipelinePhase, PipelineState, SubtitleSegment}};
@@ -17,6 +18,8 @@ const CONTEXT_MAX_CHARS: usize = 160;
 /// 运行中可热更新的设置：分段阈值、翻译开关/目标语言、双向开关与翻译器。
 pub(crate) struct SharedConfig {
     pub segmenter: RwLock<SegmenterConfig>,
+    /// 非流式模型的标点自动分段开关（可运行中修改，下一段生效）。
+    pub auto_segment: AtomicBool,
     pub translation: RwLock<Arc<LiveTranslation>>,
 }
 pub(crate) struct LiveTranslation {
@@ -140,8 +143,9 @@ pub(crate) fn compose_asr_prompt(simplified: bool, previous: Option<&str>) -> Op
     (!prompt.trim().is_empty()).then_some(prompt)
 }
 /// 识别阶段：调用 ASR 转写一个语音段，过滤幻觉后发出 interim 事件并返回待翻译段。
-pub(crate) async fn recognize_segment(samples: Vec<f32>, ctx: &WorkerContext, interim_id: u64, state: &mut AsrSessionState) -> Option<RecognizedSegment> {
-    if ctx.is_cancelled() { return None; }
+/// 开启自动分段时，按标点把整段文本拆成多条字幕，并按字符数比例切分音频采样（适用于所有非流式模型：Whisper、OpenAI、Qwen3-ASR 等）。
+pub(crate) async fn recognize_segment(samples: Vec<f32>, ctx: &WorkerContext, interim_id: &mut u64, state: &mut AsrSessionState) -> Vec<RecognizedSegment> {
+    if ctx.is_cancelled() { return Vec::new(); }
     let duration_ms = (samples.len() * 1000 / TARGET_SAMPLE_RATE as usize) as u32;
     let ts_ms = Utc::now().timestamp_millis();
     let started = Instant::now();
@@ -158,23 +162,48 @@ pub(crate) async fn recognize_segment(samples: Vec<f32>, ctx: &WorkerContext, in
     let prompt = compose_asr_prompt(simplified, state.last_accepted.as_deref());
     let input = AsrInput { wav: encode_wav_16k_mono(&samples), language, prompt };
     let asr_started = Instant::now();
-    let asr_out = match ctx.cfg.asr.transcribe(input).await { Ok(out) => out, Err(err) => { ctx.emit_error("识别", err.to_string()); return None; } };
+    let asr_out = match ctx.cfg.asr.transcribe(input).await { Ok(out) => out, Err(err) => { ctx.emit_error("识别", err.to_string()); return Vec::new(); } };
     let asr_ms = (asr_started.elapsed().as_millis().min(u32::MAX as u128) as u32).max(1);
-    if ctx.is_cancelled() { return None; }
+    if ctx.is_cancelled() { return Vec::new(); }
     // 自动检测只在会话首段判定一次并锁定，避免短段逐段误判语言，也省掉每次额外的语言检测编码。
     if explicit_lang.is_none() && state.locked_language.is_none() && duration_ms >= 1000 {
         if let Some(detected) = asr_out.detected_language.as_ref().filter(|d| !d.is_empty()) { state.locked_language = Some(detected.clone()); }
     }
-    let text = filter_transcript(&asr_out.text, state.last_accepted.as_deref())?;
+    let Some(text) = filter_transcript(&asr_out.text, state.last_accepted.as_deref()) else { return Vec::new(); };
     let detected_lang = if ctx.cfg.source_lang == "auto" { asr_out.detected_language.clone() } else { Some(ctx.cfg.source_lang.clone()) };
     state.last_accepted = Some(text.clone());
+    *interim_id += 1;
+    let first_id = *interim_id;
     {
         let _gate = ctx.cfg.commit_gate.lock().unwrap();
-        if ctx.is_cancelled() { return None; }
-        (ctx.cfg.sink)(PipelineEvent::Interim(InterimSubtitle { session_id: ctx.session_id, interim_id, ts_ms, original: text.clone(), detected_lang: detected_lang.clone(), duration_ms, translated: None, target_lang: None }));
+        if ctx.is_cancelled() { return Vec::new(); }
+        (ctx.cfg.sink)(PipelineEvent::Interim(InterimSubtitle { session_id: ctx.session_id, interim_id: first_id, ts_ms, original: text.clone(), detected_lang: detected_lang.clone(), duration_ms, translated: None, target_lang: None }));
     }
-    if ctx.is_cancelled() { return None; }
-    Some(RecognizedSegment { interim_id, ts_ms, text, detected_lang, duration_ms, samples, started, asr_ms, endpoint_wait_ms: 0 })
+    if ctx.is_cancelled() { return Vec::new(); }
+    let pieces = if ctx.cfg.shared.auto_segment.load(Ordering::SeqCst) {
+        split_text_pieces(&text, samples.len())
+    } else {
+        vec![TextPiece { text: text.clone(), start_sample: 0, end_sample: samples.len() }]
+    };
+    if pieces.len() == 1 {
+        let piece = pieces.into_iter().next().unwrap_or(TextPiece { text: text.clone(), start_sample: 0, end_sample: samples.len() });
+        let piece_text = if piece.text.is_empty() { text } else { piece.text };
+        return vec![RecognizedSegment { interim_id: first_id, ts_ms, text: piece_text, detected_lang, duration_ms, samples, started, asr_ms, endpoint_wait_ms: 0 }];
+    }
+    let total_samples = samples.len().max(1);
+    let audio_start_ms = ts_ms - i64::from(duration_ms);
+    let mut out = Vec::with_capacity(pieces.len());
+    for (index, piece) in pieces.into_iter().enumerate() {
+        let id = if index == 0 { first_id } else { *interim_id += 1; *interim_id };
+        let start = piece.start_sample.min(samples.len());
+        let end = piece.end_sample.min(samples.len()).max(start);
+        let piece_samples = samples[start..end].to_vec();
+        let piece_duration_ms = (piece_samples.len() * 1000 / TARGET_SAMPLE_RATE as usize) as u32;
+        let piece_ts_ms = audio_start_ms + (start * 1000 / TARGET_SAMPLE_RATE as usize) as i64;
+        let piece_asr_ms = ((u64::from(asr_ms) * piece_samples.len() as u64 / total_samples as u64).max(1)).min(u64::from(u32::MAX)) as u32;
+        out.push(RecognizedSegment { interim_id: id, ts_ms: piece_ts_ms, text: piece.text, detected_lang: detected_lang.clone(), duration_ms: piece_duration_ms, samples: piece_samples, started, asr_ms: piece_asr_ms, endpoint_wait_ms: 0 });
+    }
+    out
 }
 /// 一次翻译计划：主目标 + 去重后的次目标。
 pub(crate) struct TranslationPlan { pub primary: String, pub secondary: Option<String> }
@@ -266,9 +295,12 @@ pub(crate) async fn translate_and_persist(segment: RecognizedSegment, ctx: &Work
         -(segment.interim_id as i64)
     };
     state.record(&segment.text, translated.as_deref().or(translated_secondary.as_deref()));
-    (ctx.cfg.sink)(PipelineEvent::Subtitle(SubtitleSegment {
-        id, session_id: ctx.session_id, ts_ms: segment.ts_ms, original: segment.text, translated, translated_secondary,
-        detected_lang: segment.detected_lang, target_lang, duration_ms: segment.duration_ms, latency_ms,
-        edited: false, translation_skipped, asr_ms: segment.asr_ms, translate_ms,
-    }));
+    (ctx.cfg.sink)(PipelineEvent::Subtitle {
+        segment: SubtitleSegment {
+            id, session_id: ctx.session_id, ts_ms: segment.ts_ms, original: segment.text, translated, translated_secondary,
+            detected_lang: segment.detected_lang, target_lang, duration_ms: segment.duration_ms, latency_ms,
+            edited: false, translation_skipped, asr_ms: segment.asr_ms, translate_ms,
+        },
+        interim_id: segment.interim_id,
+    });
 }

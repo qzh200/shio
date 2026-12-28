@@ -22,7 +22,8 @@ const BASE_SETTINGS = makeSettings();
 const SECRET_STATUS: SecretStatus = { asrOpenai: false, translationDeepl: false, translationLlm: false, translationCustom: false, keyringAvailable: true };
 const WHISPER_TURBO: SpeechModelStatus = { id: "large-v3-turbo", kind: "whisper", label: "Large v3 Turbo · 高精度 · 547 MB", dir: "/models", downloaded: true, sizeBytes: 547_000_000, active: false };
 const X_ASR: SpeechModelStatus = { id: "x-asr-zh-en", kind: "sherpa", label: "X-ASR-zh-en · 推荐（中英，带标点）· 168 MB", dir: "/models/sherpa/x-asr-zh-en", downloaded: true, sizeBytes: 168_000_000, active: false };
-const ALL_MODELS: SpeechModelStatus[] = [WHISPER_TURBO, X_ASR];
+const TINY_ASR: SpeechModelStatus = { id: "tinyasr-zh", kind: "tinyasr", label: "TinyASR 中文（简体/繁体）· 43 MB", dir: "/models/tinyasr/tinyasr-zh", downloaded: true, sizeBytes: 45_000_000, active: false };
+const ALL_MODELS: SpeechModelStatus[] = [WHISPER_TURBO, X_ASR, TINY_ASR];
 
 function asrSettings(asr: Partial<AsrSettings> = {}, extra: Partial<Settings> = {}): Settings {
   return makeSettings({ ...extra, asr: { ...BASE_SETTINGS.asr, ...asr } });
@@ -34,7 +35,6 @@ function setupHandlers(overrides: Record<string, unknown> = {}) {
   invokeMock.mockImplementation(handleInvoke({
     patch_settings: (args?: Record<string, unknown>) => applySettingsPatch(BASE_SETTINGS, args?.patch),
     list_speech_models: ALL_MODELS,
-    download_cuda_runtime: true,
     secret_status: SECRET_STATUS,
     test_asr: { text: "你好世界", detectedLanguage: "zh-CN" },
     clear_api_key: BASE_SETTINGS,
@@ -119,6 +119,7 @@ describe("AsrSection provider and model configuration", () => {
     expect(screen.queryByLabelText("模型目录")).not.toBeInTheDocument();
     await user.click(advanced);
 
+    expect(screen.queryByRole("switch", { name: "使用 GPU 加速" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("模型目录")).toHaveValue("~/.shio/models/sherpa/x-asr-zh-en");
     expect(screen.getByText("本地模型目录；当前模型不可用时下载会自动切换。")).toBeInTheDocument();
 
@@ -140,6 +141,34 @@ describe("AsrSection provider and model configuration", () => {
 
     await user.click(screen.getByRole("button", { name: `设为当前 ${X_ASR.label}` }));
     await waitFor(() => expect(patchCalls()).toContainEqual({ asr: { provider: "sherpa", sherpa: { modelDir: "/models/sherpa/x-asr-zh-en" } } }));
+  });
+
+  it("renders tinyasr fields, threads and model selection", async () => {
+    const user = userEvent.setup();
+    renderAsr(asrSettings({ provider: "tinyasr" }), { list_speech_models: ALL_MODELS });
+    expect(screen.getByRole("button", { name: "TinyASR 本地" })).toHaveAttribute("aria-pressed", "true");
+    const list = await screen.findByRole("list", { name: "模型列表" });
+    expect(within(list).getByRole("listitem", { name: TINY_ASR.label })).toBeInTheDocument();
+    expect(within(list).queryByRole("listitem", { name: X_ASR.label })).not.toBeInTheDocument();
+    const advanced = screen.getByRole("button", { name: "高级选项" });
+    await user.click(advanced);
+    expect(screen.getByText("TinyASR 每个语言包只识别一种语言；源语言为「自动」时按语音自动识别。")).toBeInTheDocument();
+    const threads = screen.getByRole("spinbutton", { name: "推理线程数" });
+    expect(threads).toHaveValue(4);
+    fireEvent.focus(threads);
+    fireEvent.change(threads, { target: { value: "6" } });
+    fireEvent.blur(threads);
+    await waitFor(() => expect(patchCalls()).toContainEqual({ asr: { tinyasr: { numThreads: 6 } } }));
+    const dirInput = screen.getByLabelText("模型目录");
+    expect(dirInput).toHaveValue("~/.shio/models/tinyasr/tinyasr-zh");
+    fireEvent.focus(dirInput);
+    fireEvent.change(dirInput, { target: { value: "/custom/tinyasr-zh" } });
+    fireEvent.keyDown(dirInput, { key: "Enter" });
+    await waitFor(() => expect(patchCalls()).toContainEqual({ asr: { tinyasr: { modelDir: "/custom/tinyasr-zh" } } }));
+    await user.click(screen.getByRole("button", { name: "国内镜像 hf-mirror" }));
+    await waitFor(() => expect(patchCalls()).toContainEqual({ asr: { tinyasr: { downloadSource: "mirror" } } }));
+    await user.click(screen.getByRole("button", { name: `设为当前 ${TINY_ASR.label}` }));
+    await waitFor(() => expect(patchCalls()).toContainEqual({ asr: { provider: "tinyasr", tinyasr: { modelDir: "/models/tinyasr/tinyasr-zh" } } }));
   });
 
   it("renders openai fields and commits base URL, API key and model", async () => {
@@ -311,26 +340,27 @@ describe("AsrProviderFields", () => {
     await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ sherpa: { modelDir: "/custom/x-asr-zh-en" } }));
   });
 
-  it("downloads the CUDA runtime when enabling GPU acceleration and reverts on failure", async () => {
+  it("renders tinyasr fields through AsrProviderFields with disabled state", async () => {
     const user = userEvent.setup();
+    setupHandlers();
     const onPatch = vi.fn();
-    setupHandlers({ download_cuda_runtime: true });
-    const view = renderWithProviders(<AsrProviderFields idPrefix="guide" value={SHERPA_SETTINGS.asr} onPatch={onPatch} />);
+    const TINY_SETTINGS = asrSettings({ provider: "tinyasr" });
+    const disabled = renderWithProviders(<AsrProviderFields idPrefix="guide" value={TINY_SETTINGS.asr} onPatch={onPatch} disabled />);
+    expect(await screen.findByRole("button", { name: `设为当前 ${TINY_ASR.label}` })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "高级选项" }));
-    expect(screen.getByText("Sherpa 本地模型均支持 GPU 推理；部分显卡上可能比 CPU 更慢。")).toBeInTheDocument();
-    await user.click(screen.getByRole("switch", { name: "使用 GPU 加速" }));
-    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ sherpa: { useGpu: true } }));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("download_cuda_runtime"));
-    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("GPU 运行库下载完成"));
-    view.unmount();
+    expect(screen.getByRole("spinbutton", { name: "推理线程数" })).toBeDisabled();
+    expect(screen.getByLabelText("模型目录")).toBeDisabled();
+    disabled.unmount();
 
-    onPatch.mockClear(); invokeMock.mockReset();
-    setupHandlers({ download_cuda_runtime: () => { throw new Error("network down"); } });
-    renderWithProviders(<AsrProviderFields idPrefix="guide" value={SHERPA_SETTINGS.asr} onPatch={onPatch} />);
+    renderWithProviders(<AsrProviderFields idPrefix="guide" value={TINY_SETTINGS.asr} onPatch={onPatch} />);
     await user.click(screen.getByRole("button", { name: "高级选项" }));
-    await user.click(screen.getByRole("switch", { name: "使用 GPU 加速" }));
-    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith("GPU 运行库下载失败：network down"));
-    await waitFor(() => expect(onPatch).toHaveBeenLastCalledWith({ sherpa: { useGpu: false } }));
+    const threads = screen.getByRole("spinbutton", { name: "推理线程数" });
+    fireEvent.focus(threads);
+    fireEvent.change(threads, { target: { value: "2" } });
+    fireEvent.blur(threads);
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ tinyasr: { numThreads: 2 } }));
+    await user.click(screen.getByRole("button", { name: "国内镜像 hf-mirror" }));
+    expect(onPatch).toHaveBeenCalledWith({ tinyasr: { downloadSource: "mirror" } });
   });
 
   it("renders openai fields through AsrProviderFields with an id prefix", async () => {
