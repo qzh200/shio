@@ -43,7 +43,8 @@ impl Settings {
             t.llm.temperature => 0.0..=2.0, "LLM 温度", ""; t.llm.max_tokens => 0..=32768, "LLM 最大输出长度", ""; t.llm.context_size => 0..=20, "LLM 上下文条数", "";
             t.retry_base_delay_ms => 100..=5000, "重试基础间隔", "毫秒";
         }
-        if t.provider == TranslationProviderKind::Custom { ensure_base_url(&t.custom.url, "自定义翻译")?; }
+        // 允许先切到自定义服务再填写地址：空地址由就绪检查与测试翻译提示，非空时仍校验格式。
+        if t.provider == TranslationProviderKind::Custom && !t.custom.url.trim().is_empty() { ensure_base_url(&t.custom.url, "自定义翻译")?; }
         if !is_valid_target_language(&t.secondary_target_language) { return Err(AppError::Validation(format!("不支持的次要目标语言：{}", t.secondary_target_language))); }
         if t.bidirectional && t.secondary_target_language == t.target_language { return Err(AppError::Validation("双向翻译的两个目标语言不能相同".into())); }
         self.proxy.validate()?;
@@ -314,6 +315,14 @@ mod tests {
             good.asr.openai.base_url = url.into(); good.translation.llm.base_url = url.into();
             assert!(good.validate().is_ok(), "应接受 {url}");
         }
+        let mut custom = Settings::default();
+        custom.translation.provider = TranslationProviderKind::Custom;
+        for empty in ["", "   "] { custom.translation.custom.url = empty.into(); assert!(custom.validate().is_ok(), "自定义服务地址留空时允许保存：{empty:?}"); }
+        for (bad, needle) in [("api.example.com/translate", "http:// 或 https://"), ("ftp://example.com/translate", "仅支持 http 或 https"), ("https://", "缺少有效主机名")] {
+            custom.translation.custom.url = bad.into(); assert_invalid(&custom, needle);
+        }
+        custom.translation.custom.url = "https://example.com/translate".into();
+        assert!(custom.validate().is_ok());
         let proxy = |url: &str| ProxySettings { mode: ProxyMode::Custom, url: url.into() };
         for (bad, needle) in [("127.0.0.1:7890", "需要包含协议"), ("ftp://127.0.0.1:7890", "仅支持 http、https、socks4、socks5"), ("http://:7890", "缺少主机名"), ("http://user@:7890", "缺少主机名"), ("http://127.0.0.1:0", "端口无效"), ("http://127.0.0.1:70000", "端口无效"), ("http://127.0.0.1:abc", "端口无效"), ("http://[::1", "IPv6"), ("http://[::1]x", "格式无效")] {
             match proxy(bad).validate() { Err(AppError::Validation(message)) => assert!(message.contains(needle), "{bad} → {message}"), other => panic!("应拒绝代理地址 {bad}：{other:?}") }

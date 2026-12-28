@@ -342,6 +342,16 @@ mod tests {
         assert_eq!((state.settings.read().unwrap().asr.openai.api_key.as_str(), store.get(ACCOUNT_ASR_OPENAI).unwrap().as_deref()), ("sk-2", Some("sk-2")));
     }
     #[test]
+    fn switching_to_custom_translation_provider_before_url_is_saved() {
+        let (_dir, _store, state) = state_with_secrets(&[]);
+        let (_, saved) = patch_settings_in_state(&state, &serde_json::json!({"translation": {"provider": "custom"}}), |_| {}).unwrap();
+        assert_eq!((saved.translation.provider, saved.translation.custom.url.as_str()), (TranslationProviderKind::Custom, ""));
+        let (_, saved) = patch_settings_in_state(&state, &serde_json::json!({"translation": {"custom": {"url": "https://example.com/translate"}}}), |_| {}).unwrap();
+        assert_eq!(saved.translation.custom.url, "https://example.com/translate");
+        assert!(matches!(patch_settings_in_state(&state, &serde_json::json!({"translation": {"custom": {"url": "not-a-url"}}}), |_| {}), Err(AppError::Validation(_))));
+        assert_eq!(state.settings.read().unwrap().translation.custom.url, "https://example.com/translate");
+    }
+    #[test]
     fn clear_keys() {
         let (_dir, store, state) = state_with_secrets(&[(ACCOUNT_ASR_OPENAI, "sk-stored"), (ACCOUNT_TRANSLATION_DEEPL, "dl-stored"), (secrets::ACCOUNT_TRANSLATION_LLM, "ll-stored"), (secrets::ACCOUNT_TRANSLATION_CUSTOM, "cu-stored")]);
         let redacted = clear_api_key_in_state(&state, ApiKeyField::AsrOpenai).unwrap();
