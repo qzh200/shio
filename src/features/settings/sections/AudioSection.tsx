@@ -5,7 +5,7 @@ import { testAudioCapture } from "@/lib/api/session";
 import { AUDIO_SOURCE_OPTIONS } from "@/lib/icons";
 import { useI18n } from "@/lib/i18n";
 import { languageLabel } from "@/lib/languages";
-import type { AsrProviderKind, AudioCaptureTestResult, AudioSettings, AudioSourceKind } from "@/types";
+import type { AudioCaptureTestResult, AudioSettings, AudioSourceKind } from "@/types";
 import { Badge } from "@/components/ui/badge";
 import { AdvancedSection, BusyButton, NumberSliderField, SwitchRow } from "@/components/settings/fields";
 import { SegmentedField } from "@/components/settings/SegmentedField";
@@ -15,9 +15,9 @@ const VAD_FIELDS: ReadonlyArray<{ key: "silenceMs" | "minSpeechMs" | "maxSegment
   { key: "silenceMs", label: "静音结束时长", min: 150, max: 3000, step: 50, unit: "ms", hint: "静音持续超过该时长后，判定一段语音结束。" }, { key: "minSpeechMs", label: "最短语音时长", min: 100, max: 3000, step: 50, unit: "ms", hint: "短于该时长的语音片段会被忽略，用于过滤噪声。" },
   { key: "maxSegmentMs", label: "最长分段时长", min: 1000, max: 15000, step: 100, unit: "ms", hint: "连续语音达到该时长会强制切分，避免字幕延迟过大。" }, { key: "threshold", label: "语音检测阈值", min: 0.001, max: 0.2, step: 0.001, decimals: 3, hint: "音量低于该阈值视为静音；环境噪声较大时可适当调高。" },
 ];
-export interface AudioSectionProps { value: AudioSettings; running?: boolean; provider?: AsrProviderKind; keepAudio?: boolean }
+export interface AudioSectionProps { value: AudioSettings; running?: boolean; keepAudio?: boolean }
 /** 音频输入与语音分段配置：系统声音 / 麦克风 / 混音 / 指定应用，修改自动保存。 */
-export function AudioSection({ value, running = false, provider, keepAudio = false }: AudioSectionProps) {
+export function AudioSection({ value, running = false, keepAudio = false }: AudioSectionProps) {
   const { t } = useI18n(), patch = usePatchSettings(), [testing, setTesting] = useState(false), [testResult, setTestResult] = useState<AudioCaptureTestResult | null>(null), [testFailure, setTestFailure] = useState<string | null>(null);
   const isWindows = typeof navigator === "undefined" || /Windows/i.test(navigator.userAgent);
   const rawRecordingDisabled = !isWindows || value.source === "mix" || !keepAudio;
@@ -48,17 +48,13 @@ export function AudioSection({ value, running = false, provider, keepAudio = fal
         <SwitchRow id="settings-audio-auto-start" label={t("检测到语音自动开始")} description={t("待机时监听所选音频来源，检测到持续语音后自动开始翻译会话。")} checked={value.autoStartOnVoice} onCheckedChange={(autoStartOnVoice) => void patch({ audio: { autoStartOnVoice } })} />
         <SwitchRow id="settings-audio-auto-reconnect" label={t("自动重连")} description={t("音频采集中断时自动重试连接，最多尝试约 10 次。")} checked={value.autoReconnect} onCheckedChange={(autoReconnect) => void patch({ audio: { autoReconnect } })} />
         {value.source === "mix" ? <NumberSliderField label={t("麦克风增益")} value={value.micGain} min={0} max={2} step={0.05} decimals={2} hint={t("0 表示静音麦克风，1 为原始音量，最大可放大到 2 倍。")} onCommit={(micGain) => void patch({ audio: { micGain } })} /> : null}
-        {provider === "sherpa" ? <SwitchRow id="settings-audio-auto-segment" label={t("自动分段")} description={t("X-ASR-zh-en 识别出逗号、句号时立即切分字幕段，无需等待静音或最长分段时长。")} checked={value.autoSegment} onCheckedChange={(autoSegment) => void patch({ audio: { autoSegment } })} /> : null}
+        <SwitchRow id="settings-audio-auto-segment" label={t("自动分段")} description={t("识别出逗号、句号时按标点切分字幕段，无需等待静音或最长分段时长；非流式模型在整段识别后拆分。")} checked={value.autoSegment} onCheckedChange={(autoSegment) => void patch({ audio: { autoSegment } })} />
         {VAD_FIELDS.map((field) => {
-          if (provider === "sherpa" && field.key === "minSpeechMs") return null;
-          if (provider === "sherpa" && field.key === "threshold" && !value.autoStartOnVoice) return null;
-          const hint = field.key === "silenceMs" ? t("数值越小，停顿后越快出字幕，但说到一半也更容易被拆成两段。")
-            : field.key === "threshold" && provider === "sherpa" ? t("待机时音量持续高于该阈值才会自动开始会话。")
-            : t(field.hint);
+          const hint = field.key === "silenceMs" ? t("数值越小，停顿后越快出字幕，但说到一半也更容易被拆成两段。") : t(field.hint);
           return <NumberSliderField key={field.key} label={t(field.label)} value={Math.min(value[field.key], field.max)} min={field.min} max={field.max} step={field.step} unit={field.unit} decimals={field.decimals} hint={hint} onCommit={(next) => void patch({ audio: { [field.key]: next } as Partial<AudioSettings> })} />;
         })}
       </AdvancedSection>
       {typeof navigator !== "undefined" && !/Windows/i.test(navigator.userAgent) ? <p className="text-[11.5px] leading-relaxed text-ink-faint">{t("当前版本音频采集仅完整支持 Windows；Linux 为尽力实现，macOS 暂不支持。")}</p> : null}
-      <p className="border-t border-line pt-5 text-[11.5px] leading-relaxed text-ink-faint">{t(provider === "sherpa" ? "X-ASR 的分段参数、音源、降噪、录音与自动重连设置在下次会话生效。" : "分段参数即时生效；音源、降噪、录音与自动重连设置在下次会话生效。")}</p>
+      <p className="border-t border-line pt-5 text-[11.5px] leading-relaxed text-ink-faint">{t("分段参数对非流式模型即时生效、对流式模型在下次会话生效；音源、降噪、录音与自动重连设置在下次会话生效。")}</p>
     </div>;
 }

@@ -24,7 +24,7 @@ export const SESSION_EXPERIENCE_MESSAGES = {
   "导出本场 SRT": "Export session as SRT",
   "导出本场 TXT": "Export session as TXT",
   "数值越小，停顿后越快出字幕，但说到一半也更容易被拆成两段。": "A shorter pause makes subtitles appear sooner, but may split sentences mid-thought.",
-  "X-ASR 的分段参数、音源、降噪、录音与自动重连设置在下次会话生效。": "X-ASR segmentation, audio source, noise suppression, recording and auto-reconnect changes apply to the next session.",
+  "分段参数对非流式模型即时生效、对流式模型在下次会话生效；音源、降噪、录音与自动重连设置在下次会话生效。": "Segmentation changes apply immediately for non-streaming models and to the next session for streaming models; audio source, noise suppression, recording and auto-reconnect changes apply to the next session.",
   "分段参数即时生效；音源、降噪、录音与自动重连设置在下次会话生效。": "Segmentation changes apply immediately. Source, noise suppression, recording and auto-reconnect apply to the next session.",
   "更改已保存，将在下次会话生效。": "Changes are saved and will apply to the next session.",
   "结束当前会话并开始新会话？": "End this session and start a new one?",

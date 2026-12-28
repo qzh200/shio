@@ -231,6 +231,26 @@ impl Models {
         self.asr.langs.iter().map(|l| l.code.as_str()).collect()
     }
 
+    /// Full-context recognition of one finished audio segment (16 kHz mono, no internal VAD or sentence splitting):
+    /// words with punctuation and times (s from the start of `audio`). The audio is padded with 0.8 s of silence so the
+    /// model writes its last word. Shio uses this for pseudo-streaming re-decodes and segment finalization.
+    pub fn decode(&self, audio: &[f32], lang: &str, beam: usize) -> Result<Vec<Word>, String> {
+        let lang = self.one_lang(lang)?;
+        if audio.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self.with_threads(|| {
+            let mut x = audio.to_vec();
+            x.resize(x.len() + 12_800, 0.0);
+            let tk = self.asr.full(&x, lang, beam.max(1), true, None);
+            let info = &self.asr.langs[lang];
+            let ws = crate::text::words(&self.asr.pieces, &tk, 0.0);
+            let ws = crate::text::units(ws, info.units);
+            let sp = crate::text::spans(&ws, 0.0, |_| None);
+            ws.into_iter().zip(sp).map(|(w, (start, end))| Word { text: crate::text::show_quotes(w.w, info), start, end, join: w.join }).collect()
+        }))
+    }
+
     /// See [`one_lang`].
     fn one_lang(&self, lang: &str) -> Result<usize, String> {
         one_lang(&self.langs(), lang)

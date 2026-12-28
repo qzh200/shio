@@ -3,14 +3,14 @@
 use crate::audio::pcm;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::TinyAsrConfig;
-use crate::providers::{provider_error, AsrInput, AsrOutput, AsrProvider, FinishedSegment, StreamConfig, StreamingRecognizer, StreamingStream};
+use crate::providers::pseudo_streaming::{is_split_punctuation, DecodedSegment, PseudoDecoder, PseudoStream, TimedPiece};
+use crate::providers::{provider_error, AsrInput, AsrOutput, AsrProvider, StreamConfig, StreamingRecognizer, StreamingStream};
 use async_trait::async_trait;
-use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tinyasr::{lid, Event, Files, Models, Options, Session, Transcription, Word};
+use tinyasr::{lid, Files, Models, Transcription, Word};
 
 const PROVIDER_NAME: &str = "tinyasr";
 const SAMPLE_RATE: usize = 16_000;
@@ -18,12 +18,12 @@ const MODEL_SUFFIX: &str = ".tzf.gz";
 const VAD_FILE: &str = "silero_vad.onnx.gz";
 const PARA_FILE: &str = "tinypar.tpar.gz";
 const LID_FILE: &str = "tinylid.bin.gz";
-/// 自动识别语种：检测窗口最短 1.5 秒（且需检测到语音能量），之后每增加 1 秒重试，窗口满 8 秒仍失败时回退到模型首个语言。
+/// 自动识别语种：partial 检测窗口最短 1.5 秒，之后每增加 1 秒重试，窗口满 8 秒仍失败时回退到模型首个语言；
+/// 收束段的最终解码（`final_pass`）在音频较短时也尝试检测（最短 0.5 秒），仍失败则回退首个语言，避免丢弃整段文本。
 const LANG_DETECT_MIN_SAMPLES: usize = SAMPLE_RATE * 3 / 2;
+const LANG_DETECT_SHORT_SAMPLES: usize = SAMPLE_RATE / 2;
 const LANG_DETECT_STEP_SAMPLES: usize = SAMPLE_RATE;
 const LANG_DETECT_MAX_SAMPLES: usize = SAMPLE_RATE * 8;
-/// 判定“检测窗口内有语音”的峰值幅度阈值。
-const SPEECH_PEAK: f32 = 0.01;
 
 fn provider_err(message: impl Into<String>) -> AppError { provider_error(PROVIDER_NAME, message) }
 /// 模型目录里的 TinyASR 识别模型文件（`*.tzf.gz`，取按文件名排序的第一个）。
@@ -149,141 +149,67 @@ impl AsrProvider for TinyAsrProvider {
     fn streaming(&self) -> Option<Arc<dyn StreamingRecognizer>> { Some(Arc::new(TinyAsrStreamingRecognizer { shared: Arc::clone(&self.shared) })) }
 }
 
+struct TinyAsrDecoderState { language: Option<String>, detect_tried_at: usize }
+/// TinyASR 伪流式解码器：解析语言（显式 / 单一 / tinylid 自动）后对整段音频做完整上下文识别；
+/// 分段、停顿收束、标点自动分段与最长时长兜底由 [`PseudoStream`] 统一实现。
+struct TinyAsrPseudoDecoder { shared: Arc<TinyAsrShared>, hint: Option<String>, state: Mutex<TinyAsrDecoderState> }
+impl TinyAsrPseudoDecoder {
+    fn new(shared: Arc<TinyAsrShared>, hint: Option<String>) -> Self {
+        Self { shared, hint, state: Mutex::new(TinyAsrDecoderState { language: None, detect_tried_at: 0 }) }
+    }
+    /// 解析会话语言：显式语言 → 单一语言模型 → tinylid 自动识别（partial 等 1.5 秒窗口，窗口满 8 秒仍失败时回退首个语言；
+    /// `final_pass` 时短音频也尝试检测，仍失败则直接回退首个语言）。
+    fn ensure_language(&self, samples: &[f32], final_pass: bool) -> Option<String> {
+        let mut state = self.state.lock().unwrap();
+        if let Some(lang) = state.language.clone() { return Some(lang); }
+        if let Some(lang) = self.hint.clone() { state.language = Some(lang.clone()); return Some(lang); }
+        let langs = &self.shared.langs;
+        if langs.len() == 1 { let lang = langs[0].clone(); state.language = Some(lang.clone()); return Some(lang); }
+        let Some(lid) = self.shared.lid() else { let lang = langs[0].clone(); state.language = Some(lang.clone()); return Some(lang); };
+        let min_samples = if final_pass { LANG_DETECT_SHORT_SAMPLES } else { LANG_DETECT_MIN_SAMPLES };
+        if samples.len() < min_samples { return if final_pass { let lang = langs[0].clone(); state.language = Some(lang.clone()); Some(lang) } else { None }; }
+        if !final_pass && state.detect_tried_at != 0 && samples.len() < state.detect_tried_at.saturating_add(LANG_DETECT_STEP_SAMPLES) { return None; }
+        state.detect_tried_at = samples.len();
+        let candidates: Vec<&str> = langs.iter().map(String::as_str).collect();
+        if let Some((lang, _)) = lid.detect(samples, &candidates) { state.language = Some(lang.clone()); return Some(lang); }
+        if final_pass || samples.len() >= LANG_DETECT_MAX_SAMPLES { let lang = langs[0].clone(); state.language = Some(lang.clone()); return Some(lang); }
+        None
+    }
+}
+impl PseudoDecoder for TinyAsrPseudoDecoder {
+    fn decode(&self, samples: &[f32], final_pass: bool) -> DecodedSegment {
+        let started = Instant::now();
+        let Some(lang) = self.ensure_language(samples, final_pass) else { return DecodedSegment::empty(u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX)); };
+        // partial 用贪心解码提速（最终收束段用 beam=4 保证准确率）；标点切分只看前缀文本，两者一致。
+        let beam = if final_pass { tinyasr::DEFAULT_BEAM } else { 1 };
+        let words = match self.shared.models.decode(samples, &lang, beam) {
+            Ok(words) => words,
+            Err(err) => { log::warn!("TinyASR 解码失败：{err}"); Vec::new() }
+        };
+        let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let text = join_words(words.iter());
+        let mut pieces = Vec::with_capacity(words.len());
+        let mut prefixes = Vec::with_capacity(words.len());
+        for (index, word) in words.iter().enumerate() {
+            let candidate = index + 1 < words.len() && word.text.trim().chars().last().is_some_and(is_split_punctuation);
+            pieces.push(TimedPiece { text: word.text.clone(), start: word.start, end: Some(word.end) });
+            prefixes.push(candidate.then(|| join_words(words[..=index].iter())));
+        }
+        DecodedSegment { text, pieces, prefixes, elapsed_ms }
+    }
+    fn detected_language(&self, _partial_text: &str) -> Option<String> {
+        self.state.lock().unwrap().language.as_deref().map(lang_to_canonical)
+    }
+    fn prepare_segment(&self, samples: &[f32]) { let _ = self.ensure_language(samples, true); }
+}
 struct TinyAsrStreamingRecognizer { shared: Arc<TinyAsrShared> }
 impl StreamingRecognizer for TinyAsrStreamingRecognizer {
     fn create_stream(&self) -> AppResult<Box<dyn StreamingStream + Send>> { self.create_stream_with_config(&StreamConfig::default()) }
     fn create_stream_with_config(&self, config: &StreamConfig) -> AppResult<Box<dyn StreamingStream + Send>> {
         let hint = config.language.as_deref().and_then(|source| resolve_model_lang(&self.shared.langs, source));
-        Ok(Box::new(TinyAsrStream::new(Arc::clone(&self.shared), hint)))
+        let decoder = Arc::new(TinyAsrPseudoDecoder::new(Arc::clone(&self.shared), hint));
+        Ok(Box::new(PseudoStream::new(decoder, config)))
     }
-}
-
-/// TinyASR 实时识别流：内部使用 TinyASR `Session`（自带 Silero VAD、端点检测与句末冻结），
-/// 把 `Commit` 词序列转成已收束字幕段、把 `Partial` 词序列作为当前 interim 文本。
-struct TinyAsrStream {
-    // 字段顺序保证 session 先于 shared（Models 强引用）释放：session 借用 Models。
-    session: Option<Session<'static>>,
-    shared: Arc<TinyAsrShared>,
-    hint: Option<String>,
-    language: Option<String>,
-    lid: Option<Arc<lid::Model>>,
-    speech_offset: Option<usize>,
-    detect_tried_at: usize,
-    /// 尚未归属到已收束段的音频（按会话时间轴连续）；`audio_t0` 是 `audio_buf[0]` 的秒数。
-    audio_buf: Vec<f32>,
-    audio_t0: f64,
-    queue: VecDeque<FinishedSegment>,
-    partial_text: String,
-    decode_ms: u32,
-}
-// SAFETY: `Session` 内嵌 `Options`，其 `clock: Option<Box<dyn Fn() -> f64>>` 不是 Send；本流始终使用 `Options::default()`
-// （clock 为 None，永不安装闭包），其余字段（Models 引用、Vec、VadState 等）均为 Send。`StreamingStream` 只要求 Send，
-// 同一时刻仅由一个线程访问该流，因此跨线程移动是安全的。
-unsafe impl Send for TinyAsrStream {}
-impl TinyAsrStream {
-    fn new(shared: Arc<TinyAsrShared>, hint: Option<String>) -> Self {
-        Self { session: None, shared, hint, language: None, lid: None, speech_offset: None, detect_tried_at: 0, audio_buf: Vec::new(), audio_t0: 0.0, queue: VecDeque::new(), partial_text: String::new(), decode_ms: 0 }
-    }
-    fn start_session(&mut self, lang: &str) -> AppResult<()> {
-        let options = Options { beam: tinyasr::DEFAULT_BEAM, ..Default::default() };
-        let session = Session::new(&self.shared.models, lang, options).map_err(|err| provider_err(format!("TinyASR 会话初始化失败（{lang}）：{err}")))?;
-        // SAFETY: `Session` 只借用 `Arc<Models>` 内部的 `Models`（堆上地址稳定）。`self.shared` 持有该 Arc，
-        // 且字段声明顺序为 session 在前、shared 在后，因此 session 一定先于 Models 被释放，借用不会悬垂。
-        let session: Session<'static> = unsafe { std::mem::transmute(session) };
-        self.session = Some(session);
-        self.language = Some(lang.to_string());
-        if !self.audio_buf.is_empty() {
-            let buffered = std::mem::take(&mut self.audio_buf);
-            let events = self.session.as_mut().map(|session| session.push(&buffered)).unwrap_or_default();
-            self.audio_buf = buffered;
-            self.handle_events(events);
-        }
-        Ok(())
-    }
-    /// 首次收到音频时决定语言并创建会话：显式语言 → 单一语言模型 → tinylid 自动识别（等检测窗口）。
-    fn try_start(&mut self) -> AppResult<()> {
-        if self.session.is_some() { return Ok(()); }
-        let langs = &self.shared.langs;
-        if let Some(lang) = self.hint.clone() { return self.start_session(&lang); }
-        if langs.len() == 1 { let lang = langs[0].clone(); return self.start_session(&lang); }
-        if self.lid.is_none() { self.lid = self.shared.lid(); }
-        let Some(lid) = self.lid.clone() else { let lang = langs[0].clone(); return self.start_session(&lang); };
-        let Some(offset) = self.speech_offset else {
-            // 等第一次出现语音能量再开始检测，避免在静音上误判语种。
-            let search_from = self.audio_buf.len().saturating_sub(SAMPLE_RATE);
-            if let Some(pos) = self.audio_buf[search_from..].iter().position(|sample| sample.abs() >= SPEECH_PEAK) { self.speech_offset = Some(search_from + pos); }
-            return Ok(());
-        };
-        let window_len = self.audio_buf.len() - offset;
-        if window_len < LANG_DETECT_MIN_SAMPLES { return Ok(()); }
-        if self.detect_tried_at != 0 && window_len < self.detect_tried_at.saturating_add(LANG_DETECT_STEP_SAMPLES) { return Ok(()); }
-        self.detect_tried_at = window_len;
-        let candidates: Vec<&str> = langs.iter().map(String::as_str).collect();
-        if let Some((lang, _)) = lid.detect(&self.audio_buf[offset..], &candidates) { return self.start_session(&lang); }
-        if window_len >= LANG_DETECT_MAX_SAMPLES { let lang = langs[0].clone(); return self.start_session(&lang); }
-        Ok(())
-    }
-    fn handle_events(&mut self, events: Vec<Event>) {
-        for event in events {
-            match event {
-                Event::Partial { open, tail } => { self.partial_text = join_words(open.iter().chain(tail.iter())); }
-                Event::Commit(words) => {
-                    let text = join_words(words.iter());
-                    let (lo, hi) = segment_bounds(&words, self.audio_t0, self.audio_buf.len());
-                    let segment: Vec<f32> = self.audio_buf[lo..hi].to_vec();
-                    self.audio_buf.drain(..hi);
-                    self.audio_t0 += hi as f64 / SAMPLE_RATE as f64;
-                    if !text.is_empty() { self.queue.push_back(FinishedSegment { text, samples: segment }); }
-                    self.partial_text.clear();
-                }
-                Event::Replace(_) | Event::Eou { .. } => {}
-            }
-        }
-    }
-}
-/// 已收束词序列对应的音频区间（相对 `audio_buf`）：首个词开始到末词结束；无有效时间戳时取整个缓冲。
-fn segment_bounds(words: &[Word], t0: f64, buf_len: usize) -> (usize, usize) {
-    let (Some(first), Some(last)) = (words.first(), words.last()) else { return (0, buf_len); };
-    let to_index = |time: f32| -> usize { (((time as f64 - t0) * SAMPLE_RATE as f64).round() as isize).clamp(0, buf_len as isize) as usize };
-    let lo = to_index(first.start);
-    let hi = to_index(last.end);
-    if hi == 0 { return (0, buf_len); }
-    (lo.min(hi), hi)
-}
-impl StreamingStream for TinyAsrStream {
-    fn accept_samples(&mut self, samples: &[f32]) -> AppResult<()> {
-        if samples.is_empty() { return Ok(()); }
-        let started = Instant::now();
-        let had_session = self.session.is_some();
-        self.audio_buf.extend_from_slice(samples);
-        if had_session {
-            let events = self.session.as_mut().map(|session| session.push(samples)).unwrap_or_default();
-            self.handle_events(events);
-        } else {
-            // 未创建会话时音频已全部进入 audio_buf；start_session 会把缓冲一次性喂给会话。
-            self.try_start()?;
-        }
-        self.decode_ms = self.decode_ms.saturating_add(started.elapsed().as_millis().min(u32::MAX as u128) as u32);
-        Ok(())
-    }
-    fn partial(&mut self) -> AppResult<String> { Ok(self.partial_text.clone()) }
-    fn is_endpoint(&self) -> bool { !self.queue.is_empty() }
-    fn finish_segment(&mut self) -> AppResult<FinishedSegment> { Ok(self.queue.pop_front().unwrap_or_default()) }
-    fn reset(&mut self) -> AppResult<()> {
-        self.session = None;
-        self.language = None;
-        self.speech_offset = None;
-        self.detect_tried_at = 0;
-        self.audio_buf.clear();
-        self.audio_t0 = 0.0;
-        self.queue.clear();
-        self.partial_text.clear();
-        self.decode_ms = 0;
-        Ok(())
-    }
-    fn take_decode_ms(&mut self) -> u32 { std::mem::take(&mut self.decode_ms) }
-    fn detected_language(&self) -> Option<String> { self.language.as_deref().map(lang_to_canonical) }
-    fn segment_duration_ms(&self) -> u32 { (self.audio_buf.len() * 1000 / SAMPLE_RATE) as u32 }
 }
 
 #[cfg(test)]
@@ -338,13 +264,4 @@ mod tests {
         assert_eq!(join_words(para.iter()), "First sentence.\n\nSecond");
     }
 
-    #[test]
-    fn segment_bounds_cover_words_in_buffer() {
-        let word = |start: f32, end: f32| Word { text: "w".into(), start, end, join: false };
-        let words = [word(0.5, 0.8), word(0.9, 1.25)];
-        assert_eq!(segment_bounds(&words, 0.0, 32_000), (8_000, 20_000));
-        assert_eq!(segment_bounds(&words, 0.25, 32_000), (4_000, 16_000));
-        assert_eq!(segment_bounds(&[], 0.0, 1234), (0, 1234));
-        assert_eq!(segment_bounds(&[word(0.0, 0.0)], 0.0, 1234), (0, 1234));
-    }
 }

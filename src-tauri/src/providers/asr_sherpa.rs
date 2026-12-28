@@ -1,14 +1,13 @@
 //! sherpa-onnx 本地语音识别：X-ASR-zh-en 离线 Zipformer transducer（伪流式增量解码）与 Qwen3-ASR 0.6B/1.7B 高精度离线模型（16 kHz 单声道）。
 use crate::audio::pcm;
-use crate::audio::segmenter::{Segmenter, SegmenterConfig};
 use crate::domain::error::AppResult;
 use crate::domain::settings::SherpaConfig;
-use crate::providers::{provider_error, AsrInput, AsrOutput, AsrProvider, FinishedSegment, StreamConfig, StreamingRecognizer, StreamingStream};
+use crate::providers::pseudo_streaming::{can_decode, is_split_punctuation, DecodedSegment, PseudoDecoder, PseudoStream, TimedPiece};
+use crate::providers::{provider_error, AsrInput, AsrOutput, AsrProvider, StreamConfig, StreamingRecognizer, StreamingStream};
 use async_trait::async_trait;
 use sherpa_onnx::{OfflineQwen3ASRModelConfig, OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig};
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 const PROVIDER_NAME: &str = "sherpa";
 const SAMPLE_RATE: i32 = 16_000;
@@ -28,21 +27,6 @@ pub(crate) fn tidy_text(text: &str) -> String {
 }
 /// 离线模型单次解码的音频上限：超长输入按 15 秒切片顺序解码；实测 Qwen3-ASR 30 秒输入会漏掉大段语音。
 const OFFLINE_CHUNK_SAMPLES: usize = SAMPLE_RATE as usize * 15;
-/// X-ASR-zh-en 伪流式 partial 的最短重解码间隔（0.5 秒音频）。
-const PSEUDO_PARTIAL_MIN_SAMPLES: usize = SAMPLE_RATE as usize / 2;
-/// 伪流式长段在达到最长时长时按标点切分：在最近 7 秒内找句末标点，其次找逗号等分句标点。
-const SMART_SPLIT_LOOKBACK_MS: usize = 7000;
-const SMART_SPLIT_MIN_PREFIX_MS: usize = 2000;
-const SMART_SPLIT_MIN_TAIL_MS: usize = 200;
-/// 自动分段模式：识别出逗号、句号后立即切分，前缀下限与尾段下限一致（200 ms），避免过短碎片。
-const AUTO_SPLIT_MIN_PREFIX_MS: usize = 200;
-/// 切点留在下一个词开始前 240 ms，给尾段解码保留左侧上下文，避免首字被吞。
-const SMART_SPLIT_LEAD_IN_MS: usize = 240;
-/// 流内分段器在 `max_segment_ms` 之上预留的缓冲：流自行按标点切分，来不及切分时由分段器按能量兜底。
-const SMART_SPLIT_SLACK_MS: u32 = 1000;
-/// 可安全送入离线模型的音频下限（0.1 秒）：X-ASR-zh-en 编码器卷积栈至少需要 7 帧 fbank（25 ms 窗 + 6×10 ms 帧移 = 85 ms，实测 1360 采样），更短输入会让 onnxruntime 抛异常并中止进程。
-const MIN_DECODE_SAMPLES: usize = SAMPLE_RATE as usize / 10;
-fn can_decode(samples: &[f32]) -> bool { samples.len() >= MIN_DECODE_SAMPLES }
 /// 判断模型目录是否为 Qwen3-ASR 0.6B 离线模型（conv_frontend/encoder/decoder + tokenizer/）。
 pub(crate) fn looks_like_qwen3(dir: &Path) -> bool {
     dir.join("conv_frontend.onnx").is_file()
@@ -174,124 +158,43 @@ impl AsrProvider for SherpaProvider {
         }
     }
 }
-/// X-ASR-zh-en 离线模型的伪流式适配：按分段配置做能量 VAD，语音段内按 0.5 s 起步增量重解码当前缓冲；
-/// 停顿收束；开启自动分段时识别出逗号、句号即切分（切点留在下一个词之前，保留左侧上下文）；
-/// 连续语音达到最长时长时优先在最近标点处切分，无标点时按最低能量兜底。
+/// X-ASR-zh-en 离线模型的伪流式解码器：整段解码后提供带时间戳的 token 与标点前缀文本，分段/自动分段由 [`PseudoStream`] 统一实现。
+struct XAsrPseudoDecoder { recognizer: Arc<OfflineRecognizer>, pcm: Mutex<Vec<f32>>, last_text: Mutex<String> }
+impl PseudoDecoder for XAsrPseudoDecoder {
+    fn decode(&self, samples: &[f32], _final_pass: bool) -> DecodedSegment {
+        let started = Instant::now();
+        let mut pcm = self.pcm.lock().unwrap();
+        let stream = self.recognizer.create_stream();
+        quantize_into(samples, &mut pcm);
+        stream.accept_waveform(SAMPLE_RATE, pcm.as_slice());
+        self.recognizer.decode(&stream);
+        let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let Some(result) = stream.get_result() else { return DecodedSegment::empty(elapsed_ms); };
+        let text = tidy_text(&result.text);
+        if !text.is_empty() { *self.last_text.lock().unwrap() = text.clone(); }
+        let timestamps = result.timestamps.unwrap_or_default();
+        let mut pieces = Vec::with_capacity(result.tokens.len());
+        let mut prefixes = Vec::with_capacity(result.tokens.len());
+        let mut raw = String::new();
+        for (index, token) in result.tokens.iter().enumerate() {
+            raw.push_str(token);
+            let candidate = index + 1 < result.tokens.len() && token.trim().chars().last().is_some_and(is_split_punctuation);
+            pieces.push(TimedPiece { text: token.clone(), start: timestamps.get(index).copied().unwrap_or(0.0), end: None });
+            prefixes.push(candidate.then(|| tidy_text(&raw)));
+        }
+        DecodedSegment { text, pieces, prefixes, elapsed_ms }
+    }
+    fn detected_language(&self, partial_text: &str) -> Option<String> {
+        if partial_text.trim().is_empty() { detect_language(&self.last_text.lock().unwrap()) } else { detect_language(partial_text) }
+    }
+}
 struct OfflineXAsrStreamingRecognizer { recognizer: Arc<OfflineRecognizer> }
 impl StreamingRecognizer for OfflineXAsrStreamingRecognizer {
     fn create_stream(&self) -> AppResult<Box<dyn StreamingStream + Send>> { self.create_stream_with_config(&StreamConfig::default()) }
     fn create_stream_with_config(&self, config: &StreamConfig) -> AppResult<Box<dyn StreamingStream + Send>> {
-        let segmenter_config = SegmenterConfig {
-            sample_rate: SAMPLE_RATE as u32, silence_ms: config.silence_ms, min_speech_ms: 600,
-            max_segment_ms: config.max_segment_ms.saturating_add(SMART_SPLIT_SLACK_MS), threshold: config.threshold,
-        };
-        let max_samples = config.max_segment_ms as usize * SAMPLE_RATE as usize / 1000;
-        Ok(Box::new(OfflineXAsrStream {
-            recognizer: Arc::clone(&self.recognizer), segmenter_config: segmenter_config.clone(), segmenter: Segmenter::new(segmenter_config),
-            finished: VecDeque::new(), max_samples, auto_segment: config.auto_segment, partial_text: String::new(), partial_samples: 0, last_decode_ms: 0, decode_ms: 0, pcm: Vec::new(),
-        }))
+        let decoder = Arc::new(XAsrPseudoDecoder { recognizer: Arc::clone(&self.recognizer), pcm: Mutex::new(Vec::new()), last_text: Mutex::new(String::new()) });
+        Ok(Box::new(PseudoStream::new(decoder, config)))
     }
-}
-struct QueuedSegment { samples: Vec<f32>, text: Option<String> }
-struct OfflineXAsrStream {
-    recognizer: Arc<OfflineRecognizer>, segmenter_config: SegmenterConfig, segmenter: Segmenter, finished: VecDeque<QueuedSegment>,
-    max_samples: usize, auto_segment: bool, partial_text: String, partial_samples: usize, last_decode_ms: u32, decode_ms: u32, pcm: Vec<f32>,
-}
-fn pseudo_partial_cadence(last_decode_ms: u32) -> usize {
-    PSEUDO_PARTIAL_MIN_SAMPLES.max((last_decode_ms as usize * 16 * 3) / 2)
-}
-fn ms_to_samples(ms: usize) -> usize { ms * SAMPLE_RATE as usize / 1000 }
-/// 在识别出的 token 时间戳里找最近一个可切分的标点：优先句末标点（。！？；.），其次分句标点（，：）；
-/// 返回（切分采样偏移，标点 token 下标）。切点取标点后一个 token 的开始时间减去前置上下文，并限制在回看窗口内；
-/// `min_prefix_ms` 约束切出的前缀不短于该时长（自动分段用 200 ms，最长时长兜底用 2 s）。
-fn punctuation_split(tokens: &[String], timestamps: &[f32], pending_len: usize, min_prefix_ms: usize) -> Option<(usize, usize)> {
-    if tokens.len() != timestamps.len() || tokens.len() < 2 || pending_len == 0 { return None; }
-    let max_split = pending_len.saturating_sub(ms_to_samples(SMART_SPLIT_MIN_TAIL_MS));
-    let min_split = pending_len.saturating_sub(ms_to_samples(SMART_SPLIT_LOOKBACK_MS)).max(ms_to_samples(min_prefix_ms));
-    let lead_in = ms_to_samples(SMART_SPLIT_LEAD_IN_MS);
-    let pick = |sentence: bool| -> Option<(usize, usize)> {
-        let mut chosen = None;
-        for (index, token) in tokens.iter().enumerate().take(tokens.len() - 1) {
-            let Some(last) = token.trim().chars().last() else { continue; };
-            let hit = if sentence { matches!(last, '。' | '！' | '？' | '!' | '?' | '；' | ';' | '.') } else { matches!(last, '，' | ',' | '：' | ':') };
-            if !hit { continue; }
-            let next_start = timestamps[index + 1];
-            if !next_start.is_finite() || next_start <= 0.0 { continue; }
-            let split = ((next_start * SAMPLE_RATE as f32) as usize).saturating_sub(lead_in);
-            if split >= min_split && split <= max_split { chosen = Some((split, index)); }
-        }
-        chosen
-    };
-    pick(true).or_else(|| pick(false))
-}
-/// 按当前模式选择标点切分：达到最长时长时用兜底规则（前缀 ≥ 2 s），开启自动分段时在每次增量解码后尽早切分。
-fn punctuation_split_for(tokens: &[String], timestamps: &[f32], pending_len: usize, over_max: bool, auto_segment: bool) -> Option<(usize, usize)> {
-    if over_max { punctuation_split(tokens, timestamps, pending_len, SMART_SPLIT_MIN_PREFIX_MS) }
-    else if auto_segment { punctuation_split(tokens, timestamps, pending_len, AUTO_SPLIT_MIN_PREFIX_MS) }
-    else { None }
-}
-impl OfflineXAsrStream {
-    fn clear_partial(&mut self) { self.partial_text.clear(); self.partial_samples = 0; self.last_decode_ms = 0; }
-}
-impl StreamingStream for OfflineXAsrStream {
-    fn accept_samples(&mut self, samples: &[f32]) -> AppResult<()> {
-        if samples.is_empty() { return Ok(()); }
-        for segment in self.segmenter.push(samples) { self.finished.push_back(QueuedSegment { samples: segment, text: None }); }
-        Ok(())
-    }
-    fn partial(&mut self) -> AppResult<String> {
-        let pending_len = self.segmenter.pending_speech().len();
-        if pending_len < self.partial_samples { self.clear_partial(); }
-        if !can_decode(self.segmenter.pending_speech()) { return Ok(self.partial_text.clone()); }
-        let over_max = pending_len >= self.max_samples;
-        // 增量重解码整段缓冲：最短 0.5 s；解码越慢，下一次间隔按上次耗时自适应拉长，避免慢速 GPU 上堆积；达到最长时长时强制解码以定位标点。
-        let cadence = pseudo_partial_cadence(self.last_decode_ms);
-        if self.partial_text.is_empty() || over_max || pending_len - self.partial_samples >= cadence {
-            let (result, elapsed) = decode_result(&self.recognizer, self.segmenter.pending_speech(), &mut self.pcm);
-            self.last_decode_ms = elapsed;
-            self.decode_ms = self.decode_ms.saturating_add(elapsed);
-            self.partial_samples = pending_len;
-            self.partial_text = result.as_ref().map(|result| tidy_text(&result.text)).unwrap_or_default();
-            let punctuation = result.as_ref().and_then(|result| punctuation_split_for(&result.tokens, result.timestamps.as_deref().unwrap_or(&[]), pending_len, over_max, self.auto_segment));
-            let split = match (punctuation, result.as_ref()) {
-                (Some((split, punct)), Some(result)) => {
-                    let text = tidy_text(&result.tokens[..=punct].concat());
-                    self.segmenter.split_speech_at(split).map(|samples| (samples, text))
-                }
-                _ => None,
-            };
-            if let Some((samples, text)) = split {
-                self.partial_text = text.clone();
-                self.finished.push_back(QueuedSegment { samples, text: Some(text) });
-            } else if over_max {
-                if let Some(samples) = self.segmenter.split_pending_at_lowest_energy() {
-                    self.finished.push_back(QueuedSegment { samples, text: None });
-                }
-            }
-        }
-        Ok(self.partial_text.clone())
-    }
-    fn is_endpoint(&self) -> bool { !self.finished.is_empty() }
-    fn finish_segment(&mut self) -> AppResult<FinishedSegment> {
-        let Some(queued) = self.finished.pop_front() else { return Ok(FinishedSegment::default()); };
-        let (text, elapsed) = match queued.text {
-            Some(text) => (text, 0),
-            None => decode_samples(&self.recognizer, &queued.samples, &mut self.pcm),
-        };
-        self.decode_ms = self.decode_ms.saturating_add(elapsed);
-        self.clear_partial();
-        Ok(FinishedSegment { text, samples: queued.samples })
-    }
-    fn reset(&mut self) -> AppResult<()> {
-        self.segmenter = Segmenter::new(self.segmenter_config.clone());
-        self.finished.clear();
-        self.clear_partial();
-        self.decode_ms = 0;
-        Ok(())
-    }
-    fn take_decode_ms(&mut self) -> u32 { std::mem::take(&mut self.decode_ms) }
-    fn detected_language(&self) -> Option<String> { detect_language(&self.partial_text) }
-    fn segment_duration_ms(&self) -> u32 { (self.segmenter.pending_speech().len() * 1000 / SAMPLE_RATE as usize) as u32 }
 }
 
 #[cfg(test)]
@@ -360,65 +263,6 @@ mod tests {
         assert!(err.to_string().contains("未找到可用的本地识别模型"));
         let mut missing_cfg = cfg.clone(); missing_cfg.model_dir = dir.path().join("absent").to_string_lossy().into_owned();
         assert!(SherpaProvider::load(&missing_cfg).is_err());
-    }
-    #[test]
-    fn punctuation_split_prefers_sentence_end_and_falls_back_to_clause() {
-        let tokens = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let ts = |items: &[f32]| items.to_vec();
-        let sentence_tokens = tokens(&[" 让", " 你", " 亿", " ，", " 但", " 价", " 击", " 。", " 你", " 能"]);
-        let sentence_ts = ts(&[0.32, 0.48, 1.88, 2.04, 2.16, 2.56, 4.64, 4.84, 5.0, 5.12]);
-        // 10 s 缓冲：句末标点 “。” 后一个 token 从 5.00 s 开始，切点 = 5.00 - 0.24 = 4.76 s
-        assert_eq!(punctuation_split(&sentence_tokens, &sentence_ts, 160_000, SMART_SPLIT_MIN_PREFIX_MS), Some((76_160, 7)));
-        // 没有句末标点时退到分句标点（逗号 @8.0 s，后一个 token @8.16 s）
-        let clause_tokens = tokens(&[" 一", " 二", " 三", " ，", " 四", " 五"]);
-        let clause_ts = ts(&[0.5, 3.0, 5.0, 8.0, 8.16, 9.0]);
-        assert_eq!(punctuation_split(&clause_tokens, &clause_ts, 160_000, SMART_SPLIT_MIN_PREFIX_MS), Some((126_720, 3)));
-        // 回看窗口之外的标点不切分（10 s 缓冲回看 7 s，标点前无 3 s 前缀）
-        let early_tokens = tokens(&[" 一", " 。", " 二", " 三"]);
-        let early_ts = ts(&[0.5, 1.0, 1.16, 2.0]);
-        assert_eq!(punctuation_split(&early_tokens, &early_ts, 160_000, SMART_SPLIT_MIN_PREFIX_MS), None);
-        // 最后一个 token 是标点时没有下一个词，不能切分
-        let tail_punct = tokens(&[" 一", " 二", " 。"]);
-        assert_eq!(punctuation_split(&tail_punct, &ts(&[0.5, 8.0, 9.9]), 160_000, SMART_SPLIT_MIN_PREFIX_MS), None);
-        // 时间戳缺失或长度不匹配时放弃标点切分
-        assert_eq!(punctuation_split(&sentence_tokens, &sentence_ts[..3], 160_000, SMART_SPLIT_MIN_PREFIX_MS), None);
-        assert_eq!(punctuation_split(&tokens(&[" 一", " 。"]), &ts(&[0.0, 0.0]), 160_000, SMART_SPLIT_MIN_PREFIX_MS), None);
-        assert_eq!(punctuation_split(&[], &[], 0, SMART_SPLIT_MIN_PREFIX_MS), None);
-    }
-    #[test]
-    fn punctuation_split_for_auto_segment_splits_early_punctuation() {
-        let tokens = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let early = tokens(&[" 你", " 好", " ，", " 世", " 界"]);
-        let early_ts = [0.1, 0.3, 0.5, 0.7, 1.0];
-        let pending = 19_200; // 1.2 s
-        // 自动分段：逗号后下一个词从 0.70 s 开始，切点 = 0.70 - 0.24 = 0.46 s（7360 采样），前缀 200 ms 下限即可通过
-        assert_eq!(punctuation_split_for(&early, &early_ts, pending, false, true), Some((7_360, 2)));
-        // 关闭自动分段且未达到最长时长时不切分
-        assert_eq!(punctuation_split_for(&early, &early_ts, pending, false, false), None);
-        // 达到最长时长时仍用 2 s 前缀下限，避免在过早标点处切出长尾
-        assert_eq!(punctuation_split_for(&early, &early_ts, pending, true, false), None);
-        // 句号同样触发自动分段
-        let period = tokens(&[" 你", " 好", " 。", " 世"]);
-        assert_eq!(punctuation_split_for(&period, &[0.1, 0.3, 0.5, 0.7], pending, false, true), Some((7_360, 2)));
-        // 无标点时不切分
-        let plain = tokens(&[" 你", " 好", " 世", " 界"]);
-        assert_eq!(punctuation_split_for(&plain, &early_ts, pending, false, true), None);
-    }
-    #[test]
-    fn pseudo_partial_cadence_adapts_to_decode_time() {
-        assert_eq!(pseudo_partial_cadence(0), PSEUDO_PARTIAL_MIN_SAMPLES);
-        assert_eq!(pseudo_partial_cadence(200), PSEUDO_PARTIAL_MIN_SAMPLES);
-        assert_eq!(pseudo_partial_cadence(1000), 24_000);
-    }
-    #[test]
-    fn short_audio_is_never_decoded() {
-        // 实测 X-ASR-zh-en 编码器在 1360 采样（7 帧 fbank）以下会抛 C++ 异常导致进程中止，下限必须覆盖它。
-        assert!(!can_decode(&vec![0.0; 1359]));
-        assert!(!can_decode(&vec![0.0; 1360]));
-        assert!(!can_decode(&vec![0.0; MIN_DECODE_SAMPLES - 1]));
-        assert!(!can_decode(&[]));
-        assert!(can_decode(&vec![0.0; MIN_DECODE_SAMPLES]));
-        assert!(can_decode(&vec![0.0; MIN_DECODE_SAMPLES + 1]));
     }
     #[test]
     fn quantize_matches_i16_roundtrip() {

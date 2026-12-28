@@ -1,5 +1,5 @@
 //! 翻译与语音识别服务商抽象与工厂。
-pub mod asr_openai; pub mod asr_sherpa; pub mod asr_tinyasr; pub mod asr_whisper; pub mod cache; pub mod model_catalog;
+pub mod asr_openai; pub mod asr_sherpa; pub mod asr_tinyasr; pub mod asr_whisper; pub mod cache; pub mod model_catalog; pub mod pseudo_streaming;
 pub mod resilience; pub mod translate_custom; pub mod translate_deepl; pub mod translate_google; pub mod translate_llm; pub mod whisper_models;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use async_trait::async_trait;
@@ -37,15 +37,15 @@ pub trait AsrProvider: Send + Sync {
 /// 流式识别可用的分段参数（来自音频设置）与源语言提示；离线模型按此自行切分语音段，流式模型可忽略。
 /// `language` 为应用的源语言代码（如 `zh-CN` / `en`），`None` 表示自动。
 #[derive(Clone, Debug, PartialEq)]
-pub struct StreamConfig { pub silence_ms: u32, pub max_segment_ms: u32, pub auto_segment: bool, pub threshold: f32, pub language: Option<String> }
+pub struct StreamConfig { pub silence_ms: u32, pub min_speech_ms: u32, pub max_segment_ms: u32, pub auto_segment: bool, pub threshold: f32, pub language: Option<String> }
 impl Default for StreamConfig {
     fn default() -> Self {
         let audio = crate::domain::settings::AudioSettings::default();
-        Self { silence_ms: audio.silence_ms, max_segment_ms: audio.max_segment_ms, auto_segment: audio.auto_segment, threshold: audio.threshold, language: None }
+        Self { silence_ms: audio.silence_ms, min_speech_ms: audio.min_speech_ms, max_segment_ms: audio.max_segment_ms, auto_segment: audio.auto_segment, threshold: audio.threshold, language: None }
     }
 }
 impl From<&AudioSettings> for StreamConfig {
-    fn from(audio: &AudioSettings) -> Self { Self { silence_ms: audio.silence_ms, max_segment_ms: audio.max_segment_ms, auto_segment: audio.auto_segment, threshold: audio.threshold, language: None } }
+    fn from(audio: &AudioSettings) -> Self { Self { silence_ms: audio.silence_ms, min_speech_ms: audio.min_speech_ms, max_segment_ms: audio.max_segment_ms, auto_segment: audio.auto_segment, threshold: audio.threshold, language: None } }
 }
 pub trait StreamingRecognizer: Send + Sync {
     fn create_stream(&self) -> AppResult<Box<dyn StreamingStream + Send>>;
