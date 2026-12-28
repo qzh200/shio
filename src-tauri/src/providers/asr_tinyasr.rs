@@ -3,7 +3,8 @@
 use crate::audio::pcm;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::settings::TinyAsrConfig;
-use crate::providers::pseudo_streaming::{is_split_punctuation, DecodedSegment, PseudoDecoder, PseudoStream, TimedPiece};
+use crate::domain::text::is_split_punctuation;
+use crate::providers::pseudo_streaming::{DecodedSegment, PseudoDecoder, PseudoStream, TimedPiece};
 use crate::providers::{provider_error, AsrInput, AsrOutput, AsrProvider, StreamConfig, StreamingRecognizer, StreamingStream};
 use async_trait::async_trait;
 use std::io::Read;

@@ -57,7 +57,7 @@ describe("LivePage", () => {
     await waitFor(() => expect(screen.queryByTestId("interim-line-12")).not.toBeInTheDocument());
     expect(screen.getByTestId("interim-line-13")).toBeInTheDocument();
   });
-  it("shows the error banner and dropped-segment badge from pipeline events", async () => {
+  it("shows the error dialog and dropped-segment badge from pipeline events", async () => {
     await renderLive();
     await emit(["pipeline-state", RUNNING_STATE], ["pipeline-error", { phase: "翻译", message: "provider failed" }], ["pipeline-dropped", { sessionId: 1, dropped: 3 }]);
     expect(await screen.findByText("翻译出错")).toBeInTheDocument(); expect(screen.getByText("provider failed")).toBeInTheDocument();
@@ -67,10 +67,10 @@ describe("LivePage", () => {
     const user = userEvent.setup();
     await renderLive();
     await emit(["pipeline-state", { ...RUNNING_STATE, phase: "error", error: "model crashed" }]);
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("model crashed");
-    await user.click(screen.getByRole("button", { name: "关闭错误提示" }));
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    const dialog = await screen.findByTestId("error-dialog");
+    expect(dialog).toHaveTextContent("model crashed");
+    await user.click(screen.getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(screen.queryByTestId("error-dialog")).not.toBeInTheDocument());
   });
   it("shows readiness issues and navigates to the matching settings section", async () => {
     const user = userEvent.setup(), onOpenSettings = vi.fn();

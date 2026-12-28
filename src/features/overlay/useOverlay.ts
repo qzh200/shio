@@ -29,7 +29,7 @@ export function useOverlay() {
     register(onSubtitle((segment) => {
       if (sessionRef.current === null) sessionRef.current = segment.sessionId;
       setLines((prev) => [...prev, segment]);
-      // 字幕按识别顺序依次完成：收起该段及之前所有已合并的待翻译占位（interimId 单调递增）。
+      // 字幕按识别顺序依次完成：收起该段及之前所有待翻译占位（interimId 单调递增）。
       setInterims((prev) => prev.filter((item) => item.sessionId !== segment.sessionId || item.interimId > segment.interimId));
     }));
     register(onSubtitleInterim((interim) => setInterims((prev) => {

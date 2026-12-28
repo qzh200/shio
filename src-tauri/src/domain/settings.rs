@@ -29,7 +29,7 @@ impl Settings {
         ensure_ranges! {
             a.silence_ms => 150..=3000, "静音结束时长", "毫秒"; a.min_speech_ms => 100..=3000, "最短语音时长", "毫秒"; a.max_segment_ms => 1000..=15000, "最长分段时长", "毫秒";
         }
-        if a.max_segment_ms < a.min_speech_ms { return Err(AppError::Validation(format!("最长分段时长（{} 毫秒）不能小于最短语音时长（{} 毫秒）", a.max_segment_ms, a.min_speech_ms))); }
+        if !a.auto_segment && a.max_segment_ms < a.min_speech_ms { return Err(AppError::Validation(format!("最长分段时长（{} 毫秒）不能小于最短语音时长（{} 毫秒）", a.max_segment_ms, a.min_speech_ms))); }
         ensure_range!(a.threshold, 0.001..=0.2, "语音检测阈值", "");
         if a.process_names.len() > 32 || a.exclude_processes.len() > 32 { return Err(AppError::Validation("进程名单最多支持 32 项".into())); }
         if a.process_names.iter().any(|name| name.chars().count() > 260) || a.exclude_processes.iter().any(|name| name.chars().count() > 260) { return Err(AppError::Validation("进程名称不能超过 260 个字符".into())); }
@@ -304,6 +304,11 @@ mod tests {
         assert_invalid(&s, "两个目标语言不能相同");
         s.translation.bidirectional = false;
         assert!(s.validate().is_ok(), "关闭双向翻译时允许次要语言与主语言相同");
+        let mut auto = Settings::default();
+        auto.audio.max_segment_ms = 1000; auto.audio.min_speech_ms = 2000;
+        assert!(auto.validate().is_ok(), "自动分段开启时最长分段时长不生效，不限制其与最短语音时长的关系");
+        auto.audio.auto_segment = false;
+        assert_invalid(&auto, "不能小于最短语音时长");
         s.overlay.background_color = "#aAbBcC".into(); s.overlay.text_color = String::new(); s.general.main_window_width = 2400; s.general.main_window_height = 1600; s.audio.max_segment_ms = 6000; s.audio.mic_gain = 2.0;
         s.asr.local.num_threads = 32;
         assert!(s.validate().is_ok());
