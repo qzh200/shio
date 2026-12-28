@@ -59,10 +59,11 @@ pub fn decode_media(path: &Path) -> AppResult<DecodedMedia> {
     let samples = if sample_rate == TARGET_SAMPLE_RATE { samples } else { pcm::resample(&samples, sample_rate, TARGET_SAMPLE_RATE) };
     Ok(DecodedMedia { duration_ms: (samples.len() as u64 * 1000) / u64::from(TARGET_SAMPLE_RATE), samples })
 }
-/// 把 16k 采样按语音活动分段并估算每段在媒体时间轴上的起点与时长；没有检测到语音时回退为按 `max_segment_ms` 等长切分。
+/// 把 16k 采样按语音活动分段并估算每段在媒体时间轴上的起点与时长；自动分段不按最长时长强制切分，
+/// 没有检测到语音时自动分段回退为整段，关闭自动分段按 `max_segment_ms` 等长切分。
 pub fn segment_decoded(samples: &[f32], audio: &AudioSettings) -> Vec<MediaSegment> {
     if samples.is_empty() { return Vec::new(); }
-    let mut segmenter = Segmenter::new(SegmenterConfig { sample_rate: TARGET_SAMPLE_RATE, silence_ms: audio.silence_ms, min_speech_ms: audio.min_speech_ms, max_segment_ms: audio.max_segment_ms, threshold: audio.threshold });
+    let mut segmenter = Segmenter::new(SegmenterConfig { sample_rate: TARGET_SAMPLE_RATE, silence_ms: audio.silence_ms, min_speech_ms: audio.min_speech_ms, max_segment_ms: (!audio.auto_segment).then_some(audio.max_segment_ms), threshold: audio.threshold });
     let chunk_len = (TARGET_SAMPLE_RATE as usize / 10).max(1);
     let (mut processed, mut segments) = (0usize, Vec::new());
     let record = |chunk: Vec<f32>, processed: usize, out: &mut Vec<MediaSegment>| {
@@ -74,11 +75,16 @@ pub fn segment_decoded(samples: &[f32], audio: &AudioSettings) -> Vec<MediaSegme
     for chunk in samples.chunks(chunk_len) { processed += chunk.len(); for found in segmenter.push(chunk) { record(found, processed, &mut segments); } }
     if let Some(found) = segmenter.flush() { record(found, processed, &mut segments); }
     if segments.is_empty() {
-        let window = (audio.max_segment_ms as usize * TARGET_SAMPLE_RATE as usize / 1000).max(chunk_len);
-        for start in (0..samples.len()).step_by(window) {
-            let piece = samples[start..(start + window).min(samples.len())].to_vec();
-            let duration_ms = ((piece.len() as u64 * 1000) / u64::from(TARGET_SAMPLE_RATE)).max(1) as u32;
-            segments.push(MediaSegment { start_ms: (start as u64 * 1000 / u64::from(TARGET_SAMPLE_RATE)) as i64, duration_ms, samples: piece });
+        if audio.auto_segment {
+            let duration_ms = ((samples.len() as u64 * 1000) / u64::from(TARGET_SAMPLE_RATE)).max(1) as u32;
+            segments.push(MediaSegment { start_ms: 0, duration_ms, samples: samples.to_vec() });
+        } else {
+            let window = (audio.max_segment_ms as usize * TARGET_SAMPLE_RATE as usize / 1000).max(chunk_len);
+            for start in (0..samples.len()).step_by(window) {
+                let piece = samples[start..(start + window).min(samples.len())].to_vec();
+                let duration_ms = ((piece.len() as u64 * 1000) / u64::from(TARGET_SAMPLE_RATE)).max(1) as u32;
+                segments.push(MediaSegment { start_ms: (start as u64 * 1000 / u64::from(TARGET_SAMPLE_RATE)) as i64, duration_ms, samples: piece });
+            }
         }
     }
     segments
@@ -99,6 +105,17 @@ mod tests {
         write_wav(&dir, "clip.wav", &pcm48, 48_000); let decoded = decode_media(&dir.path().join("clip.wav")).unwrap(); assert!((decoded.duration_ms as i64 - 600).abs() <= 20 && (decoded.samples.len() as i64 - 9600).abs() <= 320, "duration {}", decoded.duration_ms); let settings = AudioSettings { silence_ms: 150, min_speech_ms: 100, max_segment_ms: 4000, ..AudioSettings::default() }; let rate = 16_000;
         let mut pcm16 = silence(rate, 100); pcm16.extend(tone(rate, 400)); pcm16.extend(silence(rate, 500)); pcm16.extend(tone(rate, 300)); pcm16.extend(silence(rate, 400)); let segments = segment_decoded(&pcm16, &settings); assert!(segments.len() >= 2 && segments.iter().all(|s| s.start_ms >= 0 && s.duration_ms >= 100 && !s.samples.is_empty()));
         let fallback = segment_decoded(&vec![0.0f32; rate as usize], &settings); assert_eq!((fallback.len(), fallback[0].duration_ms), (1, 1000)); let broken = dir.path().join("broken.mp3"); std::fs::write(&broken, b"not really an audio file").unwrap(); assert_eq!(decode_media(&broken).unwrap_err().code(), "media.decode_failed");
+    }
+    #[test]
+    fn auto_segment_ignores_max_segment_duration_for_media() {
+        let rate = 16_000;
+        let mut samples = silence(rate, 100); samples.extend(tone(rate, 2500));
+        let settings = AudioSettings { silence_ms: 150, min_speech_ms: 100, max_segment_ms: 1000, auto_segment: true, ..AudioSettings::default() };
+        let auto = segment_decoded(&samples, &settings);
+        assert_eq!(auto.len(), 1, "自动分段下连续语音不受最长分段时长限制");
+        assert!(auto[0].duration_ms >= 2500);
+        let manual = segment_decoded(&samples, &AudioSettings { auto_segment: false, ..settings });
+        assert!(manual.len() >= 2, "关闭自动分段时仍按最长分段时长切分");
     }
     #[test]
     fn selects_first_audio_track_over_default_video_track() { use symphonia::core::codecs::CodecParameters;

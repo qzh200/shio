@@ -75,7 +75,9 @@ describe("AudioSection", () => {
     await user.click(screen.getByRole("button", { name: "高级选项" }));
     const toggle = screen.getByRole("switch", { name: "自动分段" });
     expect(toggle).toBeChecked();
-    expect(screen.getByText("识别出句末标点时切分字幕段；逗号等分句标点在前缀足够长时才切分，未结束的句子片段会与下一段合并；非流式模型在整段识别后拆分。")).toBeInTheDocument();
+    expect(screen.getByText("按句末标点与累计文本长度自动判断是否分段；分段结果直接输出，不再合并；开启后不受最长分段时长限制；非流式模型在整段识别后按同一规则拆分。")).toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "最长分段时长" })).toBeDisabled();
+    expect(screen.getByText("自动分段开启时由标点与文本长度自动判断，不受最长分段时长限制。")).toBeInTheDocument();
     await user.click(toggle);
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { autoSegment: false } } }));
     expect(screen.getByText("分段参数对非流式模型即时生效、对流式模型在下次会话生效；音源、降噪、录音与自动重连设置在下次会话生效。")).toBeInTheDocument();
@@ -219,7 +221,7 @@ describe("AudioSection", () => {
 
   it("commits queue capacity and VAD slider inputs", async () => {
     const user = userEvent.setup();
-    renderSection();
+    renderSection({ autoSegment: false });
     await user.click(screen.getByRole("button", { name: "高级选项" }));
     expect(screen.getByRole("spinbutton", { name: "最长分段时长" })).toHaveValue(10000);
     const commit = async (label: string, value: string, patch: Record<string, unknown>) => {

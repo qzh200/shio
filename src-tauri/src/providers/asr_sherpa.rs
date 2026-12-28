@@ -2,7 +2,8 @@
 use crate::audio::pcm;
 use crate::domain::error::AppResult;
 use crate::domain::settings::SherpaConfig;
-use crate::providers::pseudo_streaming::{can_decode, is_split_punctuation, DecodedSegment, PseudoDecoder, PseudoStream, TimedPiece};
+use crate::domain::text::is_split_punctuation;
+use crate::providers::pseudo_streaming::{can_decode, DecodedSegment, PseudoDecoder, PseudoStream, TimedPiece};
 use crate::providers::{provider_error, AsrInput, AsrOutput, AsrProvider, StreamConfig, StreamingRecognizer, StreamingStream};
 use async_trait::async_trait;
 use sherpa_onnx::{OfflineQwen3ASRModelConfig, OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig};

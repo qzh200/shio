@@ -14,7 +14,7 @@ import { AudioDeviceSelect, AudioProcessMultiSelect } from "@/components/setting
 import { usePatchSettings } from "../useSettings";
 const VAD_FIELDS: ReadonlyArray<{ key: "silenceMs" | "minSpeechMs" | "maxSegmentMs"; label: string; min: number; max: number; step: number; unit?: string; decimals?: number; hint: string }> = [
   { key: "silenceMs", label: "静音结束时长", min: 150, max: 3000, step: 50, unit: "ms", hint: "静音持续超过该时长后，判定一段语音结束。" }, { key: "minSpeechMs", label: "最短语音时长", min: 100, max: 3000, step: 50, unit: "ms", hint: "短于该时长的语音片段会被忽略，用于过滤噪声。" },
-  { key: "maxSegmentMs", label: "最长分段时长", min: 1000, max: 15000, step: 100, unit: "ms", hint: "连续语音达到该时长会强制切分，避免字幕延迟过大。" },
+  { key: "maxSegmentMs", label: "最长分段时长", min: 1000, max: 15000, step: 100, unit: "ms", hint: "关闭自动分段时，连续语音达到该时长会强制切分；开启自动分段后由内容规则决定，不受该时长限制。" },
 ];
 export interface AudioSectionProps { value: AudioSettings; running?: boolean; keepAudio?: boolean }
 /** 音频输入与语音分段配置：系统声音 / 麦克风 / 混音 / 指定应用，修改自动保存。 */
@@ -48,10 +48,12 @@ export function AudioSection({ value, running = false, keepAudio = false }: Audi
         <SwitchRow id="settings-audio-auto-start" label={t("检测到语音自动开始")} description={t("待机时监听所选音频来源，检测到持续语音后自动开始翻译会话。")} checked={value.autoStartOnVoice} onCheckedChange={(autoStartOnVoice) => void patch({ audio: { autoStartOnVoice } })} />
         <SwitchRow id="settings-audio-auto-reconnect" label={t("自动重连")} description={t("音频采集中断时自动重试连接，最多尝试约 10 次。")} checked={value.autoReconnect} onCheckedChange={(autoReconnect) => void patch({ audio: { autoReconnect } })} />
         {value.source === "mix" ? <NumberSliderField label={t("麦克风增益")} value={value.micGain} min={0} max={2} step={0.05} decimals={2} hint={t("0 表示静音麦克风，1 为原始音量，最大可放大到 2 倍。")} onCommit={(micGain) => void patch({ audio: { micGain } })} /> : null}
-        <SwitchRow id="settings-audio-auto-segment" label={t("自动分段")} description={t("识别出句末标点时切分字幕段；逗号等分句标点在前缀足够长时才切分，未结束的句子片段会与下一段合并；非流式模型在整段识别后拆分。")} checked={value.autoSegment} onCheckedChange={(autoSegment) => void patch({ audio: { autoSegment } })} />
+        <SwitchRow id="settings-audio-auto-segment" label={t("自动分段")} description={t("按句末标点与累计文本长度自动判断是否分段；分段结果直接输出，不再合并；开启后不受最长分段时长限制；非流式模型在整段识别后按同一规则拆分。")} checked={value.autoSegment} onCheckedChange={(autoSegment) => void patch({ audio: { autoSegment } })} />
         {VAD_FIELDS.map((field) => {
-          const hint = field.key === "silenceMs" ? t("数值越小，停顿后越快出字幕，但说到一半也更容易被拆成两段。") : t(field.hint);
-          return <NumberSliderField key={field.key} label={t(field.label)} value={Math.min(value[field.key], field.max)} min={field.min} max={field.max} step={field.step} unit={field.unit} decimals={field.decimals} hint={hint} onCommit={(next) => void patch({ audio: { [field.key]: next } as Partial<AudioSettings> })} />;
+          const disabled = field.key === "maxSegmentMs" && value.autoSegment;
+          const hint = field.key === "silenceMs" ? t("数值越小，停顿后越快出字幕，但说到一半也更容易被拆成两段。")
+            : disabled ? t("自动分段开启时由标点与文本长度自动判断，不受最长分段时长限制。") : t(field.hint);
+          return <NumberSliderField key={field.key} label={t(field.label)} value={Math.min(value[field.key], field.max)} min={field.min} max={field.max} step={field.step} unit={field.unit} decimals={field.decimals} hint={hint} disabled={disabled} onCommit={(next) => void patch({ audio: { [field.key]: next } as Partial<AudioSettings> })} />;
         })}
         <NumberSliderField label={t("语音检测阈值")} value={thresholdToDbfs(value.threshold)} min={THRESHOLD_MIN_DBFS} max={THRESHOLD_MAX_DBFS} step={1} unit="dBFS" decimals={0} hint={t("音量低于该阈值视为静音；环境噪声较大时可适当调高。")} onCommit={(dbfs) => void patch({ audio: { threshold: thresholdFromDbfs(dbfs) } })} />
       </AdvancedSection>

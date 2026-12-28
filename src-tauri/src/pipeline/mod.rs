@@ -27,10 +27,6 @@ const CAPTURE_TEST_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 3;
 const PARTIAL_THROTTLE: Duration = Duration::from_millis(150);
 /// 流式 partial 推测翻译的防抖时长。
 const SPECULATIVE_DEBOUNCE_MS: u64 = 350;
-/// 自动分段下暂存以逗号/冒号结尾的片段，等待下一段合并；超过该时长没有新语音就按片段输出。
-const FRAGMENT_HOLD: Duration = Duration::from_millis(900);
-/// 合并后的字幕段最多比 `maxSegmentMs` 多出的时长。
-const FRAGMENT_MERGE_SLACK_MS: u32 = 4000;
 #[derive(Clone, Debug, PartialEq)]
 pub enum PipelineEvent {
     Subtitle { segment: SubtitleSegment, interim_id: u64 }, Interim(InterimSubtitle), State(PipelineState), Level(f32),
@@ -74,7 +70,7 @@ struct Pipeline {
     audio: Arc<AudioSettings>, asr_key: String, keep_audio: bool,
 }
 fn segmenter_config(audio: &AudioSettings) -> SegmenterConfig {
-    SegmenterConfig { sample_rate: TARGET_SAMPLE_RATE, silence_ms: audio.silence_ms, min_speech_ms: audio.min_speech_ms, max_segment_ms: audio.max_segment_ms, threshold: audio.threshold }
+    SegmenterConfig { sample_rate: TARGET_SAMPLE_RATE, silence_ms: audio.silence_ms, min_speech_ms: audio.min_speech_ms, max_segment_ms: (!audio.auto_segment).then_some(audio.max_segment_ms), threshold: audio.threshold }
 }
 impl Pipeline {
     fn start(&self, source: Box<dyn AudioSource + Send>, source_factory: SourceProvider, auto_reconnect: bool, effective: LiveSessionConfig) -> AppResult<PipelineState> {
@@ -370,20 +366,6 @@ fn streaming_detected_language(ctx: &WorkerContext, stream: &(dyn crate::provide
     if ctx.cfg.source_lang == "auto" { stream.detected_language() } else { Some(ctx.cfg.source_lang.clone()) }
 }
 fn throttle_ready_at() -> Instant { Instant::now().checked_sub(PARTIAL_THROTTLE).unwrap_or_else(Instant::now) }
-fn should_hold_fragment(segment: &RecognizedSegment, max_segment_ms: u32) -> bool {
-    segment.duration_ms < max_segment_ms && !segment_text::ends_sentence_punctuation(&segment.text)
-}
-fn merge_recognized_segments(mut first: RecognizedSegment, next: RecognizedSegment) -> RecognizedSegment {
-    // 记录最后一段的 interimId：最终字幕事件据此一次收起所有已合并的待翻译占位。
-    first.interim_id = next.interim_id;
-    first.samples.extend(next.samples);
-    first.text = segment_text::join_text(&first.text, &next.text);
-    first.duration_ms = first.duration_ms.saturating_add(next.duration_ms);
-    first.asr_ms = first.asr_ms.saturating_add(next.asr_ms);
-    first.endpoint_wait_ms = first.endpoint_wait_ms.saturating_add(next.endpoint_wait_ms);
-    first.detected_lang = first.detected_lang.or(next.detected_lang);
-    first
-}
 /// 流式 partial 的推测翻译：防抖 ~350ms 后异步翻译，不阻塞识别循环；`generation` 变化（新 partial / 端点 / 取消）
 /// 时丢弃过期结果，失败静默忽略，且不记录用量（最终字幕段走正式翻译与用量记录）。
 #[allow(clippy::too_many_arguments)]
@@ -411,8 +393,6 @@ async fn consume_streaming(control: CaptureControl, finalized: Arc<AtomicBool>, 
         Ok(stream) => stream,
         Err(err) => { ctx.emit_error("识别", err.to_string()); worker.drain(&ctx, &finalized).await; return; }
     };
-    let merge_max_ms = stream_config.max_segment_ms.saturating_add(FRAGMENT_MERGE_SLACK_MS);
-    let mut held: Option<(RecognizedSegment, Instant)> = None;
     let (mut asr_state, mut pending) = (AsrSessionState::default(), Vec::<f32>::new());
     let mut interim_id = 0u64;
     let mut last_speech_at: Option<Instant> = None;
@@ -490,34 +470,7 @@ async fn consume_streaming(control: CaptureControl, finalized: Arc<AtomicBool>, 
                     }
                     if ctx.is_cancelled() { break 'outer; }
                     let segment = RecognizedSegment { interim_id, ts_ms, text, detected_lang, duration_ms, samples, started, asr_ms, endpoint_wait_ms };
-                    let mut outgoing = None;
-                    if stream_config.auto_segment {
-                        match held.take() {
-                            Some((pending, _)) if pending.duration_ms.saturating_add(segment.duration_ms) <= merge_max_ms => {
-                                let merged = merge_recognized_segments(pending, segment);
-                                if segment_text::ends_sentence_punctuation(&merged.text) || merged.duration_ms >= merge_max_ms { outgoing = Some(merged); }
-                                else { held = Some((merged, Instant::now())); }
-                            }
-                            Some((pending, _)) => {
-                                if !worker.send(pending).await { break 'outer; }
-                                if should_hold_fragment(&segment, stream_config.max_segment_ms) { held = Some((segment, Instant::now())); }
-                                else { outgoing = Some(segment); }
-                            }
-                            None => {
-                                if should_hold_fragment(&segment, stream_config.max_segment_ms) { held = Some((segment, Instant::now())); }
-                                else { outgoing = Some(segment); }
-                            }
-                        }
-                    } else { outgoing = Some(segment); }
-                    if let Some(segment) = outgoing { if !worker.send(segment).await { break 'outer; } }
-                }
-            }
-            if let Some((pending, since)) = held.as_ref() {
-                let current_ms = stream.segment_duration_ms();
-                let expired = current_ms == 0 && since.elapsed() >= FRAGMENT_HOLD;
-                let too_long = current_ms > 0 && pending.duration_ms.saturating_add(current_ms) > merge_max_ms;
-                if expired || too_long {
-                    if let Some((segment, _)) = held.take() { if !worker.send(segment).await { break 'outer; } }
+                    if !worker.send(segment).await { break 'outer; }
                 }
             }
             continue;
@@ -525,7 +478,6 @@ async fn consume_streaming(control: CaptureControl, finalized: Arc<AtomicBool>, 
         if control.closed.load(Ordering::SeqCst) { break; }
         control.notify.notified().await;
     }
-    if let Some((segment, _)) = held.take() { let _ = worker.send(segment).await; }
     worker.drain(&ctx, &finalized).await;
 }
 fn close_history_session(cfg: &WorkerConfig) {
@@ -1179,7 +1131,7 @@ mod tests {
         assert_eq!(whole.len(), 1);
         assert_eq!(whole[0].original, "Hello, world. How are you?");
     }
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn streaming_auto_segment_merges_clause_fragments() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn streaming_auto_segment_never_merges_fragments() {
         struct FragmentStream { texts: VecDeque<&'static str>, accepted: usize, samples: Vec<f32> }
         struct FragmentAsr;
         impl StreamingRecognizer for FragmentAsr {
@@ -1209,14 +1161,20 @@ mod tests {
         let mut settings = test_settings(); settings.audio.auto_segment = true; settings.audio.noise_suppression = false; settings.audio.auto_gain = false;
         run_once(&h, &settings).await;
         let segments = subtitles(&h.events);
-        assert_eq!(segments.len(), 1);
-        assert_eq!(segments[0].original, "Verification, Both runtime and formal are great tools.");
+        assert_eq!(segments.iter().map(|s| s.original.as_str()).collect::<Vec<_>>(), vec!["Verification,", "Both runtime and formal", "are great tools."]);
         let interim_ids: Vec<u64> = h.events.lock().unwrap().iter().filter_map(|e| match e { PipelineEvent::Interim(i) => Some(i.interim_id), _ => None }).collect();
         assert_eq!(interim_ids, vec![1, 2, 3]);
-        assert!(any_event(&h.events, |e| matches!(e, PipelineEvent::Subtitle { interim_id, .. } if *interim_id == 3)));
+        let subtitle_ids: Vec<u64> = h.events.lock().unwrap().iter().filter_map(|e| match e { PipelineEvent::Subtitle { interim_id, .. } => Some(*interim_id), _ => None }).collect();
+        assert_eq!(subtitle_ids, vec![1, 2, 3]);
         let calls = translator.calls.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].text, "Verification, Both runtime and formal are great tools.");
+        assert_eq!(calls.iter().map(|call| call.text.as_str()).collect::<Vec<_>>(), vec!["Verification,", "Both runtime and formal", "are great tools."]);
+    }
+    #[test]
+    fn segmenter_config_respects_auto_segment_mode() {
+        let auto = AudioSettings { auto_segment: true, ..AudioSettings::default() };
+        assert_eq!(segmenter_config(&auto).max_segment_ms, None);
+        let manual = AudioSettings { auto_segment: false, ..auto };
+        assert_eq!(segmenter_config(&manual).max_segment_ms, Some(manual.max_segment_ms));
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn import_media_auto_segment_splits_text_and_keeps_timeline() {
         let dir = tempfile::tempdir().unwrap(); let wav_path = dir.path().join("talk.wav"); let mut writer = hound::WavWriter::create(&wav_path, hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int }).unwrap();

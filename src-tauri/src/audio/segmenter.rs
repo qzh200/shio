@@ -3,8 +3,9 @@ use crate::audio::pcm::rms;
 use std::collections::VecDeque;
 const PRE_ROLL_MS: u32 = 250; const SPLIT_WINDOW_MS: u32 = 600;
 const NOISE_FLOOR_WINDOW_MS: u32 = 3000; const NOISE_FLOOR_FACTOR: f32 = 1.8;
+/// `max_segment_ms` 为 `None` 表示自动分段模式：不按最长时长强制切分，只由静音端点或内容算法决定。
 #[derive(Clone, Debug, PartialEq)]
-pub struct SegmenterConfig { pub sample_rate: u32, pub silence_ms: u32, pub min_speech_ms: u32, pub max_segment_ms: u32, pub threshold: f32 }
+pub struct SegmenterConfig { pub sample_rate: u32, pub silence_ms: u32, pub min_speech_ms: u32, pub max_segment_ms: Option<u32>, pub threshold: f32 }
 struct Speech { buf: Vec<f32>, speech_ms: u32, silence_run_ms: u32, levels: VecDeque<(usize, f32)> }
 pub struct Segmenter {
     config: SegmenterConfig, frame_len: usize, frame_ms: u32, max_samples: usize, pre_roll_samples: usize, split_window_samples: usize,
@@ -14,7 +15,7 @@ pub struct Segmenter {
 impl Segmenter {
     pub fn new(config: SegmenterConfig) -> Self {
         let rate = config.sample_rate as usize; let frame_len = (rate / 50).max(1); let frame_ms = (frame_len as u32 * 1000 / config.sample_rate.max(1)).max(1);
-        let (max_samples, pre_roll_samples, split_window_samples) = (config.max_segment_ms as usize * rate / 1000, PRE_ROLL_MS as usize * rate / 1000, SPLIT_WINDOW_MS as usize * rate / 1000);
+        let (max_samples, pre_roll_samples, split_window_samples) = (config.max_segment_ms.map(|ms| ms as usize * rate / 1000).unwrap_or(usize::MAX), PRE_ROLL_MS as usize * rate / 1000, SPLIT_WINDOW_MS as usize * rate / 1000);
         let (level_history, floor_window) = ((SPLIT_WINDOW_MS / frame_ms) as usize + 2, (NOISE_FLOOR_WINDOW_MS / frame_ms) as usize);
         Self {
             config, frame_len, frame_ms, max_samples: max_samples.max(1), pre_roll_samples, split_window_samples, level_history, floor_window, frame_index: 0,
@@ -102,7 +103,7 @@ impl Segmenter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn cfg(max_segment_ms: u32) -> SegmenterConfig { SegmenterConfig { sample_rate: 16_000, silence_ms: 100, min_speech_ms: 200, max_segment_ms, threshold: 0.012 } } fn tone(ms: u32) -> Vec<f32> { (0..(16 * ms)).map(|i| ((i as f32) * 0.17).sin() * 0.3).collect() }
+    fn cfg(max_segment_ms: u32) -> SegmenterConfig { SegmenterConfig { sample_rate: 16_000, silence_ms: 100, min_speech_ms: 200, max_segment_ms: Some(max_segment_ms), threshold: 0.012 } } fn tone(ms: u32) -> Vec<f32> { (0..(16 * ms)).map(|i| ((i as f32) * 0.17).sin() * 0.3).collect() }
     fn silence(ms: u32) -> Vec<f32> { vec![0.0; (16 * ms) as usize] } fn low_noise(ms: u32, amp: f32) -> Vec<f32> { (0..(16 * ms)).map(|i| ((((i as f32 * 12.9898).sin() * 43758.547).fract() * 2.0) - 1.0) * amp).collect() } fn feed(s: &mut Segmenter, parts: &[Vec<f32>]) -> Vec<Vec<f32>> { parts.iter().flat_map(|p| s.push(p)).collect() }
     #[test]
     fn vad_segments_speech_handles_noise_flush_and_chunks() {
@@ -131,6 +132,18 @@ mod tests {
         out.extend(s.push(&tone(200)));
         out.extend(s.push(&silence(300)));
         assert!(!out.is_empty() && out.iter().all(|seg| !seg.is_empty()));
+    }
+    #[test]
+    fn unlimited_segmenter_does_not_split_on_duration() {
+        let config = SegmenterConfig { max_segment_ms: None, ..cfg(600) };
+        let mut s = Segmenter::new(config);
+        let _ = s.push(&silence(100));
+        let out = s.push(&tone(2500));
+        assert!(out.is_empty(), "无时长上限时连续语音不应被强制切分");
+        assert!(s.pending_speech().len() >= 16 * 2500);
+        let mut ended = s.push(&silence(300));
+        assert_eq!(ended.len(), 1);
+        assert!(ended.remove(0).len() >= 16 * 2500);
     }
     #[test]
     fn pending_speech_tracks_current_segment_and_split_tail() {
