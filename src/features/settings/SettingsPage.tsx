@@ -5,7 +5,6 @@ import { toErrorMessage } from "@/lib/api/errors";
 import { SETTINGS_SECTION_ICONS } from "@/lib/icons";
 import { useI18n } from "@/lib/i18n";
 import { SETTINGS_SECTION_LABELS, type SettingsSectionId } from "@/lib/navigation";
-import { cn } from "@/lib/utils";
 import type { Settings, SettingsResetSection } from "@/types";
 import { usePipeline } from "@/features/live/usePipeline";
 import { Button } from "@/components/ui/button";
@@ -78,9 +77,8 @@ export function SettingsPage({ section }: SettingsPageProps) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-5 pt-4"><div className="flex w-full max-w-[960px] min-w-0 flex-col gap-4">
-        <div className="relative flex flex-wrap items-start justify-between gap-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           {restartPending ? <div role="status" className="flex min-w-0 flex-1 items-start gap-2.5 rounded-xl border border-warning/25 bg-warning/[0.08] px-3.5 py-2.5 text-xs leading-relaxed text-warning-text"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /><p className="min-w-0 flex-1">{t("更改已保存，将在下次会话生效。")}</p><BusyButton variant="outline" size="sm" className="h-6 shrink-0 px-2 text-[11px]" icon={RefreshCw} busy={restarting} onClick={() => setConfirmRestart(true)}>{t("重启会话应用")}</BusyButton></div> : null}
-          {saveStatus.pending > 0 ? <span role="status" className={cn("flex shrink-0 items-center gap-1.5 text-[11.5px] leading-4 text-ink-faint", restartPending ? "self-center" : "absolute right-0 top-0")}><LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />{t("保存中…")}</span> : null}
         </div>
         <SettingsSection id={section} title={t(SETTINGS_SECTION_LABELS[section])} description={t(SECTION_DESCRIPTIONS[section])} action={isResettableSection(section) ? <BusyButton variant="ghost" size="sm" className="h-7 px-2 text-xs text-ink-muted" icon={RotateCcw} onClick={() => setResetTarget(section)}>{t("恢复本节默认")}</BusyButton> : undefined}>{SECTIONS[section](settings, running)}</SettingsSection>
       </div></div>

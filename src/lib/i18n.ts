@@ -220,7 +220,7 @@ export const EN_MESSAGES: Record<string, string> = {
   "留空则导出未加密备份": "Leave empty for an unencrypted backup", "填写口令后整个备份包会使用 Argon2 + AES-GCM 加密，恢复时需要输入相同口令。": "With a passphrase the whole backup is encrypted with Argon2 + AES-GCM; the same passphrase is required to restore.", "开始备份": "Start Backup", "备份口令（如已加密）": "Backup Passphrase (if encrypted)", "未加密备份可留空": "Leave empty for unencrypted backups",
   "如果备份时设置了口令，请输入相同口令；未加密的备份直接留空。": "Enter the passphrase set during backup; leave empty for unencrypted backups.",
   "隐私模式：不保存历史": "Privacy Mode: History Off", "关闭隐私模式": "Disable Privacy Mode", "开启隐私模式": "Enable Privacy Mode",
-  "已关闭隐私模式": "Privacy mode disabled", "已开启隐私模式，不保存历史记录": "Privacy mode enabled; history will not be saved", "保存中…": "Saving…", "会话已重启": "Session restarted", "重启会话失败": "Failed to restart session",
+  "已关闭隐私模式": "Privacy mode disabled", "已开启隐私模式，不保存历史记录": "Privacy mode enabled; history will not be saved", "会话已重启": "Session restarted", "重启会话失败": "Failed to restart session",
   "重启会话应用": "Restart session to apply", "下次会话生效": "Takes effect next session", "模型配置": "Model configuration", "试音 3 秒": "Test audio (3s)", "会话进行中无法试音": "Audio test is unavailable while a session is running",
   "正在采集并识别…": "Capturing and recognizing…", "使用当前音频来源与识别配置采集 3 秒语音。": "Captures 3 seconds of audio using the current audio source and recognition settings.", "试音结果": "Audio test result", "电平 {rms} · 阈值 {threshold}": "Level {rms} · threshold {threshold}", "峰值 {peak}": "Peak {peak}",
   "有效语音 {voicedMs} ms / 共 {durationMs} ms": "Voiced {voicedMs} ms / {durationMs} ms total", "未识别到语音": "No speech recognized", "试音失败：{failure}": "Audio test failed: {failure}",
