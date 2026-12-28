@@ -22,6 +22,7 @@ export const EN_MESSAGES: Record<string, string> = {
   "{count} 条": "{count} items", "{count} 段": "{count} segments", "系统声音": "System Audio", "麦克风": "Microphone", "系统声音 + 麦克风": "System + Microphone",
   "指定应用": "Application", "实时翻译": "Live", "历史记录": "History", "设置": "Settings", "音频": "Audio",
   "语音识别": "Speech Recognition", "翻译服务": "Translation", "网络代理": "Network Proxy", "悬浮窗": "Overlay", "外观与行为": "Appearance & Behavior",
+  "纯净模式": "Pure Mode", "进入纯净模式": "Enter pure mode", "退出纯净模式": "Exit pure mode",
   "快捷键": "Shortcuts", "识别与翻译": "Recognition & Translation",
   "待机": "Idle", "监听中": "Listening", "已暂停": "Paused", "翻译中": "Translating",
   "错误": "Error", "重连中": "Reconnecting", "本地 Whisper": "Local Whisper", "OpenAI 兼容": "OpenAI-compatible", "Sherpa 本地": "Sherpa Local",

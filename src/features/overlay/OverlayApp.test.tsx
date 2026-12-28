@@ -46,6 +46,21 @@ describe("OverlayApp", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_session", { resume: false }));
     expect(await screen.findByText("监听中")).toBeInTheDocument(); expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
   });
+  it("toggles pure mode so only subtitles and background remain", async () => {
+    const user = userEvent.setup(); await ready();
+    const toggle = screen.getByRole("button", { name: "纯净模式" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByText("等待音频…")).toBeInTheDocument();
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("overlay-top-bar")).toHaveClass("opacity-0", "pointer-events-none");
+    expect(screen.queryByText("等待音频…")).not.toBeInTheDocument();
+    await emit(["pipeline-state", RUNNING_STATE], ["subtitle", SEGMENT]);
+    expect(screen.getByTestId("overlay-line-7")).toBeInTheDocument();
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("overlay-top-bar")).not.toHaveClass("opacity-0");
+  });
   it("renders translated lines, secondary translation and direction chips from subtitle events", async () => {
     await ready(overlay({ directionLabels: true })); await emit(["pipeline-state", RUNNING_STATE], ["subtitle", SEGMENT]);
     const line = await screen.findByTestId("overlay-line-7");
