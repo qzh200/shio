@@ -30,11 +30,12 @@ const SEGMENT: SubtitleSegment = {
   id: 7, sessionId: 1, tsMs: 1_700_000_000_000, original: "hello", translated: "你好", translatedSecondary: "こんにちは", detectedLang: "en", targetLang: "zh-CN",
   durationMs: 900, latencyMs: 200, edited: false, translationSkipped: false, asrMs: 0, translateMs: 0,
 };
-async function ready(settings = makeSettings(), overrides: Record<string, unknown> = {}) {
+const translated = () => { const base = makeSettings(); return makeSettings({ translation: { ...base.translation, enabled: true } }); };
+async function ready(settings = translated(), overrides: Record<string, unknown> = {}) {
   setupInvoke(settings, overrides); renderWithProviders(<OverlayApp />); await screen.findByText("等待音频…");
 }
 const emit = (...events: Array<Parameters<typeof bus.emit>>) => act(async () => { for (const [name, payload] of events) bus.emit(name, payload); });
-const overlay = (patch: Partial<Settings["overlay"]>) => makeSettings({ overlay: { ...makeSettings().overlay, ...patch } });
+const overlay = (patch: Partial<Settings["overlay"]>) => { const base = translated(); return { ...base, overlay: { ...base.overlay, ...patch } }; };
 beforeEach(() => { invokeMock.mockReset(); bus.reset(); setupInvoke(makeSettings()); });
 afterEach(() => { window.history.replaceState({}, "", "/"); });
 describe("OverlayApp", () => {

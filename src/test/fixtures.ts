@@ -15,7 +15,7 @@ export function makeSettings(overrides: Partial<Settings> = {}): Settings {
       provider: "google", sourceLanguage: "auto", targetLanguage: "zh-CN", deepl: { apiKey: "", pro: false },
       llm: { baseUrl: "http://localhost:11434/v1", apiKey: "", model: "qwen3:4b-instruct-2507-q4_K_M", temperature: 0.2, maxTokens: 0, contextSize: 4, promptTemplate: "", domainPreset: "general" },
       custom: { url: "", apiKey: "", headers: [] }, retryMaxAttempts: 3, retryBaseDelayMs: 500, cacheEnabled: true, bidirectional: false,
-      secondaryTargetLanguage: "en", enabled: true, speculativeTranslation: true,
+      secondaryTargetLanguage: "en", enabled: false, speculativeTranslation: true,
     },
     proxy: { mode: "auto", url: "" },
     overlay: {

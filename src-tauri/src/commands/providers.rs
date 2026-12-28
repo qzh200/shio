@@ -281,7 +281,7 @@ mod tests {
     use crate::providers::whisper_models::MIN_MODEL_BYTES;
     fn write_model(path: &Path, len: usize) { std::fs::create_dir_all(path.parent().unwrap()).unwrap(); std::fs::write(path, vec![0u8; len]).unwrap(); }
     fn ready_settings() -> (tempfile::TempDir, Settings) {
-        let dir = tempfile::tempdir().unwrap(); let mut s = Settings::default(); s.asr.provider = AsrProviderKind::WhisperLocal;
+        let dir = tempfile::tempdir().unwrap(); let mut s = Settings::default(); s.asr.provider = AsrProviderKind::WhisperLocal; s.translation.enabled = true;
         s.asr.local.model_path = { let p = dir.path().join("ggml-large-v3-turbo-q5_0.bin"); write_model(&p, MIN_MODEL_BYTES as usize); p }.to_string_lossy().into_owned(); (dir, s)
     }
     fn code(item: &ReadinessItem, ready: bool, code: &str) { assert_eq!((item.ready, item.code.as_str()), (ready, code)); }
@@ -302,7 +302,7 @@ mod tests {
             (TranslationProviderKind::Google, "translation.ready", "可直接使用", |_| {}),
         ];
         for (kind, missing_code, missing_detail, fill) in cases {
-            s.translation = TranslationSettings::default(); s.translation.provider = kind;
+            s.translation = TranslationSettings::default(); s.translation.enabled = true; s.translation.provider = kind;
             if kind == TranslationProviderKind::Llm { s.translation.llm.base_url = " ".into(); }
             if kind == TranslationProviderKind::Google {
                 let report = evaluate_readiness(&s); assert_eq!((report.translation.ready, report.translation.code.as_str(), report.translation.detail.as_str(), report.issues.len()), (true, missing_code, missing_detail, 0), "{kind:?}");

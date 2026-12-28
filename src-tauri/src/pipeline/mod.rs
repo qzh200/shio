@@ -990,7 +990,7 @@ mod tests {
     fn tone(ms: u32) -> Vec<f32> { (0..(16 * ms)).map(|i| ((i as f32) * 0.17).sin() * 0.3).collect() }
     fn silence(ms: u32) -> Vec<f32> { vec![0.0; (16 * ms) as usize] }
     fn speech_chunks() -> Vec<Vec<f32>> { vec![silence(100), tone(300), silence(400)] }
-    fn test_settings() -> Settings { let mut s = Settings::default(); s.audio.auto_reconnect = false; s.audio.silence_ms = 150; s.audio.min_speech_ms = 100; s.audio.max_segment_ms = 6000; s.history.enabled = true; s.history.keep_audio = false; s }
+    fn test_settings() -> Settings { let mut s = Settings::default(); s.audio.auto_reconnect = false; s.audio.silence_ms = 150; s.audio.min_speech_ms = 100; s.audio.max_segment_ms = 6000; s.history.enabled = true; s.history.keep_audio = false; s.translation.enabled = true; s }
     struct FakeSource { chunks: VecDeque<Vec<f32>>, stopped: Arc<AtomicBool> }
     impl AudioSource for FakeSource {
         fn next_chunk(&mut self) -> AppResult<Option<Vec<f32>>> { if self.stopped.load(Ordering::SeqCst) { return Ok(None); } Ok(self.chunks.pop_front()) }

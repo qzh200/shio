@@ -107,7 +107,7 @@ impl Default for TranslationSettings {
         Self {
             provider: TranslationProviderKind::Google, source_language: "auto".into(), target_language: "zh-CN".into(), deepl: DeepLConfig::default(),
             llm: LlmConfig::default(), retry_max_attempts: 3, retry_base_delay_ms: 500, cache_enabled: true,
-            bidirectional: false, secondary_target_language: "en".into(), enabled: true, speculative_translation: true,
+            bidirectional: false, secondary_target_language: "en".into(), enabled: false, speculative_translation: true,
             custom: CustomConfig::default(),
         }
     }

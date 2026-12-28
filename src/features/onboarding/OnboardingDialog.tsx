@@ -59,7 +59,7 @@ export function OnboardingDialog({ settings }: OnboardingDialogProps) {
   const queryClient = useQueryClient();
   const [current, setCurrent] = useState(settings);
   const [step, setStep] = useState(0);
-  const [mode, setMode] = useState<"original" | "bilingual">("original");
+  const [mode, setMode] = useState<"original" | "bilingual">(settings.translation.enabled ? "bilingual" : "original");
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [captureFeedback, setCaptureFeedback] = useState<CaptureFeedback | null>(null);
   const [translationFeedback, setTranslationFeedback] = useState<TestFeedback | null>(null);
@@ -114,6 +114,7 @@ export function OnboardingDialog({ settings }: OnboardingDialogProps) {
   const changeMode = (value: typeof mode) => {
     setTranslationFeedback(null);
     setMode(value);
+    void changeSettings({ translation: { enabled: value === "bilingual" } });
   };
   const markOnboarded = (action: "skip" | "finish") => withPending(action, () => applyPatch(action === "finish"
     ? { general: { onboarded: true }, translation: { enabled: bilingual } }

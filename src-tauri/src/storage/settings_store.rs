@@ -57,7 +57,7 @@ mod tests {
     }
     #[test]
     fn legacy_json_migrates_process_name_and_fills_defaults() { let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("settings.json"); std::fs::write(&path, r#"{"audio":{"source":"process","processName":"chrome.exe"}}"#).unwrap();
-        let loaded = SettingsStore::new(path.clone()).load(); assert_eq!(loaded.audio.process_names, vec!["chrome.exe".to_string()]); assert!(loaded.audio.exclude_processes.is_empty() && loaded.audio.noise_suppression && !loaded.audio.auto_start_on_voice && loaded.translation.enabled);
+        let loaded = SettingsStore::new(path.clone()).load(); assert_eq!(loaded.audio.process_names, vec!["chrome.exe".to_string()]); assert!(loaded.audio.exclude_processes.is_empty() && loaded.audio.noise_suppression && !loaded.audio.auto_start_on_voice && !loaded.translation.enabled);
         assert_eq!((loaded.overlay.layout, loaded.overlay.style_preset), (crate::domain::settings::OverlayLayout::Stacked, crate::domain::settings::OverlayStylePreset::Classic)); std::fs::write(&path, r#"{"audio":{"source":"microphone"},"general":{"theme":"dark"}}"#).unwrap(); let loaded = SettingsStore::new(path).load();
         assert_eq!((loaded.audio.source, loaded.general.theme, loaded.general.shortcuts), (AudioSourceKind::Microphone, crate::domain::settings::ThemeMode::Dark, Default::default()));
     }

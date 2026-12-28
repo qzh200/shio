@@ -11,6 +11,7 @@ const invokeMock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 
 const settings = makeSettings();
+const bilingual = makeSettings({ translation: { ...settings.translation, enabled: true } });
 const asrReady = { ready: true, code: "asr.model_ready", detail: "模型已就绪" };
 const translationReady = { ready: true, code: "translation.ready", detail: "可直接使用" };
 const readyReadiness: EngineReadiness = { asr: asrReady, translation: translationReady, issues: [] };
@@ -184,6 +185,38 @@ describe("OnboardingDialog", () => {
     expect(captureButton()).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "重新检测" }));
     await waitFor(() => expect(captureButton()).toBeEnabled());
+  });
+
+  it("starts in bilingual mode when translation is already enabled", async () => {
+    const user = await open({}, bilingual);
+    await next(user);
+    expect(screen.getByRole("button", { name: "双语" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "仅原文" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "测试翻译" })).toBeInTheDocument();
+  });
+
+  it("persists subtitle mode changes immediately so the description always matches the translation setting", async () => {
+    const user = await open();
+    await next(user);
+    expect(screen.getByRole("button", { name: "仅原文" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("仅显示识别原文，无需配置翻译服务。之后也可在设置中开启翻译。")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "双语" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { translation: { enabled: true } } }));
+    expect(await screen.findByText(/可选测试：向 Google 翻译/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "仅原文" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "仅原文" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { translation: { enabled: false } } }));
+    expect(screen.getByText("仅显示识别原文，无需配置翻译服务。之后也可在设置中开启翻译。")).toBeInTheDocument();
+  });
+
+  it("keeps the chosen subtitle mode when skipping after switching modes", async () => {
+    const user = await open({}, bilingual);
+    await next(user);
+    await user.click(screen.getByRole("button", { name: "仅原文" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { translation: { enabled: false } } }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "跳过引导" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "跳过引导" }));
+    expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { general: { onboarded: true } } });
   });
 
   it("lets users explicitly skip without changing translation mode", async () => {

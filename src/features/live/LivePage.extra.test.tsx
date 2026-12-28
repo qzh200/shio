@@ -18,10 +18,11 @@ const RUNNING: PipelineState = { running: true, sessionId: 1, phase: "listening"
 const SEGMENT: SubtitleSegment = { id: 1, sessionId: 1, tsMs: 1_700_000_000_000, original: "hello", translated: "你好", translatedSecondary: null, detectedLang: "en", targetLang: "zh-CN", durationMs: 900, latencyMs: 200, edited: false, translationSkipped: false, asrMs: 0, translateMs: 0 };
 const FAILED: SubtitleSegment = { ...SEGMENT, id: 2, tsMs: SEGMENT.tsMs + 1000, original: "world", translated: null, translationSkipped: false };
 const OPEN_SESSION = { id: 5, startedAt: "2026-12-25T10:00:00+08:00", endedAt: null, sourceLang: "en", targetLang: "zh-CN", title: null, favorite: false, segmentCount: 2, preview: "上次内容" };
+function translatedSettings() { const base = makeSettings(); return makeSettings({ translation: { ...base.translation, enabled: true } }); }
 
 function setupInvoke(overrides: Record<string, unknown> = {}) {
   invokeMock.mockImplementation(handleInvoke({
-    get_settings: makeSettings(), pipeline_state: IDLE_PIPELINE_STATE, last_open_session: null, list_audio_devices: [], list_audio_processes: [], engine_readiness: READY,
+    get_settings: translatedSettings(), pipeline_state: IDLE_PIPELINE_STATE, last_open_session: null, list_audio_devices: [], list_audio_processes: [], engine_readiness: READY,
     import_media_file: null, cancel_media_import: true,
     start_session: RUNNING, stop_session: IDLE_PIPELINE_STATE, pause_session: { ...RUNNING, phase: "paused" }, resume_session: RUNNING, patch_settings: makeSettings(),
     retry_live_segments: [{ ...FAILED, translated: "世界" }], end_open_session: undefined, export_session: "C:\\exports\\srt.srt", delete_session: undefined, ...overrides,
@@ -36,7 +37,7 @@ describe("LivePage extra interactions", () => {
     const user = userEvent.setup();
     const defaults = makeSettings();
     const privateRun: PipelineState = { ...RUNNING, sessionId: -2, effective: { asrProvider: "sherpa", targetLanguage: "zh-CN", saveHistory: false, keepAudio: false } };
-    setupInvoke({ get_settings: makeSettings({ history: { ...defaults.history, enabled: false } }), start_session: privateRun,
+    setupInvoke({ get_settings: makeSettings({ history: { ...defaults.history, enabled: false }, translation: { ...defaults.translation, enabled: true } }), start_session: privateRun,
       stop_session: { ...privateRun, running: false, phase: "idle" }, export_live_subtitles: "C:\\exports\\private.txt" });
     await renderLive();
     await user.click(await screen.findByRole("button", { name: "只看原文" }));
