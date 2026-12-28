@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref, type UIEvent } from "react";
 import { AnimatePresence, motion, useReducedMotion, type Transition } from "framer-motion";
-import { ArrowDown, AudioLines, Eye, EyeOff, GripHorizontal, Lock, Minus, PanelTopClose, PanelTopOpen, Pause, Play, Plus, PointerOff, RotateCcw, Settings as SettingsIcon, ShieldOff, Square, TriangleAlert, Unlock, type LucideIcon } from "lucide-react";
+import { ArrowDown, AudioLines, Eye, EyeOff, Lock, Minus, PanelTopClose, PanelTopOpen, Pause, Play, Plus, PointerOff, RotateCcw, Settings as SettingsIcon, ShieldOff, Square, TriangleAlert, Unlock, type LucideIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ContextMenu, useContextMenu, type ContextMenuItem } from "@/components/layout/ContextMenu";
@@ -97,7 +97,7 @@ export function OverlayCard({
       <OverlayContent style={contentStyle}>
         <OverlayTopBar dragAttr={dragAttr} className={cn(topBarCls, settings.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing")}>
           <div {...dragAttr} className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch">
-            {settings.locked ? <Lock className="pointer-events-none h-3 w-3 shrink-0 opacity-60" aria-hidden="true" /> : <GripHorizontal className="pointer-events-none h-3.5 w-3.5 shrink-0 opacity-50" aria-hidden="true" />}
+            {settings.locked ? <Lock className="pointer-events-none h-3 w-3 shrink-0 opacity-60" aria-hidden="true" /> : null}
             <span data-testid="overlay-status-dot" aria-hidden="true" className={cn("pointer-events-none h-2 w-2 shrink-0 rounded-full", meta.dot, pulse && "motion-safe:animate-pulse")} />
             <span role="status" aria-live="polite" className="pointer-events-none shrink-0 font-medium text-ink/85">{t(meta.label)}</span>
             {state.running ? <LevelBars level={level} /> : null}
@@ -108,7 +108,6 @@ export function OverlayCard({
             <OverlayIconButton label={t("悬浮窗设置")} tooltip={t("在主窗口中打开悬浮窗设置")} onClick={onOpenOverlaySettings}><SettingsIcon className="h-3.5 w-3.5" aria-hidden="true" /></OverlayIconButton>
             {translationEnabled ? (
               <div role="group" aria-label={t("显示")} className="flex items-center gap-1.5">
-                <span aria-hidden="true" className="pl-1 text-[10.5px] text-ink-faint">{t("显示")}</span>
                 <OverlayToggleChip label={t("显示译文")} text={t("译文")} tooltip={settings.showTranslation ? t("隐藏译文") : t("显示译文")} pressed={settings.showTranslation} onClick={onToggleShowTranslation} Icon={settings.showTranslation ? Eye : EyeOff} />
                 <OverlayToggleChip label={t("显示原文")} text={t("原文")} tooltip={originalForced ? t("隐藏译文时始终显示原文") : settings.showOriginal ? t("隐藏原文") : t("显示原文")} pressed={originalShown} disabled={originalForced} onClick={onToggleShowOriginal} Icon={originalShown ? Eye : EyeOff} />
               </div>
