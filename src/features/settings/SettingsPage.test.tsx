@@ -76,7 +76,7 @@ describe("SettingsPage", () => {
     expect(screen.queryByText("已保存")).not.toBeInTheDocument(); expect(screen.queryByText("保存中…")).not.toBeInTheDocument();
   });
   it("runs an audio capture test and renders level, duration and recognized text", async () => {
-    const user = userEvent.setup(); renderPage("audio"); await screen.findByRole("heading", { name: "音频" }); expect(screen.getByText("切换会重启会话")).toBeInTheDocument(); await user.click(screen.getByRole("button", { name: "试音 3 秒" })); expect(await screen.findByText(/试音结果/)).toBeInTheDocument(); expect(screen.getByText(/电平 5.0% · 阈值 1.0%/)).toBeInTheDocument(); expect(screen.getByText("你好世界")).toBeInTheDocument();
+    const user = userEvent.setup(); renderPage("audio"); await screen.findByRole("heading", { name: "音频" }); expect(screen.getByText("切换会重启会话")).toBeInTheDocument(); await user.click(screen.getByRole("button", { name: "试音 3 秒" })); expect(await screen.findByText(/试音结果/)).toBeInTheDocument();     expect(screen.getByText(/电平 -26 dBFS · 阈值 -40 dBFS/)).toBeInTheDocument(); expect(screen.getByText("你好世界")).toBeInTheDocument();
   });
   it("shows an error panel with retry when settings fail to load", async () => {
     let attempts = 0; setupInvoke({ get_settings: () => { attempts += 1; if (attempts === 1) throw { kind: "storage", message: "数据库已损坏" }; return settings; } }); renderPage("appearance");

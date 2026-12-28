@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import type { AsrProviderKind, Settings, SettingsPatch, TranslationProviderKind } from "@/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DialogShell } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -168,12 +168,8 @@ export function OnboardingDialog({ settings }: OnboardingDialogProps) {
   ) : checkingReadiness ? <p className="flex items-center gap-2 text-xs text-ink-muted"><LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />{t("正在检测引擎…")}</p> : null;
 
   return (
-    <Dialog open onOpenChange={(nextOpen) => { if (!nextOpen) void markOnboarded("skip"); }}>
-      <DialogContent className="max-w-[600px] gap-4 p-5" onPointerDownOutside={(event) => event.preventDefault()}>
-        <DialogHeader>
-          <DialogTitle ref={headingRef} tabIndex={-1}>{stepTitle}</DialogTitle>
-          <DialogDescription>{stepDescription}</DialogDescription>
-        </DialogHeader>
+    <DialogShell open onOpenChange={(nextOpen) => { if (!nextOpen) void markOnboarded("skip"); }} className="max-w-[600px] gap-4 p-5" onPointerDownOutside={(event) => event.preventDefault()} title={stepTitle} description={stepDescription} titleRef={headingRef} titleProps={{ tabIndex: -1 }} footerClassName="items-center justify-between gap-2 border-t border-line pt-4"
+      footer={<><Button variant="ghost" size="sm" onClick={() => void markOnboarded("skip")} disabled={busy} aria-busy={pending === "skip"}>{t("跳过引导")}</Button><div className="flex items-center gap-2">{step > 0 ? <Button variant="outline" size="sm" onClick={() => setStep(step - 1)} disabled={busy}>{t("上一步")}</Button> : null}{step < 2 ? <Button size="sm" onClick={() => setStep(step + 1)} disabled={busy}>{t("下一步")}</Button> : <Button size="sm" onClick={() => void markOnboarded("finish")} disabled={busy || !canFinish} aria-busy={pending === "finish"}>{t("开始使用")}</Button>}</div></>}>
         <Progress value={((step + 1) / 3) * 100} aria-label={t("步骤 {step} / 3", { step: step + 1 })} />
         <div className="flex max-h-[54vh] flex-col gap-3 overflow-y-auto pr-1" key={step}>
           {step === 0 ? <>
@@ -253,15 +249,6 @@ export function OnboardingDialog({ settings }: OnboardingDialogProps) {
             <p className="text-xs text-ink-muted">{t("随时按 ? 查看快捷键")}</p>
           </> : null}
         </div>
-        <DialogFooter className="items-center justify-between gap-2 border-t border-line pt-4">
-          <Button variant="ghost" size="sm" onClick={() => void markOnboarded("skip")} disabled={busy} aria-busy={pending === "skip"}>{t("跳过引导")}</Button>
-          <div className="flex items-center gap-2">
-            {step > 0 ? <Button variant="outline" size="sm" onClick={() => setStep(step - 1)} disabled={busy}>{t("上一步")}</Button> : null}
-            {step < 2 ? <Button size="sm" onClick={() => setStep(step + 1)} disabled={busy}>{t("下一步")}</Button>
-              : <Button size="sm" onClick={() => void markOnboarded("finish")} disabled={busy || !canFinish} aria-busy={pending === "finish"}>{t("开始使用")}</Button>}
-          </div>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    </DialogShell>
   );
 }

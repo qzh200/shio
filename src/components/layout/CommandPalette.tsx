@@ -7,7 +7,7 @@ import { resetOverlayPosition, setOverlayClickThrough, toggleOverlay, toggleOver
 import { PAGES, type PageKey, type SettingsSectionId } from "@/lib/navigation"; import { AUDIO_SOURCE_ICONS, PAGE_ICONS, SETTINGS_SECTION_ICONS } from "@/lib/icons"; import { useI18n, type Translate } from "@/lib/i18n"; import { cn } from "@/lib/utils";
 import type { AudioSourceKind, Settings } from "@/types";
 import { usePipeline } from "@/features/live/usePipeline"; import { SETTINGS_QUERY_KEY, usePatchSettings } from "@/features/settings/useSettings";
-import { Button } from "@/components/ui/button"; import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"; import { Kbd } from "@/components/ui/kbd";
+import { Button } from "@/components/ui/button"; import { DialogShell } from "@/components/ui/dialog"; import { Kbd } from "@/components/ui/kbd";
 type Section = "最近使用" | "导航" | "会话" | "音频" | "悬浮窗" | "界面" | "设置";
 interface PaletteCommand { id: string; section: Section; label: string; hint?: string; keywords: string; icon: LucideIcon; disabled?: boolean; run: () => void | Promise<void> }
 export interface CommandPaletteProps { open: boolean; onOpenChange: (open: boolean) => void; page: PageKey; onNavigate: (page: PageKey, section?: string) => void; onOpenOnboarding: () => void | Promise<void>; onOpenShortcutHelp: () => void }
@@ -77,8 +77,7 @@ export function CommandPalette({ open, onOpenChange, page, onNavigate, onOpenOnb
     else if (key === "PageDown") { event.preventDefault(); setActiveIndex((index) => pageStep(index, 1)); } else if (key === "PageUp") { event.preventDefault(); setActiveIndex((index) => pageStep(index, -1)); }
   };
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="top-[14%] max-w-[560px] translate-y-0 gap-0 overflow-hidden p-0" onKeyDown={handleKeyDown}>
-      <DialogTitle className="sr-only">{t("命令面板")}</DialogTitle><DialogDescription className="sr-only">{t("搜索并执行页面跳转、会话控制、音频来源、悬浮窗与主题切换命令")}</DialogDescription>
+    <DialogShell open={open} onOpenChange={onOpenChange} className="mt-[calc(14vh_-_1rem)] max-w-[560px] self-start gap-0 overflow-hidden p-0" onKeyDown={handleKeyDown} title={t("命令面板")} description={t("搜索并执行页面跳转、会话控制、音频来源、悬浮窗与主题切换命令")} titleProps={{ className: "sr-only" }} descriptionProps={{ className: "sr-only" }}>
       <div className="flex items-center gap-3 border-b border-line py-3.5 pl-4 pr-12"><Search className="h-4 w-4 shrink-0 text-ink-faint" aria-hidden="true" /><input autoFocus role="combobox" aria-expanded="true" aria-controls="palette-listbox" aria-activedescendant={activeOptionId} aria-autocomplete="list" value={query} onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); }} placeholder={t("搜索命令或输入页面名称…")} aria-label={t("搜索命令")} className="h-6 min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint" /><Kbd>Esc</Kbd></div>
       {settingsQuery.isLoading ? <p role="status" className="border-b border-line px-4 py-1.5 text-[11px] text-ink-faint">{t("正在加载设置…")}</p> : settingsQuery.isError ? <div role="alert" className="flex items-center justify-between gap-2 border-b border-line px-4 py-1.5 text-[11px] text-destructive-text"><span className="min-w-0 truncate">{t("{prefix}：{error}", { prefix: t("无法加载设置"), error: toErrorMessage(settingsQuery.error) })}</span><Button variant="ghost" size="sm" className="h-6 shrink-0 px-2 text-[11px]" onClick={() => void settingsQuery.refetch()}>{t("重试")}</Button></div> : null}
       <div id="palette-listbox" role="listbox" aria-label={t("命令列表")} className="max-h-[340px] overflow-y-auto p-2">
@@ -97,6 +96,6 @@ export function CommandPalette({ open, onOpenChange, page, onNavigate, onOpenOnb
         })}
       </div>
       <footer className="flex items-center justify-between gap-3 border-t border-line px-4 py-2.5 text-[11px] text-ink-faint"><span className="flex items-center gap-2"><span className="flex items-center gap-1"><Kbd>↑</Kbd><Kbd>↓</Kbd><Kbd>Home</Kbd><Kbd>End</Kbd>{t("选择")}</span><span className="flex items-center gap-1"><Kbd>↵</Kbd>{t("执行")}</span></span><span className="flex items-center gap-1">{t("当前页面：{page}", { page: t(PAGES.find((item) => item.key === page)?.label ?? "") })}</span></footer>
-    </DialogContent></Dialog>
+    </DialogShell>
   );
 }

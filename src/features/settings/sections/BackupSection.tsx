@@ -5,7 +5,7 @@ import { backupData, restoreBackup } from "@/lib/api/history";
 import { useI18n } from "@/lib/i18n";
 import type { Settings } from "@/types";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DialogShell } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ActionCard, BusyButton, SubHeading } from "@/components/settings/fields";
@@ -14,9 +14,9 @@ export interface BackupSectionProps { settings: Settings; running: boolean }
 function PassphraseDialog({ id, open, title, description, inputLabel, placeholder, hint, confirmLabel, icon: Icon, busy, error, passphrase, onPassphraseChange, onCancel, onConfirm }: { id: string; open: boolean; title: string; description: string; inputLabel: string; placeholder: string; hint: string; confirmLabel: string; icon: LucideIcon; busy: boolean; error?: string | null; passphrase: string; onPassphraseChange: (value: string) => void; onCancel: () => void; onConfirm: () => Promise<void> | void }) {
   const { t } = useI18n();
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onCancel(); }}>
-      <DialogContent><DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>{description}</DialogDescription></DialogHeader><div className="flex flex-col gap-2"><Label htmlFor={id}>{inputLabel}</Label><Input id={id} type="password" autoComplete="off" spellCheck={false} value={passphrase} disabled={busy} placeholder={placeholder} onChange={(event) => onPassphraseChange(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void onConfirm(); } }} /><p className="text-[11px] leading-relaxed text-ink-faint">{hint}</p></div>{error ? <p role="alert" className="break-words text-xs text-destructive-text">{error}</p> : null}<DialogFooter><Button variant="outline" size="sm" onClick={onCancel} disabled={busy}>{t("取消")}</Button><Button size="sm" onClick={() => void onConfirm()} disabled={busy} aria-busy={busy}>{busy ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Icon aria-hidden="true" />}{confirmLabel}</Button></DialogFooter></DialogContent>
-    </Dialog>
+    <DialogShell open={open} onClose={onCancel} busy={busy} title={title} description={description} error={error} footer={<><Button variant="outline" size="sm" onClick={onCancel} disabled={busy}>{t("取消")}</Button><Button size="sm" onClick={() => void onConfirm()} disabled={busy} aria-busy={busy}>{busy ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Icon aria-hidden="true" />}{confirmLabel}</Button></>}>
+      <div className="flex flex-col gap-2"><Label htmlFor={id}>{inputLabel}</Label><Input id={id} type="password" autoComplete="off" spellCheck={false} value={passphrase} disabled={busy} placeholder={placeholder} onChange={(event) => onPassphraseChange(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void onConfirm(); } }} /><p className="text-[11px] leading-relaxed text-ink-faint">{hint}</p></div>
+    </DialogShell>
   );
 }
 /** 备份与恢复：把历史、设置与音频打包为可选口令加密的 ZIP 备份，或从 ZIP 备份恢复。 */

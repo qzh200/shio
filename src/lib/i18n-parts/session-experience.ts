@@ -21,6 +21,7 @@ export const SESSION_EXPERIENCE_MESSAGES = {
   "未能补译该字幕，请重试。": "Could not translate this subtitle. Try again.",
   "仅可导出内存中的最近 {count} 段，共收到 {total} 段。": "Only the latest {count} of {total} segments remain in memory and can be exported.",
   "字幕只在内存中保留，可手动导出 {count} 段。": "Subtitles are only kept in memory. You can export {count} segments manually.",
+  "本场字幕已保存，可导出或前往历史记录查看。": "Subtitles from this session are saved. Export them or open history to review.",
   "导出本场 SRT": "Export session as SRT",
   "导出本场 TXT": "Export session as TXT",
   "数值越小，停顿后越快出字幕，但说到一半也更容易被拆成两段。": "A shorter pause makes subtitles appear sooner, but may split sentences mid-thought.",

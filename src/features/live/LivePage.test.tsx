@@ -178,19 +178,20 @@ describe("LivePage", () => {
   it("keeps VAD threshold and percent on the audio level meter without a status label", async () => {
     await renderLive();
     const meter = screen.getByRole("meter", { name: "音频电平" });
-    expect(meter).toHaveAttribute("title", "当前 0% · 阈值 0.012");
+    expect(meter).toHaveAttribute("title", "当前 0% · 阈值 -38 dBFS");
     expect(meter).toHaveAttribute("aria-valuetext", "当前 0%");
     expect(screen.queryByTestId("audio-level-status")).not.toBeInTheDocument();
     expect(screen.queryByTestId("vad-threshold-label")).not.toBeInTheDocument(); expect(screen.queryByText("阈值 0.012")).not.toBeInTheDocument();
     expect(screen.getAllByTestId("vad-threshold-line")).toHaveLength(1);
     await emit(["pipeline-state", RUNNING_STATE], ["audio-level", { rms: 0.5 }]);
-    expect(meter).toHaveAttribute("aria-valuenow", "50"); expect(meter).toHaveAttribute("title", "当前 50% · 阈值 0.012");
-    expect(meter).toHaveAttribute("aria-valuetext", "当前 50%");
-    expect(screen.getByText("当前 50%")).toBeInTheDocument();
+    expect(meter).toHaveAttribute("aria-valuenow", "90"); expect(meter).toHaveAttribute("title", "当前 90% · 阈值 -38 dBFS");
+    expect(meter).toHaveAttribute("aria-valuetext", "当前 90%");
+    expect(screen.getByText("当前 90%")).toBeInTheDocument();
     await emit(["audio-level", { rms: 0.005 }]);
-    expect(meter).toHaveAttribute("aria-valuenow", "1");
+    expect(meter).toHaveAttribute("aria-valuenow", "23");
     await emit(["audio-level", { rms: 0.001 }]);
     expect(meter).toHaveAttribute("aria-valuenow", "0");
+    expect(Number.parseFloat(screen.getByTestId("vad-threshold-line").style.left)).toBeCloseTo(35.97, 1);
   });
   it("supports selecting multiple target apps for process audio", async () => {
     const user = userEvent.setup(), base = makeSettings();
@@ -232,15 +233,19 @@ describe("LivePage", () => {
     await user.click(screen.getByRole("button", { name: "确认切换" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
-  it("hides repeated session stats in the summary and shows one history CTA", async () => {
-    const onOpenHistory = vi.fn();
+  it("shows the session summary in a dialog with one history CTA and closes on navigation", async () => {
+    const user = userEvent.setup(), onOpenHistory = vi.fn();
     renderWithProviders(<LivePage onOpenHistory={onOpenHistory} />, { pipeline: true });
     await screen.findByText("等待音频");
     await emit(["pipeline-state", RUNNING_STATE]);
     await emit(["subtitle", SEGMENT]);
     await emit(["pipeline-state", IDLE_PIPELINE_STATE]);
     const summary = await screen.findByTestId("session-summary");
+    expect(summary).toHaveAttribute("role", "dialog");
     expect(summary).toHaveTextContent("会话已结束"); expect(summary).not.toHaveTextContent("平均延迟"); expect(screen.getAllByRole("button", { name: "查看历史记录" })).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "查看历史记录" }));
+    expect(onOpenHistory).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByTestId("session-summary")).not.toBeInTheDocument());
   });
   it("shows session stats without a latency breakdown", async () => {
     await renderLive();

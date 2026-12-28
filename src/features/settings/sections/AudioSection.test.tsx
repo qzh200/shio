@@ -64,7 +64,7 @@ describe("AudioSection", () => {
     renderWithProviders(<AudioSection value={{ ...BASE_AUDIO, silenceMs: 2500 }} />);
     await user.click(screen.getByRole("button", { name: "高级选项" }));
     expect(screen.getByRole("slider", { name: "最短语音时长" })).toBeInTheDocument();
-    expect(screen.getByRole("spinbutton", { name: "语音检测阈值" })).toHaveValue(0.012);
+    expect(screen.getByRole("spinbutton", { name: "语音检测阈值" })).toHaveValue(-38);
     expect(screen.getByText("音量低于该阈值视为静音；环境噪声较大时可适当调高。")).toBeInTheDocument();
     expect(screen.getByRole("slider", { name: "静音结束时长" })).toHaveAttribute("aria-valuemax", "3000");
   });
@@ -75,7 +75,7 @@ describe("AudioSection", () => {
     await user.click(screen.getByRole("button", { name: "高级选项" }));
     const toggle = screen.getByRole("switch", { name: "自动分段" });
     expect(toggle).toBeChecked();
-    expect(screen.getByText("识别出逗号、句号时按标点切分字幕段，无需等待静音或最长分段时长；非流式模型在整段识别后拆分。")).toBeInTheDocument();
+    expect(screen.getByText("识别出句末标点时切分字幕段；逗号等分句标点在前缀足够长时才切分，未结束的句子片段会与下一段合并；非流式模型在整段识别后拆分。")).toBeInTheDocument();
     await user.click(toggle);
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("patch_settings", { patch: { audio: { autoSegment: false } } }));
     expect(screen.getByText("分段参数对非流式模型即时生效、对流式模型在下次会话生效；音源、降噪、录音与自动重连设置在下次会话生效。")).toBeInTheDocument();
@@ -231,7 +231,7 @@ describe("AudioSection", () => {
     await commit("静音结束时长", "600", { silenceMs: 600 });
     await commit("最短语音时长", "800", { minSpeechMs: 800 });
     await commit("最长分段时长", "7000", { maxSegmentMs: 7000 });
-    await commit("语音检测阈值", "0.05", { threshold: 0.05 });
+    await commit("语音检测阈值", "-38", { threshold: 0.01259 });
   });
 
   it("hides advanced audio controls until expanded and shows mix-only controls in mix mode", async () => {
@@ -268,7 +268,7 @@ describe("AudioSection", () => {
       pending.resolve(CAPTURE_RESULT);
     });
     expect(await screen.findByText("试音结果 · 简体中文")).toBeInTheDocument();
-    expect(screen.getByText("电平 5.0% · 阈值 1.0% · 峰值 20.0%")).toBeInTheDocument();
+    expect(screen.getByText("电平 -26 dBFS · 阈值 -40 dBFS · 峰值 -14 dBFS")).toBeInTheDocument();
     expect(screen.getByText("有效语音 1200 ms / 共 3000 ms")).toBeInTheDocument();
     expect(screen.getByText("你好世界")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "试音 3 秒" })).toBeEnabled();
@@ -282,7 +282,7 @@ describe("AudioSection", () => {
     await user.click(screen.getByRole("button", { name: "试音 3 秒" }));
     expect(await screen.findByText("试音结果")).toBeInTheDocument();
     expect(screen.queryByText(/试音结果 ·/)).not.toBeInTheDocument();
-    expect(screen.getByText("电平 12.3% · 阈值 1.2% · 峰值 50.0%")).toBeInTheDocument();
+    expect(screen.getByText("电平 -18 dBFS · 阈值 -38 dBFS · 峰值 -6 dBFS")).toBeInTheDocument();
     expect(screen.getByText("未识别到语音")).toBeInTheDocument();
   });
 
